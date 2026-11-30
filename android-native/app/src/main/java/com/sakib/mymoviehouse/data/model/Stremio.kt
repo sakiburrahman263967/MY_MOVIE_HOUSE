@@ -205,6 +205,51 @@ data class BasicSuccessResponse(
     val error: String? = null,
 )
 
+// ─── On-device Stremio & FTP Direct Clients ───
+data class AddonConfig(
+    val id: String = "",
+    val name: String = "",
+    val manifestUrl: String = "",
+    val enabled: Boolean = true,
+    val builtin: Boolean = false,
+)
+
+data class AddonManifest(
+    val id: String? = null,
+    val name: String? = null,
+    val version: String? = null,
+    val description: String? = null,
+    val types: List<String> = emptyList(),
+    val idPrefixes: List<String> = emptyList(),
+    val catalogs: List<Catalog> = emptyList(),
+)
+
+data class CatalogResponse(
+    val metas: List<Meta> = emptyList(),
+)
+
+data class MetaResponse(
+    val meta: Meta? = null,
+)
+
+enum class StreamSourceType {
+    STREMIO_ADDON,
+    CUSTOM_FTP,
+}
+
+data class PlayableStream(
+    val url: String = "",
+    val headers: Map<String, String> = emptyMap(),
+    val preferLibVlc: Boolean = false,
+    val isHls: Boolean = false,
+    val serverLabel: String = "",
+    val qualityBadge: String = "HD",
+    val sizeBadge: String? = null,
+    val audioBadge: String? = null,
+    val detailsLine: String = "",
+    val sourceType: StreamSourceType = StreamSourceType.STREMIO_ADDON,
+)
+
 // ─── CloudStream Repositories & Plugins ───
 data class CloudStreamPlugin(
     val internalName: String? = null,
