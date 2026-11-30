@@ -44,7 +44,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: app-debug
-          path: android-native/app/build/outputs/apk/debug/app-debug.apk
+          path: android-native/app/build/outputs/apk/debug/*.apk
 
       - name: Create GitHub Release
         if: github.ref == 'refs/heads/main'
@@ -54,6 +54,6 @@ jobs:
         with:
           tag_name: "v1.0.${{ github.run_number }}"
           name: "MY-MOVIE-HOUSE v1.0.${{ github.run_number }}"
-          body: "Automated release of MY-MOVIE-HOUSE. Download app-debug.apk below to install on your Android device."
+          body: "Automated release of MY-MOVIE-HOUSE (ARM64 arm64-v8a & ARM32 armeabi-v7a split APKs). Download the matching APK for your Android device below."
           files: |
-            android-native/app/build/outputs/apk/debug/app-debug.apk
+            android-native/app/build/outputs/apk/debug/*.apk

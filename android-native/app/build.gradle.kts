@@ -14,6 +14,16 @@ android {
         versionCode = 1
         versionName = "2.0.0"
         vectorDrawables { useSupportLibrary = true }
+        resourceConfigurations += listOf("en", "bn")
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
+        }
     }
 
     buildTypes {
