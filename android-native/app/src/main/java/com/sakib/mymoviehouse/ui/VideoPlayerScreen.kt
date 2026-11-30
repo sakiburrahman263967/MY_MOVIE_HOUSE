@@ -15,14 +15,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -32,6 +30,8 @@ import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Transform
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -66,6 +66,8 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import com.sakib.mymoviehouse.data.local.PrefsStore
+import com.sakib.mymoviehouse.data.model.WatchProgress
 import com.sakib.mymoviehouse.data.remote.StreamUrlResolver
 import com.sakib.mymoviehouse.ui.theme.AccentPillButton
 import com.sakib.mymoviehouse.ui.theme.GlassCard
@@ -79,8 +81,9 @@ const val DUMMY_VIDEO_URL = "https://storage.googleapis.com/exoplayer-test-media
 
 /**
  * Native Media3 ExoPlayer screen with iOS / VisionOS Liquid Glass controls:
- * - Supports HLS (.m3u8), direct MP4, proxy streams, and backend /api/transcode/stream
- * - Custom translucent glass top bar, center transport pills, seek bar, and fullscreen toggle
+ * - Supports HLS (.m3u8), direct MP4, proxy streams, Live TV IPTV channels, and /api/transcode/stream
+ * - Saves Continue Watching progress in PrefsStore for VOD titles
+ * - Supports Prev/Next Channel zapping in Live TV mode
  */
 @Composable
 fun VideoPlayerScreen(
@@ -89,20 +92,29 @@ fun VideoPlayerScreen(
     rawUrl: String = streamUrl,
     title: String = "My Movie House",
     isTranscodedInitially: Boolean = false,
+    isLiveTv: Boolean = false,
+    mediaId: String? = null,
+    mediaType: String = "movie",
+    posterUrl: String? = null,
+    backdropUrl: String? = null,
+    episodeLabel: String? = null,
+    resumePositionMs: Long = 0L,
+    onPrevChannel: (() -> Unit)? = null,
+    onNextChannel: (() -> Unit)? = null,
     onBack: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
 
     var activeUrl by remember(streamUrl) { mutableStateOf(streamUrl) }
-    var isTranscoded by remember(isTranscodedInitially) { mutableStateOf(isTranscodedInitially) }
+    var isTranscoded by remember(streamUrl, isTranscodedInitially) { mutableStateOf(isTranscodedInitially) }
     var isFullscreen by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
-    var playbackError by remember { mutableStateOf<String?>(null) }
+    var playbackError by remember(streamUrl) { mutableStateOf<String?>(null) }
     var durationMs by remember { mutableLongStateOf(0L) }
-    var positionMs by remember { mutableLongStateOf(0L) }
+    var positionMs by remember { mutableLongStateOf(resumePositionMs) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPositionMs by remember { mutableLongStateOf(0L) }
 
@@ -119,12 +131,14 @@ fun VideoPlayerScreen(
             .apply {
                 setMediaItem(MediaItem.fromUri(activeUrl))
                 prepare()
+                if (resumePositionMs > 0L && !isLiveTv) {
+                    seekTo(resumePositionMs)
+                }
                 playWhenReady = true
                 repeatMode = Player.REPEAT_MODE_OFF
             }
     }
 
-    // Track player state & errors
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -146,24 +160,61 @@ fun VideoPlayerScreen(
         }
         exoPlayer.addListener(listener)
         onDispose {
+            val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val curDur = exoPlayer.duration.coerceAtLeast(0L)
+            if (!isLiveTv && !mediaId.isNullOrBlank() && curPos > 5_000L) {
+                PrefsStore.saveWatchProgress(
+                    WatchProgress(
+                        id = mediaId,
+                        type = mediaType,
+                        title = title,
+                        poster = posterUrl,
+                        backdrop = backdropUrl,
+                        streamUrl = activeUrl,
+                        rawUrl = rawUrl,
+                        isTranscoded = isTranscoded,
+                        episodeLabel = episodeLabel,
+                        positionMs = curPos,
+                        durationMs = curDur,
+                    )
+                )
+            }
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }
     }
 
-    // Poll playback position smoothly for seek bar
+    // Poll playback position & persist VOD Continue Watching periodically
     LaunchedEffect(exoPlayer, isScrubbing) {
+        var tick = 0
         while (true) {
             if (!isScrubbing) {
                 positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                 val d = exoPlayer.duration
                 if (d > 0) durationMs = d
             }
+            tick++
+            if (tick % 12 == 0 && !isLiveTv && !mediaId.isNullOrBlank() && positionMs > 5_000L) {
+                PrefsStore.saveWatchProgress(
+                    WatchProgress(
+                        id = mediaId,
+                        type = mediaType,
+                        title = title,
+                        poster = posterUrl,
+                        backdrop = backdropUrl,
+                        streamUrl = activeUrl,
+                        rawUrl = rawUrl,
+                        isTranscoded = isTranscoded,
+                        episodeLabel = episodeLabel,
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                    )
+                )
+            }
             delay(400)
         }
     }
 
-    // Auto-hide iOS-style controls after 3.5s while playing
     LaunchedEffect(controlsVisible, isPlaying, isScrubbing) {
         if (controlsVisible && isPlaying && !isScrubbing) {
             delay(3500)
@@ -171,7 +222,6 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Handle fullscreen orientation + immersive system bars
     LaunchedEffect(isFullscreen) {
         activity?.let { act ->
             val controller = WindowCompat.getInsetsController(act.window, act.window.decorView)
@@ -222,7 +272,6 @@ fun VideoPlayerScreen(
             modifier = Modifier.fillMaxSize(),
         )
 
-        // Buffering Indicator
         if (isBuffering && playbackError == null) {
             Box(
                 modifier = Modifier.align(Alignment.Center),
@@ -238,7 +287,6 @@ fun VideoPlayerScreen(
             }
         }
 
-        // Playback Error Overlay with 1-tap Backend Transcode Fallback
         if (playbackError != null) {
             Box(
                 modifier = Modifier
@@ -249,17 +297,8 @@ fun VideoPlayerScreen(
             ) {
                 GlassCard(modifier = Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(
-                            text = "Playback Error",
-                            color = Color.White,
-                            fontWeight = FontWeight.Black,
-                            fontSize = 17.sp,
-                        )
-                        Text(
-                            text = playbackError.orEmpty(),
-                            color = GlassColors.TextSecondary,
-                            fontSize = 13.sp,
-                        )
+                        Text("Playback Error", color = Color.White, fontWeight = FontWeight.Black, fontSize = 17.sp)
+                        Text(playbackError.orEmpty(), color = GlassColors.TextSecondary, fontSize = 13.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (!isTranscoded) {
                                 AccentPillButton(
@@ -267,7 +306,10 @@ fun VideoPlayerScreen(
                                         playbackError = null
                                         isBuffering = true
                                         isTranscoded = true
-                                        activeUrl = StreamUrlResolver.buildTranscodeUrl(rawUrl)
+                                        activeUrl = StreamUrlResolver.buildTranscodeUrl(
+                                            sourceUrl = rawUrl,
+                                            baseUrl = PrefsStore.getBaseUrl(),
+                                        )
                                     }
                                 ) {
                                     Row(
@@ -282,7 +324,7 @@ fun VideoPlayerScreen(
                             }
                             GlassPillButton(onClick = onBack) {
                                 Text(
-                                    text = "Back",
+                                    "Back",
                                     color = Color.White,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -295,7 +337,6 @@ fun VideoPlayerScreen(
             }
         }
 
-        // iOS-style Liquid Glass Player Controls Overlay
         AnimatedVisibility(
             visible = controlsVisible && playbackError == null,
             enter = fadeIn(),
@@ -343,6 +384,7 @@ fun VideoPlayerScreen(
                         )
 
                         val modeLabel = when {
+                            isLiveTv -> "LIVE TV"
                             isTranscoded -> "Transcoded"
                             activeUrl.contains(".m3u8", ignoreCase = true) -> "HLS"
                             else -> "Direct"
@@ -351,14 +393,21 @@ fun VideoPlayerScreen(
                             modifier = Modifier
                                 .clip(PillShape)
                                 .background(
-                                    if (isTranscoded) GlassColors.AccentCyan.copy(alpha = 0.22f)
-                                    else GlassColors.GlassFillStrong
+                                    when {
+                                        isLiveTv -> GlassColors.Rose.copy(alpha = 0.28f)
+                                        isTranscoded -> GlassColors.AccentCyan.copy(alpha = 0.22f)
+                                        else -> GlassColors.GlassFillStrong
+                                    }
                                 )
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
                             Text(
                                 text = modeLabel,
-                                color = if (isTranscoded) GlassColors.AccentCyan else GlassColors.TextSecondary,
+                                color = when {
+                                    isLiveTv -> GlassColors.Rose
+                                    isTranscoded -> GlassColors.AccentCyan
+                                    else -> GlassColors.TextSecondary
+                                },
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -366,25 +415,36 @@ fun VideoPlayerScreen(
                     }
                 }
 
-                // Center iOS-Style Transport Pills
+                // Center Transport Pills
                 Row(
                     modifier = Modifier.align(Alignment.Center),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(22.dp),
                 ) {
-                    GlassPillButton(
-                        onClick = {
-                            val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
-                            exoPlayer.seekTo(target)
-                            positionMs = target
+                    if (isLiveTv && onPrevChannel != null) {
+                        GlassPillButton(onClick = onPrevChannel) {
+                            Icon(
+                                imageVector = Icons.Filled.SkipPrevious,
+                                contentDescription = "Previous Channel",
+                                tint = Color.White,
+                                modifier = Modifier.padding(14.dp).size(26.dp),
+                            )
                         }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Replay10,
-                            contentDescription = "Rewind 10s",
-                            tint = Color.White,
-                            modifier = Modifier.padding(14.dp).size(26.dp),
-                        )
+                    } else {
+                        GlassPillButton(
+                            onClick = {
+                                val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                                exoPlayer.seekTo(target)
+                                positionMs = target
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Replay10,
+                                contentDescription = "Rewind 10s",
+                                tint = Color.White,
+                                modifier = Modifier.padding(14.dp).size(26.dp),
+                            )
+                        }
                     }
 
                     GlassPillButton(
@@ -402,24 +462,35 @@ fun VideoPlayerScreen(
                         )
                     }
 
-                    GlassPillButton(
-                        onClick = {
-                            val maxDur = if (durationMs > 0) durationMs else Long.MAX_VALUE
-                            val target = (exoPlayer.currentPosition + 10_000L).coerceAtMost(maxDur)
-                            exoPlayer.seekTo(target)
-                            positionMs = target
+                    if (isLiveTv && onNextChannel != null) {
+                        GlassPillButton(onClick = onNextChannel) {
+                            Icon(
+                                imageVector = Icons.Filled.SkipNext,
+                                contentDescription = "Next Channel",
+                                tint = Color.White,
+                                modifier = Modifier.padding(14.dp).size(26.dp),
+                            )
                         }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Forward10,
-                            contentDescription = "Forward 10s",
-                            tint = Color.White,
-                            modifier = Modifier.padding(14.dp).size(26.dp),
-                        )
+                    } else {
+                        GlassPillButton(
+                            onClick = {
+                                val maxDur = if (durationMs > 0) durationMs else Long.MAX_VALUE
+                                val target = (exoPlayer.currentPosition + 10_000L).coerceAtMost(maxDur)
+                                exoPlayer.seekTo(target)
+                                positionMs = target
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Forward10,
+                                contentDescription = "Forward 10s",
+                                tint = Color.White,
+                                modifier = Modifier.padding(14.dp).size(26.dp),
+                            )
+                        }
                     }
                 }
 
-                // Bottom iOS-Style Liquid Glass Seek Dock
+                // Bottom Seek & Fullscreen Dock
                 GlassCard(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -428,28 +499,30 @@ fun VideoPlayerScreen(
                     contentPadding = 12.dp,
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        val sliderMax = durationMs.coerceAtLeast(1L).toFloat()
-                        val shownPos = if (isScrubbing) scrubPositionMs else positionMs
+                        if (!isLiveTv) {
+                            val sliderMax = durationMs.coerceAtLeast(1L).toFloat()
+                            val shownPos = if (isScrubbing) scrubPositionMs else positionMs
 
-                        Slider(
-                            value = shownPos.toFloat().coerceIn(0f, sliderMax),
-                            onValueChange = { newVal ->
-                                isScrubbing = true
-                                scrubPositionMs = newVal.toLong()
-                            },
-                            onValueChangeFinished = {
-                                exoPlayer.seekTo(scrubPositionMs)
-                                positionMs = scrubPositionMs
-                                isScrubbing = false
-                            },
-                            valueRange = 0f..sliderMax,
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color.White,
-                                activeTrackColor = GlassColors.Accent,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.22f),
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                            Slider(
+                                value = shownPos.toFloat().coerceIn(0f, sliderMax),
+                                onValueChange = { newVal ->
+                                    isScrubbing = true
+                                    scrubPositionMs = newVal.toLong()
+                                },
+                                onValueChangeFinished = {
+                                    exoPlayer.seekTo(scrubPositionMs)
+                                    positionMs = scrubPositionMs
+                                    isScrubbing = false
+                                },
+                                valueRange = 0f..sliderMax,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = Color.White,
+                                    activeTrackColor = GlassColors.Accent,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.22f),
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -457,7 +530,8 @@ fun VideoPlayerScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "${formatDuration(shownPos)} / ${formatDuration(durationMs)}",
+                                text = if (isLiveTv) "Live Broadcast"
+                                else "${formatDuration(if (isScrubbing) scrubPositionMs else positionMs)} / ${formatDuration(durationMs)}",
                                 color = GlassColors.TextSecondary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -467,12 +541,15 @@ fun VideoPlayerScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                if (!isTranscoded) {
+                                if (!isTranscoded && !isLiveTv) {
                                     GlassPillButton(
                                         onClick = {
                                             isBuffering = true
                                             isTranscoded = true
-                                            activeUrl = StreamUrlResolver.buildTranscodeUrl(rawUrl)
+                                            activeUrl = StreamUrlResolver.buildTranscodeUrl(
+                                                sourceUrl = rawUrl,
+                                                baseUrl = PrefsStore.getBaseUrl(),
+                                            )
                                         }
                                     ) {
                                         Row(
@@ -480,18 +557,8 @@ fun VideoPlayerScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Transform,
-                                                contentDescription = "Force Server Transcode",
-                                                tint = GlassColors.AccentCyan,
-                                                modifier = Modifier.size(14.dp),
-                                            )
-                                            Text(
-                                                text = "Transcode",
-                                                color = GlassColors.AccentCyan,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
+                                            Icon(Icons.Filled.Transform, "Transcode", tint = GlassColors.AccentCyan, modifier = Modifier.size(14.dp))
+                                            Text("Transcode", color = GlassColors.AccentCyan, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                         }
                                     }
                                 }
@@ -503,11 +570,7 @@ fun VideoPlayerScreen(
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         Icon(
-                                            imageVector = if (isFullscreen) {
-                                                Icons.Filled.FullscreenExit
-                                            } else {
-                                                Icons.Filled.Fullscreen
-                                            },
+                                            imageVector = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
                                             contentDescription = "Fullscreen",
                                             tint = Color.White,
                                             modifier = Modifier.size(16.dp),

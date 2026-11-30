@@ -1,6 +1,7 @@
 package com.sakib.mymoviehouse.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,20 +20,32 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudQueue
-import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Transform
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,9 +65,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import com.sakib.mymoviehouse.data.model.CastMember
 import com.sakib.mymoviehouse.data.model.Episode
 import com.sakib.mymoviehouse.data.model.Meta
 import com.sakib.mymoviehouse.data.remote.ResolvedStream
+import com.sakib.mymoviehouse.ui.components.PosterGlassCard
 import com.sakib.mymoviehouse.ui.theme.AccentPillButton
 import com.sakib.mymoviehouse.ui.theme.GlassCard
 import com.sakib.mymoviehouse.ui.theme.GlassColors
@@ -62,7 +77,7 @@ import com.sakib.mymoviehouse.ui.theme.GlassPillButton
 import com.sakib.mymoviehouse.ui.theme.PillShape
 import com.sakib.mymoviehouse.viewmodel.DetailViewModel
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun DetailScreen(
     type: String,
@@ -70,7 +85,8 @@ fun DetailScreen(
     initialPreview: Meta? = null,
     viewModel: DetailViewModel = viewModel(),
     onBack: () -> Unit,
-    onPlayStream: (ResolvedStream, String) -> Unit,
+    onMovieClick: (Meta) -> Unit = {},
+    onPlayStream: (stream: ResolvedStream, playTitle: String, meta: Meta?, episodeLabel: String?) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -86,7 +102,7 @@ fun DetailScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .navigationBarsPadding(),
-            contentPadding = PaddingValues(bottom = 36.dp),
+            contentPadding = PaddingValues(bottom = 40.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             // Backdrop Hero Banner
@@ -94,9 +110,9 @@ fun DetailScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(310.dp),
+                        .height(318.dp),
                 ) {
-                    val backdropUrl = meta?.background ?: meta?.poster
+                    val backdropUrl = meta?.bestBackdrop
                     if (!backdropUrl.isNullOrBlank()) {
                         AsyncImage(
                             model = ImageRequest.Builder(context)
@@ -117,8 +133,8 @@ fun DetailScreen(
                             .background(
                                 Brush.verticalGradient(
                                     listOf(
-                                        Color(0xFF070A12).copy(alpha = 0.45f),
-                                        Color(0xFF070A12).copy(alpha = 0.55f),
+                                        Color(0xFF070A12).copy(alpha = 0.40f),
+                                        Color(0xFF070A12).copy(alpha = 0.58f),
                                         Color(0xFF070A12),
                                     )
                                 )
@@ -146,40 +162,37 @@ fun DetailScreen(
                                     tint = Color.White,
                                     modifier = Modifier.size(18.dp),
                                 )
-                                Text(
-                                    text = "Back",
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                                Text("Back", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
 
-                        if (!meta?.imdbRating.isNullOrBlank()) {
-                            GlassPillButton(onClick = {}) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Star,
-                                        contentDescription = null,
-                                        tint = GlassColors.Gold,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Text(
-                                        text = "${meta?.imdbRating} IMDb",
-                                        color = Color.White,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val rating = meta?.displayRating
+                            if (!rating.isNullOrBlank()) {
+                                GlassPillButton(onClick = {}) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Icon(Icons.Filled.Star, null, tint = GlassColors.Gold, modifier = Modifier.size(14.dp))
+                                        Text("$rating IMDb", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
+                            }
+
+                            GlassPillButton(onClick = { viewModel.toggleWatchlist() }) {
+                                Icon(
+                                    imageVector = if (state.isSavedInWatchlist) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                                    contentDescription = "Watchlist",
+                                    tint = if (state.isSavedInWatchlist) GlassColors.Gold else Color.White,
+                                    modifier = Modifier.padding(9.dp).size(18.dp),
+                                )
                             }
                         }
                     }
 
-                    // Poster + Headline floating at bottom of banner
+                    // Poster + Headline + Play CTA floating at bottom of banner
                     Row(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
@@ -224,7 +237,7 @@ fun DetailScreen(
                             Text(
                                 text = meta?.displayTitle ?: "Loading...",
                                 color = Color.White,
-                                fontSize = 22.sp,
+                                fontSize = 21.sp,
                                 fontWeight = FontWeight.Black,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -233,41 +246,46 @@ fun DetailScreen(
                                 text = listOfNotNull(
                                     meta?.type?.uppercase(),
                                     meta?.displayYear?.takeIf { it.isNotBlank() },
-                                    meta?.runtime,
+                                    meta?.runtime?.takeIf { it.isNotBlank() },
                                 ).joinToString(" • "),
                                 color = GlassColors.AccentCyan,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            if (state.streams.isNotEmpty()) {
-                                val firstStream = state.streams.first()
-                                AccentPillButton(
-                                    onClick = {
-                                        val titleText = buildPlayTitle(meta?.displayTitle, state.selectedEpisodeLabel)
-                                        onPlayStream(firstStream, titleText)
-                                    }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (state.streams.isNotEmpty()) {
+                                    val firstStream = state.streams.first()
+                                    AccentPillButton(
+                                        onClick = {
+                                            val titleText = buildPlayTitle(meta?.displayTitle, state.selectedEpisodeLabel)
+                                            onPlayStream(firstStream, titleText, meta, state.selectedEpisodeLabel)
+                                        }
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.PlayArrow,
-                                            contentDescription = "Quick Play",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        Text(
-                                            text = "Play Now",
-                                            color = Color.White,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                            Text("Play Now", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
                                     }
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            if (!state.metaError.isNullOrBlank()) {
+                item(key = "meta_error") {
+                    GlassCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp),
+                    ) {
+                        Text(state.metaError.orEmpty(), color = GlassColors.Rose, fontSize = 12.sp)
                     }
                 }
             }
@@ -283,19 +301,14 @@ fun DetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            meta.genres.take(5).forEach { genre ->
+                            meta.genres.take(6).forEach { genre ->
                                 Box(
                                     modifier = Modifier
                                         .clip(PillShape)
                                         .background(GlassColors.GlassFillStrong)
                                         .padding(horizontal = 12.dp, vertical = 6.dp)
                                 ) {
-                                    Text(
-                                        text = genre,
-                                        color = GlassColors.TextSecondary,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
+                                    Text(genre, color = GlassColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
@@ -304,18 +317,8 @@ fun DetailScreen(
                     if (!meta?.description.isNullOrBlank()) {
                         GlassCard(modifier = Modifier.fillMaxWidth()) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "Overview",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                )
-                                Text(
-                                    text = meta?.description.orEmpty(),
-                                    color = GlassColors.TextSecondary,
-                                    fontSize = 13.sp,
-                                    lineHeight = 19.sp,
-                                )
+                                Text("Overview", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text(meta?.description.orEmpty(), color = GlassColors.TextSecondary, fontSize = 13.sp, lineHeight = 19.sp)
                                 if (meta?.director?.isNotEmpty() == true) {
                                     Text(
                                         text = "Director: ${meta.director.joinToString(", ")}",
@@ -329,8 +332,34 @@ fun DetailScreen(
                 }
             }
 
+            // Cast Row (tap an actor to see their filmography)
+            if (meta != null && meta.cast.isNotEmpty()) {
+                item(key = "cast_section") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Cast & Filmography",
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                        )
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(meta.cast.take(15), key = { "${it.name}_${it.character.orEmpty()}" }) { actor ->
+                                CastChipCard(
+                                    actor = actor,
+                                    onClick = { viewModel.openActorCredits(actor) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Series Seasons & Episodes Selector
-            if (meta?.type == "series") {
+            if (meta?.type == "series" || meta?.type == "tv") {
                 val seasons = meta.seasons.ifEmpty {
                     listOf(com.sakib.mymoviehouse.data.model.Season(seasonNumber = 1, name = "Season 1"))
                 }
@@ -381,11 +410,7 @@ fun DetailScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                CircularProgressIndicator(
-                                    color = GlassColors.Accent,
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                )
+                                CircularProgressIndicator(color = GlassColors.Accent, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                 Text("Loading episodes...", color = GlassColors.TextSecondary, fontSize = 12.sp)
                             }
                         } else if (state.episodes.isNotEmpty()) {
@@ -397,7 +422,7 @@ fun DetailScreen(
                                     EpisodeGlassCard(
                                         episode = ep,
                                         selected = state.selectedEpisodeId == ep.id ||
-                                            state.selectedEpisodeLabel?.startsWith("S${ep.seasonNumber}E${ep.episodeNumber}") == true,
+                                            state.selectedEpisodeLabel?.startsWith("S${ep.seasonNumber}E${ep.episodeNumber} ") == true,
                                         onClick = { viewModel.selectEpisode(ep) },
                                     )
                                 }
@@ -407,7 +432,7 @@ fun DetailScreen(
                 }
             }
 
-            // Available Streams Header (Stremio + Custom FTP + Emby merged by backend)
+            // Available Streams Header
             item(key = "streams_header") {
                 Row(
                     modifier = Modifier
@@ -418,14 +443,14 @@ fun DetailScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Available Sources",
+                            text = "Available Sources (${state.streams.size})",
                             color = Color.White,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.ExtraBold,
                         )
                         Text(
                             text = state.selectedEpisodeLabel
-                                ?: "Merged Stremio Addons, Custom FTP & Emby",
+                                ?: "Sorted: Custom FTP • Direct Links • Embeds",
                             color = GlassColors.TextTertiary,
                             fontSize = 11.sp,
                             maxLines = 1,
@@ -439,18 +464,8 @@ fun DetailScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Refresh,
-                                contentDescription = "Reload sources",
-                                tint = GlassColors.TextSecondary,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = "Refresh",
-                                color = GlassColors.TextSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                            Icon(Icons.Filled.Refresh, "Reload sources", tint = GlassColors.TextSecondary, modifier = Modifier.size(14.dp))
+                            Text("Refresh", color = GlassColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -468,23 +483,10 @@ fun DetailScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            CircularProgressIndicator(
-                                color = GlassColors.Accent,
-                                modifier = Modifier.size(22.dp),
-                                strokeWidth = 2.5.dp,
-                            )
+                            CircularProgressIndicator(color = GlassColors.Accent, modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
                             Column {
-                                Text(
-                                    text = "Fetching streams from backend...",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                )
-                                Text(
-                                    text = "Querying Stremio addons, Custom FTP & Emby",
-                                    color = GlassColors.TextTertiary,
-                                    fontSize = 12.sp,
-                                )
+                                Text("Fetching merged streams...", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text("Querying Custom FTP, Emby, CloudStream, BDIX & Stremio addons", color = GlassColors.TextTertiary, fontSize = 12.sp)
                             }
                         }
                     }
@@ -519,16 +521,189 @@ fun DetailScreen(
             } else {
                 items(
                     items = state.streams,
-                    key = { "${it.serverLabel}_${it.playableUrl}" },
+                    key = { "${it.serverLabel}_${it.playableUrl}_${it.qualityBadge}" },
                 ) { stream ->
                     StreamSourceCard(
                         stream = stream,
                         onPlay = {
                             val titleText = buildPlayTitle(meta?.displayTitle, state.selectedEpisodeLabel)
-                            onPlayStream(stream, titleText)
+                            onPlayStream(stream, titleText, meta, state.selectedEpisodeLabel)
                         },
                     )
                 }
+            }
+
+            // More Like This
+            if (state.similar.isNotEmpty()) {
+                item(key = "similar_section") {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            text = "More Like This",
+                            color = Color.White,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                        )
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(state.similar, key = { "sim_${it.id}_${it.displayTitle}" }) { sim ->
+                                PosterGlassCard(meta = sim, onClick = { onMovieClick(sim) })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Actor Filmography Modal Sheet
+    val actor = state.selectedActor
+    if (actor != null) {
+        ModalBottomSheet(
+            onDismissRequest = { viewModel.closeActorModal() },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = Color(0xFF0C1222),
+            contentColor = Color.White,
+        ) {
+            val credits = state.actorCredits
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(540.dp)
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(CircleShape)
+                                .background(GlassColors.GlassFillStrong),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val photo = credits?.person?.photo ?: actor.photo
+                            if (!photo.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = photo,
+                                    contentDescription = actor.name,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Crop,
+                                )
+                            } else {
+                                Icon(Icons.Filled.Person, null, tint = GlassColors.TextSecondary)
+                            }
+                        }
+                        Column {
+                            Text(actor.name, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Black)
+                            if (!actor.character.isNullOrBlank()) {
+                                Text("as ${actor.character}", color = GlassColors.AccentCyan, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    GlassPillButton(onClick = { viewModel.closeActorModal() }) {
+                        Icon(Icons.Filled.Close, "Close", tint = Color.White, modifier = Modifier.padding(8.dp).size(18.dp))
+                    }
+                }
+
+                if (state.isActorLoading) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = GlassColors.Accent)
+                    }
+                } else {
+                    val castItems = credits?.cast.orEmpty()
+                    if (castItems.isEmpty()) {
+                        Text("No filmography titles found.", color = GlassColors.TextSecondary, fontSize = 13.sp)
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 104.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            contentPadding = PaddingValues(bottom = 24.dp),
+                        ) {
+                            items(castItems, key = { "ac_${it.id}_${it.displayTitle}" }) { creditItem ->
+                                PosterGlassCard(
+                                    meta = creditItem,
+                                    cardWidth = null,
+                                    onClick = {
+                                        viewModel.closeActorModal()
+                                        onMovieClick(creditItem)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CastChipCard(
+    actor: CastMember,
+    onClick: () -> Unit,
+) {
+    val context = LocalContext.current
+    GlassCard(
+        modifier = Modifier.width(126.dp),
+        shape = RoundedCornerShape(18.dp),
+        contentPadding = 10.dp,
+        onClick = onClick,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(GlassColors.GlassFillStrong),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (!actor.photo.isNullOrBlank()) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(actor.photo)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .build(),
+                        contentDescription = actor.name,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                } else {
+                    Icon(Icons.Filled.Person, null, tint = GlassColors.TextTertiary)
+                }
+            }
+            Text(
+                text = actor.name,
+                color = Color.White,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!actor.character.isNullOrBlank()) {
+                Text(
+                    text = actor.character,
+                    color = GlassColors.TextTertiary,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -578,17 +753,10 @@ private fun EpisodeGlassCard(
                         .align(Alignment.TopStart)
                         .padding(6.dp)
                         .clip(PillShape)
-                        .background(
-                            if (selected) GlassColors.Accent else Color.Black.copy(alpha = 0.72f)
-                        )
+                        .background(if (selected) GlassColors.Accent else Color.Black.copy(alpha = 0.72f))
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
-                    Text(
-                        text = "E${episode.episodeNumber}",
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    Text("E${episode.episodeNumber}", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -609,13 +777,32 @@ private fun StreamSourceCard(
     stream: ResolvedStream,
     onPlay: () -> Unit,
 ) {
+    val borderColor = when {
+        stream.isCustomFtp -> GlassColors.Gold.copy(alpha = 0.45f)
+        stream.isTranscoded -> GlassColors.AccentCyan.copy(alpha = 0.38f)
+        stream.isEmbed -> GlassColors.GlassBorder
+        else -> GlassColors.Emerald.copy(alpha = 0.35f)
+    }
+    val icon = when {
+        stream.isCustomFtp -> Icons.Filled.FolderZip
+        stream.isEmbed -> Icons.Filled.Language
+        stream.isTranscoded -> Icons.Filled.Transform
+        else -> Icons.Filled.CloudQueue
+    }
+    val iconTint = when {
+        stream.isCustomFtp -> GlassColors.Gold
+        stream.isEmbed -> GlassColors.TextSecondary
+        stream.isTranscoded -> GlassColors.AccentCyan
+        else -> GlassColors.Emerald
+    }
+
     GlassCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp),
         shape = RoundedCornerShape(22.dp),
         contentPadding = 14.dp,
-        borderColor = if (stream.isTranscoded) GlassColors.AccentCyan.copy(alpha = 0.35f) else GlassColors.GlassBorder,
+        borderColor = borderColor,
         onClick = onPlay,
     ) {
         Row(
@@ -631,12 +818,7 @@ private fun StreamSourceCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        imageVector = if (stream.isTranscoded) Icons.Filled.Transform else Icons.Filled.CloudQueue,
-                        contentDescription = null,
-                        tint = if (stream.isTranscoded) GlassColors.AccentCyan else GlassColors.AccentHover,
-                        modifier = Modifier.size(16.dp),
-                    )
+                    Icon(icon, null, tint = iconTint, modifier = Modifier.size(16.dp))
                     Text(
                         text = stream.serverLabel,
                         color = Color.White,
@@ -647,7 +829,7 @@ private fun StreamSourceCard(
                     )
                 }
 
-                // Badges Row (Quality, Size, Audio, Direct vs Transcode)
+                // Badges Row
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -672,13 +854,14 @@ private fun StreamSourceCard(
                         )
                     }
                     SourceBadge(
-                        text = if (stream.isTranscoded) "Transcode" else if (stream.isHls) "HLS" else "Direct",
-                        color = if (stream.isTranscoded) {
-                            GlassColors.AccentCyan.copy(alpha = 0.20f)
-                        } else {
-                            GlassColors.Emerald.copy(alpha = 0.20f)
+                        text = stream.modeBadge,
+                        color = when {
+                            stream.isCustomFtp -> GlassColors.Gold.copy(alpha = 0.22f)
+                            stream.isEmbed -> Color.White.copy(alpha = 0.12f)
+                            stream.isTranscoded -> GlassColors.AccentCyan.copy(alpha = 0.20f)
+                            else -> GlassColors.Emerald.copy(alpha = 0.20f)
                         },
-                        textColor = if (stream.isTranscoded) GlassColors.AccentCyan else GlassColors.Emerald,
+                        textColor = iconTint,
                     )
                 }
 
@@ -697,18 +880,8 @@ private fun StreamSourceCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = "Play",
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = "Play",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    Icon(Icons.Filled.PlayArrow, "Play", tint = Color.White, modifier = Modifier.size(16.dp))
+                    Text(if (stream.isEmbed) "Open" else "Play", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -727,13 +900,7 @@ private fun SourceBadge(
             .background(color)
             .padding(horizontal = 8.dp, vertical = 3.dp)
     ) {
-        Text(
-            text = text,
-            color = textColor,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-        )
+        Text(text = text, color = textColor, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
 

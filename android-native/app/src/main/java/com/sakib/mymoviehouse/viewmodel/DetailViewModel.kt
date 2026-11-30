@@ -2,11 +2,16 @@ package com.sakib.mymoviehouse.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.sakib.mymoviehouse.data.local.PrefsStore
+import com.sakib.mymoviehouse.data.model.CastMember
 import com.sakib.mymoviehouse.data.model.Episode
 import com.sakib.mymoviehouse.data.model.Meta
+import com.sakib.mymoviehouse.data.model.PersonCreditsResponse
+import com.sakib.mymoviehouse.data.remote.ApiErrorParser
 import com.sakib.mymoviehouse.data.remote.ResolvedStream
 import com.sakib.mymoviehouse.data.remote.StreamUrlResolver
 import com.sakib.mymoviehouse.data.repository.HomeRepository
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,6 +21,7 @@ data class DetailUiState(
     val meta: Meta? = null,
     val isMetaLoading: Boolean = true,
     val metaError: String? = null,
+    val isSavedInWatchlist: Boolean = false,
     val selectedSeason: Int = 1,
     val episodes: List<Episode> = emptyList(),
     val isEpisodesLoading: Boolean = false,
@@ -24,6 +30,10 @@ data class DetailUiState(
     val streams: List<ResolvedStream> = emptyList(),
     val isStreamsLoading: Boolean = false,
     val streamsError: String? = null,
+    val similar: List<Meta> = emptyList(),
+    val selectedActor: CastMember? = null,
+    val actorCredits: PersonCreditsResponse? = null,
+    val isActorLoading: Boolean = false,
 )
 
 class DetailViewModel(private val repository: HomeRepository = HomeRepository()) : ViewModel() {
@@ -42,20 +52,30 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
         _uiState.value = DetailUiState(
             meta = initialPreview,
             isMetaLoading = true,
+            isSavedInWatchlist = PrefsStore.isInWatchlist(id),
             isStreamsLoading = type != "series",
         )
 
         viewModelScope.launch {
+            val similarDeferred = async {
+                runCatching { repository.fetchSimilar(type, id) }.getOrDefault(emptyList())
+            }
+
+            var fetchError: String? = null
             val loadedMeta = try {
                 repository.fetchMeta(type, id)
             } catch (e: Exception) {
+                fetchError = ApiErrorParser.format(e, "Metadata error")
                 initialPreview
             }
+
+            val similarItems = similarDeferred.await()
 
             if (loadedMeta == null) {
                 _uiState.value = _uiState.value.copy(
                     isMetaLoading = false,
-                    metaError = "Unable to load title details.",
+                    metaError = fetchError ?: "Details not found for this title.",
+                    similar = similarItems,
                 )
                 return@launch
             }
@@ -67,9 +87,11 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
                 meta = loadedMeta,
                 isMetaLoading = false,
                 metaError = null,
+                isSavedInWatchlist = PrefsStore.isInWatchlist(loadedMeta.id.ifBlank { id }),
+                similar = similarItems,
             )
 
-            if (resolvedType == "series") {
+            if (resolvedType == "series" || resolvedType == "tv") {
                 val firstSeason = loadedMeta.seasons.firstOrNull { it.seasonNumber > 0 }?.seasonNumber
                     ?: loadedMeta.seasons.firstOrNull()?.seasonNumber
                     ?: 1
@@ -78,6 +100,16 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
                 loadStreams(resolvedType, loadedMeta.id.ifBlank { id }, label = null)
             }
         }
+    }
+
+    fun toggleWatchlist() {
+        val meta = _uiState.value.meta ?: return
+        val normalized = meta.copy(
+            id = meta.id.ifBlank { currentId },
+            type = meta.type.ifBlank { currentType },
+        )
+        val saved = PrefsStore.toggleWatchlist(normalized)
+        _uiState.value = _uiState.value.copy(isSavedInWatchlist = saved)
     }
 
     fun selectSeason(seasonNumber: Int) {
@@ -92,7 +124,6 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
             val eps = try {
                 repository.fetchSeasonEpisodes(metaId, seasonNumber)
             } catch (_: Exception) {
-                // Fallback to meta.videos if backend season endpoint returns empty/errors
                 _uiState.value.meta?.videos
                     ?.filter { (it.season ?: 1) == seasonNumber }
                     ?.map { v ->
@@ -118,7 +149,6 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
             if (firstEp != null) {
                 selectEpisode(firstEp)
             } else {
-                // Still allow fetching streams for the base series ID if no episode list is available
                 loadStreams("series", "$metaId:$seasonNumber:1", label = "S${seasonNumber}E1")
             }
         }
@@ -138,6 +168,38 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
         loadStreams(currentType, targetId, label = _uiState.value.selectedEpisodeLabel)
     }
 
+    fun openActorCredits(actor: CastMember) {
+        _uiState.value = _uiState.value.copy(
+            selectedActor = actor,
+            isActorLoading = true,
+            actorCredits = null,
+        )
+        viewModelScope.launch {
+            val result = runCatching { repository.fetchPersonCredits(actor.name) }
+                .getOrElse {
+                    PersonCreditsResponse(
+                        person = com.sakib.mymoviehouse.data.model.PersonInfo(
+                            name = actor.name,
+                            photo = actor.photo,
+                        ),
+                        cast = emptyList(),
+                    )
+                }
+            _uiState.value = _uiState.value.copy(
+                actorCredits = result,
+                isActorLoading = false,
+            )
+        }
+    }
+
+    fun closeActorModal() {
+        _uiState.value = _uiState.value.copy(
+            selectedActor = null,
+            actorCredits = null,
+            isActorLoading = false,
+        )
+    }
+
     private fun loadStreams(type: String, streamId: String, label: String?) {
         _uiState.value = _uiState.value.copy(
             selectedEpisodeId = streamId,
@@ -150,7 +212,10 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
         viewModelScope.launch {
             try {
                 val rawStreams = repository.fetchStreams(type, streamId)
-                val resolved = rawStreams.mapNotNull { StreamUrlResolver.resolve(it) }
+                val baseUrl = PrefsStore.getBaseUrl()
+                val resolved = StreamUrlResolver.sortStreams(
+                    rawStreams.mapNotNull { StreamUrlResolver.resolve(it, baseUrl) }
+                )
                 _uiState.value = _uiState.value.copy(
                     streams = resolved,
                     isStreamsLoading = false,
@@ -159,7 +224,7 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(
                     isStreamsLoading = false,
-                    streamsError = e.message ?: "Failed to load stream sources",
+                    streamsError = ApiErrorParser.format(e, "Streams error"),
                 )
             }
         }

@@ -1,6 +1,7 @@
 package com.sakib.mymoviehouse.data.remote
 
 import com.google.gson.Gson
+import com.sakib.mymoviehouse.data.local.PrefsStore
 import com.sakib.mymoviehouse.data.model.Stream
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -10,16 +11,22 @@ data class ResolvedStream(
     val rawUrl: String,
     val isTranscoded: Boolean,
     val isHls: Boolean,
+    val isEmbed: Boolean,
+    val isCustomFtp: Boolean,
+    val isDirect: Boolean,
     val serverLabel: String,
+    val addonLabel: String,
     val qualityBadge: String,
     val sizeBadge: String?,
     val audioBadge: String?,
+    val modeBadge: String,
     val detailsLine: String,
 )
 
 /**
- * Resolves backend stream URLs (relative /api/proxy/stream, direct MP4/HLS, Emby, Custom FTP)
- * and routes MKV / AC3 / EAC3 / DTS / HEVC / notWebReady sources through /api/transcode/stream.
+ * Resolves backend stream URLs (relative /api/proxy/stream, direct MP4/HLS, Emby, Custom FTP, Embeds),
+ * filters out non-playable torrent/magnet/donate items, routes MKV/AC3/HEVC/notWebReady streams
+ * through /api/transcode/stream, and sorts Custom FTP > Direct Links > Embeds (matching Detail.jsx).
  */
 object StreamUrlResolver {
 
@@ -32,7 +39,54 @@ object StreamUrlResolver {
     )
     private val audioTagRegex = Regex("(Atmos|DDP5\\.1|EAC3|AC3|DTS-HD|DTS|TrueHD|AAC|5\\.1|7\\.1|Dual Audio|Multi Audio)", RegexOption.IGNORE_CASE)
 
-    fun resolve(stream: Stream, baseUrl: String = StremioApi.BASE_URL): ResolvedStream? {
+    private val embedHostHints = listOf(
+        "/embed/", "embed.", "player.", "vidsrc", "autoembed", "2embed", "superembed",
+        "moviesapi", "multiembed", "smashystream", "vidplay", "filemoon", "streamwish",
+        "doodstream", "dood.", "voe.sx", "mixdrop", "streamtape", "upstream"
+    )
+
+    fun isValidPlayableStream(stream: Stream): Boolean {
+        val raw = stream.url?.takeIf { it.isNotBlank() }
+            ?: stream.rawUrl?.takeIf { it.isNotBlank() }
+            ?: stream.externalUrl?.takeIf { it.isNotBlank() }
+            ?: return false
+
+        if (stream.isTorrent == true || !stream.infoHash.isNullOrBlank()) return false
+        if (raw.startsWith("magnet:", ignoreCase = true)) return false
+        if (stream.externalUrl?.contains("donate", ignoreCase = true) == true) return false
+        if (stream.name?.contains("support the project", ignoreCase = true) == true) return false
+        return true
+    }
+
+    fun isCustomFtpSource(stream: Stream): Boolean {
+        val addonId = stream.addonId.orEmpty()
+        val addonName = stream.addonName.orEmpty()
+        val serverName = stream.serverName.orEmpty()
+        val name = stream.name.orEmpty()
+        return addonId.startsWith("custom-ftp", ignoreCase = true) ||
+            addonName.contains("custom ftp", ignoreCase = true) ||
+            addonName.contains("custom-ftp", ignoreCase = true) ||
+            serverName.contains("custom ftp", ignoreCase = true) ||
+            name.contains("[CustomFTP]", ignoreCase = true)
+    }
+
+    fun isEmbedUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        if (lower.contains("/api/proxy/stream") ||
+            lower.contains("/api/transcode/stream") ||
+            lower.contains(".mp4") ||
+            lower.contains(".m3u8") ||
+            lower.contains(".mkv") ||
+            lower.contains(".webm")
+        ) {
+            return false
+        }
+        return embedHostHints.any { lower.contains(it) }
+    }
+
+    fun resolve(stream: Stream, baseUrl: String = PrefsStore.getBaseUrl()): ResolvedStream? {
+        if (!isValidPlayableStream(stream)) return null
+
         val base = StremioApi.normalizedBaseUrl(baseUrl)
         val rawCandidate = stream.url?.takeIf { it.isNotBlank() }
             ?: stream.rawUrl?.takeIf { it.isNotBlank() }
@@ -40,6 +94,10 @@ object StreamUrlResolver {
             ?: return null
 
         val absoluteSourceUrl = toAbsoluteUrl(rawCandidate, base)
+        val isCustomFtp = isCustomFtpSource(stream)
+        val isEmbed = !isCustomFtp && (isEmbedUrl(absoluteSourceUrl) ||
+            (stream.url.isNullOrBlank() && !stream.externalUrl.isNullOrBlank()))
+
         val combinedText = listOfNotNull(
             stream.name,
             stream.title,
@@ -55,9 +113,11 @@ object StreamUrlResolver {
         ).joinToString(" ")
 
         val alreadyTranscode = absoluteSourceUrl.contains("/api/transcode/", ignoreCase = true)
-        val needsTranscode = alreadyTranscode ||
-            stream.behaviorHints?.notWebReady == true ||
-            transcodeCodecRegex.containsMatchIn(combinedText)
+        val needsTranscode = !isEmbed && (
+            alreadyTranscode ||
+                stream.behaviorHints?.notWebReady == true ||
+                transcodeCodecRegex.containsMatchIn(combinedText)
+            )
 
         val playableUrl = if (needsTranscode && !alreadyTranscode) {
             buildTranscodeUrl(absoluteSourceUrl, stream, base)
@@ -65,16 +125,31 @@ object StreamUrlResolver {
             absoluteSourceUrl
         }
 
-        val isHls = playableUrl.contains(".m3u8", ignoreCase = true) ||
-            playableUrl.contains("/transcode/hls/", ignoreCase = true)
+        val isHls = !isEmbed && (
+            playableUrl.contains(".m3u8", ignoreCase = true) ||
+                playableUrl.contains("/transcode/hls/", ignoreCase = true)
+            )
+
+        val isDirect = !isEmbed && (
+            isCustomFtp ||
+                playableUrl.contains(".mp4", ignoreCase = true) ||
+                isHls ||
+                playableUrl.contains("/api/proxy/stream", ignoreCase = true) ||
+                playableUrl.contains("/api/transcode/stream", ignoreCase = true)
+            )
 
         val serverLabel = (stream.serverName
             ?: stream.addonName
             ?: stream.name?.lineSequence()?.firstOrNull()
             ?: "Stream Source")
             .replace("[CloudStream]", "", ignoreCase = true)
+            .replace("[CustomFTP]", "", ignoreCase = true)
             .trim()
-            .ifBlank { "Direct Server" }
+            .ifBlank { if (isCustomFtp) "Custom FTP" else "Direct Server" }
+
+        val addonLabel = stream.addonName?.takeIf { it.isNotBlank() }
+            ?: stream.addonId?.takeIf { it.isNotBlank() }
+            ?: serverLabel
 
         val qualityBadge = (stream.quality?.takeIf { it.isNotBlank() }
             ?: qualityRegex.find(combinedText)?.value
@@ -85,6 +160,14 @@ object StreamUrlResolver {
 
         val audioBadge = stream.sound?.takeIf { it.isNotBlank() }
             ?: audioTagRegex.find(combinedText)?.value
+
+        val modeBadge = when {
+            isCustomFtp -> "Custom FTP"
+            isEmbed -> "Embed"
+            needsTranscode -> "Transcode"
+            isHls -> "HLS"
+            else -> "Direct"
+        }
 
         val detailParts = buildList {
             stream.title?.lineSequence()?.map { it.trim() }?.filter { it.isNotBlank() }?.forEach { add(it) }
@@ -99,18 +182,32 @@ object StreamUrlResolver {
             rawUrl = absoluteSourceUrl,
             isTranscoded = needsTranscode,
             isHls = isHls,
+            isEmbed = isEmbed,
+            isCustomFtp = isCustomFtp,
+            isDirect = isDirect,
             serverLabel = serverLabel,
+            addonLabel = addonLabel,
             qualityBadge = qualityBadge,
             sizeBadge = sizeBadge,
             audioBadge = audioBadge,
+            modeBadge = modeBadge,
             detailsLine = detailsLine,
+        )
+    }
+
+    /** Sort order matching Detail.jsx: Custom FTP > Direct Links > Embeds. */
+    fun sortStreams(list: List<ResolvedStream>): List<ResolvedStream> {
+        return list.sortedWith(
+            compareByDescending<ResolvedStream> { it.isCustomFtp }
+                .thenBy { it.isEmbed }
+                .thenByDescending { it.isDirect }
         )
     }
 
     fun buildTranscodeUrl(
         sourceUrl: String,
         stream: Stream? = null,
-        baseUrl: String = StremioApi.BASE_URL,
+        baseUrl: String = PrefsStore.getBaseUrl(),
     ): String {
         val base = StremioApi.normalizedBaseUrl(baseUrl)
         val abs = toAbsoluteUrl(sourceUrl, base)
@@ -125,7 +222,7 @@ object StreamUrlResolver {
         }
     }
 
-    fun toAbsoluteUrl(url: String, baseUrl: String = StremioApi.BASE_URL): String {
+    fun toAbsoluteUrl(url: String, baseUrl: String = PrefsStore.getBaseUrl()): String {
         val trimmed = url.trim()
         val base = StremioApi.normalizedBaseUrl(baseUrl)
         return when {

@@ -5,113 +5,290 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.sakib.mymoviehouse.data.local.PrefsStore
+import com.sakib.mymoviehouse.data.model.IptvChannel
 import com.sakib.mymoviehouse.data.model.Meta
+import com.sakib.mymoviehouse.ui.AddonsScreen
 import com.sakib.mymoviehouse.ui.DUMMY_VIDEO_URL
 import com.sakib.mymoviehouse.ui.DetailScreen
+import com.sakib.mymoviehouse.ui.EmbedPlayerScreen
 import com.sakib.mymoviehouse.ui.HomeScreen
+import com.sakib.mymoviehouse.ui.LiveTvScreen
+import com.sakib.mymoviehouse.ui.SearchScreen
+import com.sakib.mymoviehouse.ui.SettingsScreen
 import com.sakib.mymoviehouse.ui.VideoPlayerScreen
+import com.sakib.mymoviehouse.ui.components.AppNavTab
+import com.sakib.mymoviehouse.ui.components.LiquidGlassBottomBar
 import com.sakib.mymoviehouse.ui.theme.LiquidGlassBackground
 import com.sakib.mymoviehouse.ui.theme.LiquidGlassTheme
+import com.sakib.mymoviehouse.viewmodel.AddonsTab
+import com.sakib.mymoviehouse.viewmodel.HomeViewModel
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PrefsStore.init(applicationContext)
         enableEdgeToEdge()
         setContent {
             LiquidGlassTheme {
                 val navController = rememberNavController()
-                // In-memory preview handoff so DetailScreen renders poster/title immediately while /api/meta loads
+                val backStackEntry by navController.currentBackStackEntryAsState()
+                val currentRoute = backStackEntry?.destination?.route
+
+                val homeViewModel: HomeViewModel = viewModel()
                 val previewCache = remember { mutableMapOf<String, Meta>() }
+                var liveChannelQueue by remember { mutableStateOf<List<IptvChannel>>(emptyList()) }
+                var liveChannelIndex by remember { mutableIntStateOf(0) }
+                var requestedAddonsTab by remember { mutableStateOf<AddonsTab?>(null) }
+
+                val navigateToDetail: (Meta) -> Unit = { movie ->
+                    val type = movie.type.ifBlank { "movie" }
+                    val id = movie.id.ifBlank { "" }
+                    if (id.isNotBlank()) {
+                        previewCache["$type:$id"] = movie
+                        navController.navigate(
+                            "detail?type=${Uri.encode(type)}&id=${Uri.encode(id)}"
+                        )
+                    }
+                }
+
+                val navigateToTab: (AppNavTab) -> Unit = { tab ->
+                    if (tab != AppNavTab.ADDONS) {
+                        requestedAddonsTab = null
+                    }
+                    navController.navigate(tab.route) {
+                        popUpTo(navController.graph.findStartDestination().id) {
+                            saveState = true
+                        }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                }
+
+                val showBottomBar = AppNavTab.entries.any { it.route == currentRoute }
 
                 LiquidGlassBackground(modifier = Modifier.fillMaxSize()) {
-                    NavHost(navController = navController, startDestination = "home") {
-                        composable("home") {
-                            HomeScreen(
-                                onMovieClick = { movie ->
-                                    val type = movie.type.ifBlank { "movie" }
-                                    val id = movie.id.ifBlank { return@HomeScreen }
-                                    previewCache["$type:$id"] = movie
-                                    navController.navigate(
-                                        "detail?type=${Uri.encode(type)}&id=${Uri.encode(id)}"
-                                    )
-                                },
-                            )
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        NavHost(
+                            navController = navController,
+                            startDestination = AppNavTab.HOME.route,
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            composable(AppNavTab.HOME.route) {
+                                HomeScreen(
+                                    viewModel = homeViewModel,
+                                    onMovieClick = navigateToDetail,
+                                    onResumeProgress = { prog ->
+                                        val route = buildString {
+                                            append("player?url=").append(Uri.encode(prog.streamUrl))
+                                            append("&rawUrl=").append(Uri.encode(prog.rawUrl))
+                                            append("&title=").append(Uri.encode(prog.title))
+                                            append("&transcoded=").append(prog.isTranscoded)
+                                            append("&live=false")
+                                            append("&mediaId=").append(Uri.encode(prog.id))
+                                            append("&mediaType=").append(Uri.encode(prog.type))
+                                            append("&poster=").append(Uri.encode(prog.poster.orEmpty()))
+                                            append("&backdrop=").append(Uri.encode(prog.backdrop.orEmpty()))
+                                            append("&ep=").append(Uri.encode(prog.episodeLabel.orEmpty()))
+                                            append("&resumeMs=").append(prog.positionMs)
+                                        }
+                                        navController.navigate(route)
+                                    },
+                                    onOpenSearch = { navigateToTab(AppNavTab.SEARCH) },
+                                    onOpenLiveTv = { navigateToTab(AppNavTab.LIVE_TV) },
+                                    onOpenSettings = { navigateToTab(AppNavTab.SETTINGS) },
+                                )
+                            }
+
+                            composable(AppNavTab.SEARCH.route) {
+                                SearchScreen(onMovieClick = navigateToDetail)
+                            }
+
+                            composable(AppNavTab.LIVE_TV.route) {
+                                LiveTvScreen(
+                                    onPlayChannel = { channel, queue, index ->
+                                        liveChannelQueue = queue
+                                        liveChannelIndex = index
+                                        val route = buildString {
+                                            append("player?url=").append(Uri.encode(channel.url))
+                                            append("&rawUrl=").append(Uri.encode(channel.url))
+                                            append("&title=").append(Uri.encode(channel.name))
+                                            append("&transcoded=false")
+                                            append("&live=true")
+                                            append("&mediaId=").append(Uri.encode(channel.id))
+                                        }
+                                        navController.navigate(route)
+                                    },
+                                    onManagePlaylists = {
+                                        requestedAddonsTab = AddonsTab.IPTV
+                                        navigateToTab(AppNavTab.ADDONS)
+                                    },
+                                )
+                            }
+
+                            composable(AppNavTab.ADDONS.route) {
+                                AddonsScreen(initialTab = requestedAddonsTab)
+                            }
+
+                            composable(AppNavTab.SETTINGS.route) {
+                                SettingsScreen(
+                                    onBackendUrlUpdated = { homeViewModel.load() },
+                                )
+                            }
+
+                            composable(
+                                route = "detail?type={type}&id={id}",
+                                arguments = listOf(
+                                    navArgument("type") {
+                                        type = NavType.StringType
+                                        defaultValue = "movie"
+                                    },
+                                    navArgument("id") {
+                                        type = NavType.StringType
+                                        defaultValue = ""
+                                    },
+                                ),
+                            ) { entry ->
+                                val type = Uri.decode(entry.arguments?.getString("type") ?: "movie")
+                                val id = Uri.decode(entry.arguments?.getString("id") ?: "")
+                                val preview = previewCache["$type:$id"]
+
+                                DetailScreen(
+                                    type = type,
+                                    id = id,
+                                    initialPreview = preview,
+                                    onBack = { navController.popBackStack() },
+                                    onMovieClick = navigateToDetail,
+                                    onPlayStream = { resolved, playTitle, metaObj, episodeLabel ->
+                                        if (resolved.isEmbed) {
+                                            val route = "embed?url=${Uri.encode(resolved.playableUrl)}&title=${Uri.encode(playTitle)}"
+                                            navController.navigate(route)
+                                        } else {
+                                            val resolvedId = metaObj?.id?.ifBlank { id } ?: id
+                                            val savedProgress = PrefsStore.getWatchProgress(resolvedId)
+                                            val resumeMs = if (savedProgress != null && savedProgress.episodeLabel == episodeLabel) {
+                                                savedProgress.positionMs
+                                            } else 0L
+
+                                            val route = buildString {
+                                                append("player?url=").append(Uri.encode(resolved.playableUrl))
+                                                append("&rawUrl=").append(Uri.encode(resolved.rawUrl))
+                                                append("&title=").append(Uri.encode(playTitle))
+                                                append("&transcoded=").append(resolved.isTranscoded)
+                                                append("&live=false")
+                                                append("&mediaId=").append(Uri.encode(resolvedId))
+                                                append("&mediaType=").append(Uri.encode(metaObj?.type ?: type))
+                                                append("&poster=").append(Uri.encode(metaObj?.poster.orEmpty()))
+                                                append("&backdrop=").append(Uri.encode(metaObj?.bestBackdrop.orEmpty()))
+                                                append("&ep=").append(Uri.encode(episodeLabel.orEmpty()))
+                                                append("&resumeMs=").append(resumeMs)
+                                            }
+                                            navController.navigate(route)
+                                        }
+                                    },
+                                )
+                            }
+
+                            composable(
+                                route = "player?url={url}&rawUrl={rawUrl}&title={title}&transcoded={transcoded}&live={live}&mediaId={mediaId}&mediaType={mediaType}&poster={poster}&backdrop={backdrop}&ep={ep}&resumeMs={resumeMs}",
+                                arguments = listOf(
+                                    navArgument("url") { type = NavType.StringType; defaultValue = DUMMY_VIDEO_URL },
+                                    navArgument("rawUrl") { type = NavType.StringType; defaultValue = DUMMY_VIDEO_URL },
+                                    navArgument("title") { type = NavType.StringType; defaultValue = "My Movie House" },
+                                    navArgument("transcoded") { type = NavType.BoolType; defaultValue = false },
+                                    navArgument("live") { type = NavType.BoolType; defaultValue = false },
+                                    navArgument("mediaId") { type = NavType.StringType; defaultValue = "" },
+                                    navArgument("mediaType") { type = NavType.StringType; defaultValue = "movie" },
+                                    navArgument("poster") { type = NavType.StringType; defaultValue = "" },
+                                    navArgument("backdrop") { type = NavType.StringType; defaultValue = "" },
+                                    navArgument("ep") { type = NavType.StringType; defaultValue = "" },
+                                    navArgument("resumeMs") { type = NavType.LongType; defaultValue = 0L },
+                                ),
+                            ) { entry ->
+                                val isLive = entry.arguments?.getBoolean("live") ?: false
+                                val queueChannel = if (isLive && liveChannelQueue.isNotEmpty()) {
+                                    liveChannelQueue.getOrNull(liveChannelIndex)
+                                } else null
+
+                                val url = queueChannel?.url
+                                    ?: Uri.decode(entry.arguments?.getString("url") ?: DUMMY_VIDEO_URL)
+                                val rawUrl = queueChannel?.url
+                                    ?: Uri.decode(entry.arguments?.getString("rawUrl") ?: url)
+                                val title = queueChannel?.name
+                                    ?: Uri.decode(entry.arguments?.getString("title") ?: "My Movie House")
+                                val transcoded = entry.arguments?.getBoolean("transcoded") ?: false
+                                val mediaId = Uri.decode(entry.arguments?.getString("mediaId") ?: "").ifBlank { null }
+                                val mediaType = Uri.decode(entry.arguments?.getString("mediaType") ?: "movie")
+                                val poster = Uri.decode(entry.arguments?.getString("poster") ?: "").ifBlank { null }
+                                val backdrop = Uri.decode(entry.arguments?.getString("backdrop") ?: "").ifBlank { null }
+                                val ep = Uri.decode(entry.arguments?.getString("ep") ?: "").ifBlank { null }
+                                val resumeMs = entry.arguments?.getLong("resumeMs") ?: 0L
+
+                                VideoPlayerScreen(
+                                    streamUrl = url,
+                                    rawUrl = rawUrl,
+                                    title = title,
+                                    isTranscodedInitially = transcoded,
+                                    isLiveTv = isLive,
+                                    mediaId = mediaId,
+                                    mediaType = mediaType,
+                                    posterUrl = poster,
+                                    backdropUrl = backdrop,
+                                    episodeLabel = ep,
+                                    resumePositionMs = resumeMs,
+                                    onPrevChannel = if (isLive && liveChannelQueue.size > 1) {
+                                        {
+                                            liveChannelIndex = (liveChannelIndex - 1 + liveChannelQueue.size) % liveChannelQueue.size
+                                        }
+                                    } else null,
+                                    onNextChannel = if (isLive && liveChannelQueue.size > 1) {
+                                        {
+                                            liveChannelIndex = (liveChannelIndex + 1) % liveChannelQueue.size
+                                        }
+                                    } else null,
+                                    onBack = { navController.popBackStack() },
+                                )
+                            }
+
+                            composable(
+                                route = "embed?url={url}&title={title}",
+                                arguments = listOf(
+                                    navArgument("url") { type = NavType.StringType; defaultValue = "" },
+                                    navArgument("title") { type = NavType.StringType; defaultValue = "Embed Player" },
+                                ),
+                            ) { entry ->
+                                val url = Uri.decode(entry.arguments?.getString("url") ?: "")
+                                val title = Uri.decode(entry.arguments?.getString("title") ?: "Embed Player")
+                                EmbedPlayerScreen(
+                                    url = url,
+                                    title = title,
+                                    onBack = { navController.popBackStack() },
+                                )
+                            }
                         }
 
-                        composable(
-                            route = "detail?type={type}&id={id}",
-                            arguments = listOf(
-                                navArgument("type") {
-                                    type = NavType.StringType
-                                    defaultValue = "movie"
-                                },
-                                navArgument("id") {
-                                    type = NavType.StringType
-                                    defaultValue = ""
-                                },
-                            ),
-                        ) { backStackEntry ->
-                            val type = Uri.decode(backStackEntry.arguments?.getString("type") ?: "movie")
-                            val id = Uri.decode(backStackEntry.arguments?.getString("id") ?: "")
-                            val preview = previewCache["$type:$id"]
-
-                            DetailScreen(
-                                type = type,
-                                id = id,
-                                initialPreview = preview,
-                                onBack = { navController.popBackStack() },
-                                onPlayStream = { resolved, title ->
-                                    val route = buildString {
-                                        append("player?url=").append(Uri.encode(resolved.playableUrl))
-                                        append("&rawUrl=").append(Uri.encode(resolved.rawUrl))
-                                        append("&title=").append(Uri.encode(title))
-                                        append("&transcoded=").append(resolved.isTranscoded)
-                                    }
-                                    navController.navigate(route)
-                                },
-                            )
-                        }
-
-                        composable(
-                            route = "player?url={url}&rawUrl={rawUrl}&title={title}&transcoded={transcoded}",
-                            arguments = listOf(
-                                navArgument("url") {
-                                    type = NavType.StringType
-                                    defaultValue = DUMMY_VIDEO_URL
-                                },
-                                navArgument("rawUrl") {
-                                    type = NavType.StringType
-                                    defaultValue = DUMMY_VIDEO_URL
-                                },
-                                navArgument("title") {
-                                    type = NavType.StringType
-                                    defaultValue = "My Movie House"
-                                },
-                                navArgument("transcoded") {
-                                    type = NavType.BoolType
-                                    defaultValue = false
-                                },
-                            ),
-                        ) { backStackEntry ->
-                            val url = Uri.decode(backStackEntry.arguments?.getString("url") ?: DUMMY_VIDEO_URL)
-                            val rawUrl = Uri.decode(backStackEntry.arguments?.getString("rawUrl") ?: url)
-                            val title = Uri.decode(backStackEntry.arguments?.getString("title") ?: "My Movie House")
-                            val transcoded = backStackEntry.arguments?.getBoolean("transcoded") ?: false
-
-                            VideoPlayerScreen(
-                                streamUrl = url,
-                                rawUrl = rawUrl,
-                                title = title,
-                                isTranscodedInitially = transcoded,
-                                onBack = { navController.popBackStack() },
+                        if (showBottomBar) {
+                            LiquidGlassBottomBar(
+                                currentRoute = currentRoute,
+                                onSelectTab = navigateToTab,
+                                modifier = Modifier.align(Alignment.BottomCenter),
                             )
                         }
                     }

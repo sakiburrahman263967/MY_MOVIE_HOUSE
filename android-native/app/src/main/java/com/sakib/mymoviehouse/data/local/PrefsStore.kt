@@ -1,0 +1,213 @@
+package com.sakib.mymoviehouse.data.local
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
+import com.sakib.mymoviehouse.data.model.Meta
+import com.sakib.mymoviehouse.data.model.WatchProgress
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * Persistent SharedPreferences store for:
+ * - Dynamic Backend Base URL (so Render/self-hosted URLs can be changed without rebuilding the APK)
+ * - Watchlist (Library)
+ * - Continue Watching progress
+ * - Home catalog section preferences & playback defaults
+ */
+object PrefsStore {
+
+    const val DEFAULT_BACKEND_URL = "https://my-movie-house-backend.onrender.com/"
+
+    private const val PREFS_NAME = "mmh_prefs"
+    private const val KEY_BASE_URL = "backend_base_url"
+    private const val KEY_WATCHLIST = "watchlist_json"
+    private const val KEY_PROGRESS = "continue_watching_json"
+    private const val KEY_HOME_SECTIONS = "home_catalog_sections_json"
+    private const val KEY_RECENT_SEARCHES = "recent_searches_json"
+    private const val KEY_PREF_QUALITY = "preferred_quality"
+    private const val KEY_PREF_AUDIO = "preferred_audio_lang"
+
+    private val gson = Gson()
+    private var prefs: SharedPreferences? = null
+
+    private val _baseUrl = MutableStateFlow(DEFAULT_BACKEND_URL)
+    val baseUrl: StateFlow<String> = _baseUrl.asStateFlow()
+
+    private val _watchlist = MutableStateFlow<List<Meta>>(emptyList())
+    val watchlist: StateFlow<List<Meta>> = _watchlist.asStateFlow()
+
+    private val _continueWatching = MutableStateFlow<List<WatchProgress>>(emptyList())
+    val continueWatching: StateFlow<List<WatchProgress>> = _continueWatching.asStateFlow()
+
+    private val _recentSearches = MutableStateFlow<List<String>>(emptyList())
+    val recentSearches: StateFlow<List<String>> = _recentSearches.asStateFlow()
+
+    private val _preferredQuality = MutableStateFlow("auto")
+    val preferredQuality: StateFlow<String> = _preferredQuality.asStateFlow()
+
+    private val _preferredAudio = MutableStateFlow("auto")
+    val preferredAudio: StateFlow<String> = _preferredAudio.asStateFlow()
+
+    private var onBaseUrlChangedListener: ((String) -> Unit)? = null
+
+    fun init(context: Context) {
+        if (prefs != null) return
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs = sp
+
+        _baseUrl.value = normalizeUrl(sp.getString(KEY_BASE_URL, DEFAULT_BACKEND_URL) ?: DEFAULT_BACKEND_URL)
+        _watchlist.value = loadWatchlist(sp)
+        _continueWatching.value = loadProgress(sp)
+        _recentSearches.value = loadRecentSearches(sp)
+        _preferredQuality.value = sp.getString(KEY_PREF_QUALITY, "auto") ?: "auto"
+        _preferredAudio.value = sp.getString(KEY_PREF_AUDIO, "auto") ?: "auto"
+    }
+
+    fun setOnBaseUrlChangedListener(listener: (String) -> Unit) {
+        onBaseUrlChangedListener = listener
+    }
+
+    fun getBaseUrl(): String = _baseUrl.value
+
+    fun setBaseUrl(rawUrl: String): String {
+        val normalized = normalizeUrl(rawUrl)
+        _baseUrl.value = normalized
+        prefs?.edit()?.putString(KEY_BASE_URL, normalized)?.apply()
+        onBaseUrlChangedListener?.invoke(normalized)
+        return normalized
+    }
+
+    fun resetBaseUrl(): String = setBaseUrl(DEFAULT_BACKEND_URL)
+
+    fun normalizeUrl(raw: String): String {
+        var trimmed = raw.trim()
+        if (trimmed.isBlank()) return DEFAULT_BACKEND_URL
+        if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            trimmed = "https://$trimmed"
+        }
+        return if (trimmed.endsWith("/")) trimmed else "$trimmed/"
+    }
+
+    // ─── Watchlist (Library) ───
+    fun isInWatchlist(id: String): Boolean = _watchlist.value.any { it.id == id }
+
+    fun toggleWatchlist(meta: Meta): Boolean {
+        val current = _watchlist.value.toMutableList()
+        val exists = current.any { it.id == meta.id }
+        if (exists) {
+            current.removeAll { it.id == meta.id }
+        } else {
+            current.add(0, meta)
+        }
+        _watchlist.value = current
+        prefs?.edit()?.putString(KEY_WATCHLIST, gson.toJson(current))?.apply()
+        return !exists
+    }
+
+    fun clearWatchlist() {
+        _watchlist.value = emptyList()
+        prefs?.edit()?.remove(KEY_WATCHLIST)?.apply()
+    }
+
+    // ─── Continue Watching (Progress) ───
+    fun saveWatchProgress(entry: WatchProgress) {
+        if (entry.id.isBlank()) return
+        val current = _continueWatching.value.toMutableList()
+        current.removeAll { it.id == entry.id }
+        current.add(0, entry.copy(updatedAt = System.currentTimeMillis()))
+        val trimmed = current.take(25)
+        _continueWatching.value = trimmed
+        prefs?.edit()?.putString(KEY_PROGRESS, gson.toJson(trimmed))?.apply()
+    }
+
+    fun getWatchProgress(id: String): WatchProgress? =
+        _continueWatching.value.firstOrNull { it.id == id }
+
+    fun removeWatchProgress(id: String) {
+        val updated = _continueWatching.value.filterNot { it.id == id }
+        _continueWatching.value = updated
+        prefs?.edit()?.putString(KEY_PROGRESS, gson.toJson(updated))?.apply()
+    }
+
+    fun clearWatchProgress() {
+        _continueWatching.value = emptyList()
+        prefs?.edit()?.remove(KEY_PROGRESS)?.apply()
+    }
+
+    // ─── Recent Searches ───
+    fun addRecentSearch(query: String) {
+        val clean = query.trim()
+        if (clean.length < 2) return
+        val updated = (listOf(clean) + _recentSearches.value.filterNot {
+            it.equals(clean, ignoreCase = true)
+        }).take(10)
+        _recentSearches.value = updated
+        prefs?.edit()?.putString(KEY_RECENT_SEARCHES, gson.toJson(updated))?.apply()
+    }
+
+    fun clearRecentSearches() {
+        _recentSearches.value = emptyList()
+        prefs?.edit()?.remove(KEY_RECENT_SEARCHES)?.apply()
+    }
+
+    // ─── Home Catalog Section Keys ───
+    fun getEnabledHomeSections(): List<String> {
+        val raw = prefs?.getString(KEY_HOME_SECTIONS, null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<String>>() {}.type
+            gson.fromJson(raw, type) ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun setEnabledHomeSections(keys: List<String>) {
+        prefs?.edit()?.putString(KEY_HOME_SECTIONS, gson.toJson(keys))?.apply()
+    }
+
+    // ─── Playback Defaults ───
+    fun setPreferredQuality(quality: String) {
+        _preferredQuality.value = quality
+        prefs?.edit()?.putString(KEY_PREF_QUALITY, quality)?.apply()
+    }
+
+    fun setPreferredAudio(lang: String) {
+        _preferredAudio.value = lang
+        prefs?.edit()?.putString(KEY_PREF_AUDIO, lang)?.apply()
+    }
+
+    private fun loadWatchlist(sp: SharedPreferences): List<Meta> {
+        val raw = sp.getString(KEY_WATCHLIST, null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<Meta>>() {}.type
+            gson.fromJson(raw, type) ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun loadProgress(sp: SharedPreferences): List<WatchProgress> {
+        val raw = sp.getString(KEY_PROGRESS, null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<WatchProgress>>() {}.type
+            gson.fromJson(raw, type) ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun loadRecentSearches(sp: SharedPreferences): List<String> {
+        val raw = sp.getString(KEY_RECENT_SEARCHES, null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<String>>() {}.type
+            gson.fromJson(raw, type) ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+}

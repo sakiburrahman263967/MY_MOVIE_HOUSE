@@ -11,28 +11,37 @@ data class HomeResponse(
 data class Catalog(
     @SerializedName("addonId") val addonId: String? = null,
     @SerializedName("addonName") val addonName: String? = null,
+    @SerializedName("groupName") val groupName: String? = null,
+    @SerializedName("repoName") val repoName: String? = null,
+    @SerializedName("pluginName") val pluginName: String? = null,
     val baseUrl: String? = null,
     val id: String = "",
     val type: String = "movie",
     val name: String = "",
     val items: List<Meta> = emptyList(),
+    val genres: List<String> = emptyList(),
     val extraRequired: List<String> = emptyList(),
-)
+) {
+    val catalogKey: String get() = "${addonId.orEmpty()}:$type:$id"
+}
 
 /** Stremio / TMDB meta item (movie or series). */
 data class Meta(
     val id: String = "",
     val tmdbId: Int? = null,
+    @SerializedName("imdb_id") val imdbId: String? = null,
     val type: String = "movie",
     val name: String? = null,
     val title: String? = null,
     val poster: String? = null,
     val background: String? = null,
+    val backdrop: String? = null,
     val description: String? = null,
     val year: String? = null,
     val releaseInfo: String? = null,
     val runtime: String? = null,
     @SerializedName("imdbRating") val imdbRating: String? = null,
+    val rating: String? = null,
     val genres: List<String> = emptyList(),
     val cast: List<CastMember> = emptyList(),
     val director: List<String> = emptyList(),
@@ -40,9 +49,22 @@ data class Meta(
     val seasons: List<Season> = emptyList(),
     val totalSeasons: Int? = null,
     val totalEpisodes: Int? = null,
+    val character: String? = null,
+    val isDocumentary: Boolean? = null,
 ) {
-    val displayTitle: String get() = name?.takeIf { it.isNotBlank() } ?: title?.takeIf { it.isNotBlank() } ?: "Untitled"
-    val displayYear: String get() = year?.takeIf { it.isNotBlank() } ?: releaseInfo?.takeIf { it.isNotBlank() } ?: ""
+    val displayTitle: String
+        get() = name?.takeIf { it.isNotBlank() } ?: title?.takeIf { it.isNotBlank() } ?: "Untitled"
+
+    val displayYear: String
+        get() = year?.takeIf { it.isNotBlank() } ?: releaseInfo?.takeIf { it.isNotBlank() } ?: ""
+
+    val displayRating: String?
+        get() = imdbRating?.takeIf { it.isNotBlank() } ?: rating?.takeIf { it.isNotBlank() }
+
+    val bestBackdrop: String?
+        get() = background?.takeIf { it.isNotBlank() }
+            ?: backdrop?.takeIf { it.isNotBlank() }
+            ?: poster?.takeIf { it.isNotBlank() }
 }
 
 data class CastMember(
@@ -86,7 +108,7 @@ data class SeasonEpisodesResponse(
     val episodes: List<Episode> = emptyList(),
 )
 
-/** Stremio / Custom FTP / Emby merged stream returned by backend /api/streams. */
+/** Stremio / Custom FTP / Emby / CloudStream / BDIX stream returned by /api/streams. */
 data class Stream(
     val name: String? = null,
     val title: String? = null,
@@ -95,6 +117,9 @@ data class Stream(
     val rawUrl: String? = null,
     @SerializedName("externalUrl") val externalUrl: String? = null,
     val infoHash: String? = null,
+    val isTorrent: Boolean? = null,
+    val isLive: Boolean? = null,
+    val poster: String? = null,
     val quality: String? = null,
     val size: String? = null,
     val sound: String? = null,
@@ -118,3 +143,302 @@ data class BehaviorHints(
 data class ProxyHeaders(val request: Map<String, String>? = null)
 
 data class StreamsResponse(val streams: List<Stream> = emptyList())
+
+// ─── Health & App Config ───
+data class HealthResponse(
+    val status: String = "",
+    val supabase: Boolean = false,
+)
+
+data class AppConfig(
+    val tmdbApiKey: String? = null,
+    val addons: List<AddonInfo> = emptyList(),
+    val homeCatalogSections: List<String> = emptyList(),
+)
+
+data class SaveConfigRequest(
+    val tmdbApiKey: String? = null,
+    val homeCatalogSections: List<String>? = null,
+)
+
+data class SaveConfigResponse(
+    val success: Boolean = false,
+    val config: AppConfig? = null,
+    val error: String? = null,
+)
+
+data class TmdbValidationResponse(
+    val valid: Boolean = false,
+)
+
+// ─── Stremio Addons ───
+data class AddonInfo(
+    val id: String = "",
+    val name: String = "",
+    val url: String = "",
+    val enabled: Boolean = true,
+    val builtin: Boolean = false,
+    val description: String? = null,
+    val logo: String? = null,
+)
+
+data class AddAddonRequest(
+    val url: String,
+    val name: String? = null,
+)
+
+data class AddonHealthItem(
+    val id: String = "",
+    val name: String = "",
+    val status: String = "unknown",
+    val latency: Long? = null,
+    val error: String? = null,
+    val enabled: Boolean = true,
+)
+
+data class AddonsHealthResponse(
+    val health: List<AddonHealthItem> = emptyList(),
+)
+
+data class BasicSuccessResponse(
+    val success: Boolean = false,
+    val error: String? = null,
+)
+
+// ─── CloudStream Repositories & Plugins ───
+data class CloudStreamPlugin(
+    val internalName: String? = null,
+    val name: String = "",
+    val url: String? = null,
+    val iconUrl: String? = null,
+    val language: String? = null,
+    val tvTypes: List<String> = emptyList(),
+    val enabled: Boolean = true,
+) {
+    val pluginKey: String get() = internalName?.takeIf { it.isNotBlank() } ?: name
+}
+
+data class CloudStreamRepo(
+    val id: String = "",
+    val name: String = "",
+    val url: String = "",
+    val rawUrl: String? = null,
+    val description: String? = null,
+    val enabled: Boolean = true,
+    val plugins: List<CloudStreamPlugin> = emptyList(),
+)
+
+data class CloudStreamReposResponse(
+    val repos: List<CloudStreamRepo> = emptyList(),
+    val masterEnabled: Boolean = true,
+)
+
+data class AddCloudStreamRepoRequest(val url: String)
+
+data class CloudStreamActionResponse(
+    val success: Boolean = false,
+    val repo: CloudStreamRepo? = null,
+    val repos: List<CloudStreamRepo>? = null,
+    val masterEnabled: Boolean? = null,
+    val enabled: Boolean? = null,
+    val error: String? = null,
+)
+
+// ─── IPTV & Live TV ───
+data class IptvPlaylist(
+    val id: String = "",
+    val name: String = "",
+    val type: String = "m3u",
+    val url: String? = null,
+    val serverUrl: String? = null,
+    val enabled: Boolean = true,
+    val builtin: Boolean = false,
+    val createdAt: String? = null,
+)
+
+data class IptvPlaylistsResponse(
+    val playlists: List<IptvPlaylist> = emptyList(),
+    val success: Boolean = true,
+    val error: String? = null,
+)
+
+data class AddIptvPlaylistRequest(
+    val name: String,
+    val type: String,
+    val url: String? = null,
+    val rawContent: String? = null,
+    val serverUrl: String? = null,
+    val username: String? = null,
+    val password: String? = null,
+)
+
+data class IptvChannel(
+    val id: String = "",
+    val name: String = "",
+    val logo: String? = null,
+    val group: String? = null,
+    val category: String? = null,
+    val rawGroup: String? = null,
+    val url: String = "",
+    val playlistName: String? = null,
+    val isLive: Boolean = true,
+)
+
+data class IptvChannelsResponse(
+    val total: Int = 0,
+    val channels: List<IptvChannel> = emptyList(),
+    val categories: List<String> = emptyList(),
+)
+
+data class IptvCategoriesResponse(
+    val categories: List<String> = emptyList(),
+)
+
+data class IptvRefreshResponse(
+    val success: Boolean = false,
+    val count: Int = 0,
+    val playlists: List<IptvPlaylist> = emptyList(),
+)
+
+// ─── Actor Credits & Similar ───
+data class PersonInfo(
+    val id: Int? = null,
+    val name: String = "",
+    val photo: String? = null,
+    val biography: String? = null,
+    val birthday: String? = null,
+    val placeOfBirth: String? = null,
+    val knownFor: String? = null,
+)
+
+data class PersonCreditsResponse(
+    val person: PersonInfo? = null,
+    val cast: List<Meta> = emptyList(),
+)
+
+data class SimilarResponse(
+    val results: List<Meta> = emptyList(),
+)
+
+// ─── Local Watch Progress ───
+data class WatchProgress(
+    val id: String = "",
+    val type: String = "movie",
+    val title: String = "",
+    val poster: String? = null,
+    val backdrop: String? = null,
+    val streamUrl: String = "",
+    val rawUrl: String = "",
+    val isTranscoded: Boolean = false,
+    val episodeLabel: String? = null,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+// ─── Presets (1:1 parity with React frontend) ───
+data class PlatformPreset(
+    val id: String,
+    val name: String,
+    val category: String,
+    val accentHex: Long,
+    val badge: String,
+)
+
+val PRESET_STREAMING_PLATFORMS = listOf(
+    // Global
+    PlatformPreset("netflix", "Netflix", "global", 0xFFE50914, "Global #1"),
+    PlatformPreset("prime", "Amazon Prime Video", "global", 0xFF00A8E1, "Originals"),
+    PlatformPreset("hbo", "HBO Max", "global", 0xFF9933FF, "Blockbusters"),
+    PlatformPreset("disney", "Disney+", "global", 0xFF113CCF, "Marvel & Pixar"),
+    PlatformPreset("apple", "Apple TV+", "global", 0xFFFFFFFF, "4K HDR"),
+    PlatformPreset("paramount", "Paramount+", "global", 0xFF0064FF, "Premieres"),
+    PlatformPreset("hulu", "Hulu", "global", 0xFF1CE783, "Live & Shows"),
+    PlatformPreset("peacock", "Peacock", "global", 0xFF14B8A6, "NBC Universal"),
+    // India
+    PlatformPreset("jiohotstar", "JioHotstar", "india", 0xFFF59E0B, "Hotstar + Jio"),
+    PlatformPreset("sonyliv", "SonyLIV", "india", 0xFF1877F2, "Premium"),
+    PlatformPreset("zee5", "ZEE5", "india", 0xFF8230C6, "Desi Originals"),
+    PlatformPreset("hoichoi-in", "Hoichoi (Bengali)", "india", 0xFFFFB800, "Bengali"),
+    PlatformPreset("aha", "aha (Telugu/South)", "india", 0xFFFF5C00, "100% Telugu"),
+    PlatformPreset("sunnxt", "Sun NXT", "india", 0xFFFF9900, "Tamil/South"),
+    // Bangladesh
+    PlatformPreset("hoichoi-bd", "Hoichoi BD", "bd", 0xFFFFB800, "বাংলা ওয়েব"),
+    PlatformPreset("chorki", "Chorki", "bd", 0xFFDC2626, "ফিল্মি ফান"),
+    PlatformPreset("bongobd", "Bongo BD", "bd", 0xFFEF4444, "সবাই দেখো"),
+    PlatformPreset("bioscope", "Bioscope", "bd", 0xFF059669, "GP Live"),
+    PlatformPreset("toffee", "Toffee", "bd", 0xFFEA580C, "লাইভ টিভি"),
+    PlatformPreset("binge", "Binge", "bd", 0xFF9333EA, "অরিজিনালস"),
+    // Pakistan
+    PlatformPreset("tamasha", "Tamasha", "pk", 0xFFE11D48, "Jazz Live"),
+    PlatformPreset("tapmad", "Tapmad", "pk", 0xFF10B981, "Live Sports"),
+    PlatformPreset("urduflix", "UrduFlix", "pk", 0xFF2563EB, "Urdu Originals"),
+    PlatformPreset("aryzap", "ARY ZAP", "pk", 0xFFD97706, "ARY Network"),
+    // Adult 18+
+    PlatformPreset("ullu", "Ullu", "adult", 0xFFE11D48, "18+ Originals"),
+    PlatformPreset("altt", "ALTT (ALTBalaji)", "adult", 0xFFDC2626, "18+ Thriller"),
+    PlatformPreset("vivamax", "Vivamax", "adult", 0xFFEA580C, "18+ Asian"),
+    PlatformPreset("kooku", "Kooku", "adult", 0xFFC026D3, "18+ Web"),
+    PlatformPreset("desiflix", "Desiflix", "adult", 0xFFDB2777, "18+ Desi"),
+)
+
+data class AddonPreset(
+    val id: String,
+    val name: String,
+    val description: String,
+    val url: String,
+    val badge: String,
+)
+
+val PRESET_ADDONS = listOf(
+    AddonPreset(
+        id = "torrentio-preset",
+        name = "Torrentio Multi-Streams",
+        description = "Premier multi-source scraper: 4K, 1080p, 720p resources for movies & series.",
+        url = "https://torrentio.strem.fun/manifest.json",
+        badge = "Multi-Quality",
+    ),
+    AddonPreset(
+        id = "cyberflix-preset",
+        name = "CyberFlix Catalog",
+        description = "Curated catalogs across Netflix, Disney+, Apple TV+, HBO Max & Prime.",
+        url = "https://cyberflix.elfhosted.com/manifest.json",
+        badge = "Catalogs",
+    ),
+    AddonPreset(
+        id = "kitsu-preset",
+        name = "Anime Kitsu",
+        description = "Comprehensive Anime catalog from Kitsu.io with trending & seasonal releases.",
+        url = "https://anime-kitsu.strem.fun/manifest.json",
+        badge = "Anime",
+    ),
+    AddonPreset(
+        id = "mediafusion-preset",
+        name = "MediaFusion | ElfHosted",
+        description = "Multi-source streams including live TV, movies, sports & regional catalogs.",
+        url = "https://mediafusion.elfhosted.com/manifest.json",
+        badge = "Multi-Source",
+    ),
+)
+
+data class CloudStreamPreset(
+    val name: String,
+    val description: String,
+    val url: String,
+    val badge: String,
+)
+
+val PRESET_CLOUDSTREAM_REPOS = listOf(
+    CloudStreamPreset(
+        name = "Redowan's CloudStream (BDIX & South Asia)",
+        description = "DhakaFlix, ICC FTP, MoviesFlix, EmwBD, Mp4Moviez, 9kMovies & fast BDIX mirrors.",
+        url = "https://raw.githubusercontent.com/redowan99/Redowan-CloudStream/master/repo.json",
+        badge = "BDIX & Bangla",
+    ),
+    CloudStreamPreset(
+        name = "Phisher CloudStream Extensions",
+        description = "86 extensions: HDHub4u, UHDmovies, Desicinemas, ShowBox, SuperStream, BanglaPlex, Anime.",
+        url = "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json",
+        badge = "86 Plugins",
+    ),
+)
