@@ -211,10 +211,9 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
 
         viewModelScope.launch {
             try {
-                val rawStreams = repository.fetchStreams(type, streamId)
-                val baseUrl = PrefsStore.getBaseUrl()
+                val rawStreams = repository.fetchStreams(type, streamId, meta = _uiState.value.meta)
                 val resolved = StreamUrlResolver.sortStreams(
-                    rawStreams.mapNotNull { StreamUrlResolver.resolve(it, baseUrl) }
+                    rawStreams.mapNotNull { StreamUrlResolver.resolve(it) }
                 )
                 _uiState.value = _uiState.value.copy(
                     streams = resolved,

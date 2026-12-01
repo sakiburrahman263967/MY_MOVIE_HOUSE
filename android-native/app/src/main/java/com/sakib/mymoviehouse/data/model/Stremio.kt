@@ -219,6 +219,7 @@ data class AddonManifest(
     val name: String? = null,
     val version: String? = null,
     val description: String? = null,
+    val logo: String? = null,
     val types: List<String> = emptyList(),
     val idPrefixes: List<String> = emptyList(),
     val catalogs: List<Catalog> = emptyList(),
@@ -235,7 +236,20 @@ data class MetaResponse(
 enum class StreamSourceType {
     STREMIO_ADDON,
     CUSTOM_FTP,
+    EMBY_SERVER,
+    BDIX_FTP,
 }
+
+data class EmbyServerConfig(
+    val id: String = "",
+    val name: String = "",
+    val serverUrl: String = "",
+    val apiKey: String = "",
+    val username: String = "",
+    val password: String = "",
+    val enabled: Boolean = true,
+    val builtin: Boolean = false,
+)
 
 data class PlayableStream(
     val url: String = "",
@@ -270,6 +284,7 @@ data class CloudStreamRepo(
     val rawUrl: String? = null,
     val description: String? = null,
     val enabled: Boolean = true,
+    val builtin: Boolean = false,
     val plugins: List<CloudStreamPlugin> = emptyList(),
 )
 
@@ -295,7 +310,10 @@ data class IptvPlaylist(
     val name: String = "",
     val type: String = "m3u",
     val url: String? = null,
+    val rawContent: String? = null,
     val serverUrl: String? = null,
+    val username: String? = null,
+    val password: String? = null,
     val enabled: Boolean = true,
     val builtin: Boolean = false,
     val createdAt: String? = null,
@@ -374,7 +392,8 @@ data class WatchProgress(
     val backdrop: String? = null,
     val streamUrl: String = "",
     val rawUrl: String = "",
-    val isTranscoded: Boolean = false,
+    val preferLibVlc: Boolean = false,
+    val headersJson: String = "",
     val episodeLabel: String? = null,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,

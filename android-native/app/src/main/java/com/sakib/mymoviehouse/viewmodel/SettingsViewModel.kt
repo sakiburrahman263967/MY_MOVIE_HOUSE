@@ -14,13 +14,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 data class SettingsUiState(
-    val backendUrlInput: String = PrefsStore.getBaseUrl(),
-    val connectionStatus: String? = null,
-    val isTestingConnection: Boolean = false,
-    val isConnectionHealthy: Boolean? = null,
-    val tmdbKeyInput: String = "",
-    val savedTmdbKey: String = "",
+    val tmdbKeyInput: String = PrefsStore.getTmdbApiKey(),
+    val savedTmdbKey: String = PrefsStore.getTmdbApiKey(),
     val tmdbMessage: String? = null,
+    val isTmdbError: Boolean = false,
     val isSavingTmdb: Boolean = false,
     val allCatalogs: List<Catalog> = emptyList(),
     val enabledSectionKeys: Set<String> = emptySet(),
@@ -40,57 +37,19 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
     val progressCount: StateFlow<List<com.sakib.mymoviehouse.data.model.WatchProgress>> = PrefsStore.continueWatching
 
     init {
-        loadRemoteConfig()
+        loadLocalConfig()
     }
 
-    fun onBackendUrlChanged(url: String) {
-        _uiState.value = _uiState.value.copy(backendUrlInput = url)
-    }
-
-    fun saveAndTestBackendUrl() {
-        val normalized = PrefsStore.setBaseUrl(_uiState.value.backendUrlInput)
-        _uiState.value = _uiState.value.copy(
-            backendUrlInput = normalized,
-            isTestingConnection = true,
-            connectionStatus = "Testing $normalized...",
-            isConnectionHealthy = null,
-        )
-        viewModelScope.launch {
-            try {
-                val health = repository.checkHealth()
-                _uiState.value = _uiState.value.copy(
-                    isTestingConnection = false,
-                    isConnectionHealthy = health.status == "ok",
-                    connectionStatus = "Connected (status: ${health.status}, supabase: ${health.supabase})",
-                )
-                loadRemoteConfig()
-            } catch (e: Exception) {
-                _uiState.value = _uiState.value.copy(
-                    isTestingConnection = false,
-                    isConnectionHealthy = false,
-                    connectionStatus = ApiErrorParser.format(e, "Connection check failed"),
-                )
-            }
-        }
-    }
-
-    fun resetDefaultBackendUrl() {
-        val def = PrefsStore.resetBaseUrl()
-        _uiState.value = _uiState.value.copy(backendUrlInput = def)
-        saveAndTestBackendUrl()
-    }
-
-    fun loadRemoteConfig() {
+    fun loadLocalConfig() {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoadingCatalogs = true)
             try {
                 val (config, catalogs) = coroutineScope {
-                    val cfg = async { runCatching { repository.fetchConfig() }.getOrNull() }
+                    val cfg = async { repository.fetchConfig() }
                     val cats = async { runCatching { repository.fetchAllCatalogDefinitions() }.getOrDefault(emptyList()) }
                     cfg.await() to cats.await()
                 }
                 val savedSections = PrefsStore.getEnabledHomeSections()
-                    .ifEmpty { config?.homeCatalogSections.orEmpty() }
                 val browseable = catalogs.filterNot { it.extraRequired.contains("search") }
                 val effectiveKeys = if (savedSections.isNotEmpty()) {
                     savedSections.toSet()
@@ -98,8 +57,8 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
                     browseable.take(12).map { it.catalogKey }.toSet()
                 }
                 _uiState.value = _uiState.value.copy(
-                    savedTmdbKey = config?.tmdbApiKey.orEmpty(),
-                    tmdbKeyInput = config?.tmdbApiKey.orEmpty(),
+                    savedTmdbKey = config.tmdbApiKey.orEmpty(),
+                    tmdbKeyInput = config.tmdbApiKey.orEmpty(),
                     allCatalogs = browseable,
                     enabledSectionKeys = effectiveKeys,
                     isLoadingCatalogs = false,
@@ -107,35 +66,40 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(
                     isLoadingCatalogs = false,
-                    catalogMessage = ApiErrorParser.format(e, "Could not load remote config"),
+                    catalogMessage = ApiErrorParser.format(e, "Could not load catalogs"),
                 )
             }
         }
     }
 
     fun onTmdbKeyChanged(value: String) {
-        _uiState.value = _uiState.value.copy(tmdbKeyInput = value, tmdbMessage = null)
+        _uiState.value = _uiState.value.copy(tmdbKeyInput = value, tmdbMessage = null, isTmdbError = false)
     }
 
     fun saveAndVerifyTmdbKey() {
         val key = _uiState.value.tmdbKeyInput.trim()
         if (key.isBlank()) {
-            _uiState.value = _uiState.value.copy(tmdbMessage = "Please enter a TMDB v3 API key.")
+            _uiState.value = _uiState.value.copy(
+                tmdbMessage = "Please enter a TMDB v3 API key.",
+                isTmdbError = true,
+            )
             return
         }
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isSavingTmdb = true, tmdbMessage = null)
+            _uiState.value = _uiState.value.copy(isSavingTmdb = true, tmdbMessage = null, isTmdbError = false)
             try {
                 val res = repository.saveConfig(tmdbApiKey = key)
                 _uiState.value = _uiState.value.copy(
                     isSavingTmdb = false,
                     savedTmdbKey = res.config?.tmdbApiKey ?: key,
-                    tmdbMessage = if (res.success) "TMDB API Key verified & saved!" else (res.error ?: "Saved."),
+                    tmdbMessage = if (res.success) "TMDB API Key verified & saved locally!" else (res.error ?: "Invalid key."),
+                    isTmdbError = !res.success,
                 )
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(
                     isSavingTmdb = false,
                     tmdbMessage = ApiErrorParser.format(e, "TMDB verification failed"),
+                    isTmdbError = true,
                 )
             }
         }
@@ -167,10 +131,10 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
     private fun persistSections(keys: Set<String>) {
         val list = keys.toList()
         PrefsStore.setEnabledHomeSections(list)
-        _uiState.value = _uiState.value.copy(enabledSectionKeys = keys, catalogMessage = "Home sections updated (${keys.size} active).")
-        viewModelScope.launch {
-            runCatching { repository.saveConfig(homeCatalogSections = list) }
-        }
+        _uiState.value = _uiState.value.copy(
+            enabledSectionKeys = keys,
+            catalogMessage = "Home sections updated (${keys.size} active).",
+        )
     }
 
     fun setPreferredQuality(q: String) = PrefsStore.setPreferredQuality(q)

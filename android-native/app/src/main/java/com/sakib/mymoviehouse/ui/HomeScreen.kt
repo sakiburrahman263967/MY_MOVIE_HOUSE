@@ -67,7 +67,9 @@ import com.sakib.mymoviehouse.data.model.Meta
 import com.sakib.mymoviehouse.data.model.PRESET_STREAMING_PLATFORMS
 import com.sakib.mymoviehouse.data.model.PlatformPreset
 import com.sakib.mymoviehouse.data.model.WatchProgress
+import com.sakib.mymoviehouse.ui.components.BackendErrorCard
 import com.sakib.mymoviehouse.ui.components.PosterGlassCard
+import com.sakib.mymoviehouse.ui.components.ServerWakeLoadingCard
 import com.sakib.mymoviehouse.ui.theme.AccentPillButton
 import com.sakib.mymoviehouse.ui.theme.GlassCard
 import com.sakib.mymoviehouse.ui.theme.GlassColors
@@ -197,23 +199,15 @@ fun HomeScreen(
         when (val s = state) {
             is HomeUiState.Loading -> {
                 Box(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    GlassCard(shape = RoundedCornerShape(28.dp), contentPadding = 24.dp) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            CircularProgressIndicator(color = GlassColors.Accent)
-                            Text(
-                                text = "Loading Spatial Catalogs...",
-                                color = GlassColors.TextSecondary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        }
-                    }
+                    ServerWakeLoadingCard(
+                        title = "Loading Spatial Catalogs...",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
 
@@ -224,43 +218,11 @@ fun HomeScreen(
                         .padding(24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    GlassCard(modifier = Modifier.fillMaxWidth()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(
-                                text = "Backend Connection Issue",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp,
-                            )
-                            Text(
-                                text = s.message,
-                                color = GlassColors.Rose,
-                                fontSize = 13.sp,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                AccentPillButton(onClick = { viewModel.load() }) {
-                                    Text(
-                                        text = "Retry",
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp,
-                                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-                                    )
-                                }
-                                GlassPillButton(onClick = onOpenSettings) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Icon(Icons.Filled.Settings, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                        Text("Change Server URL", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    BackendErrorCard(
+                        message = s.message,
+                        onRetry = { viewModel.load() },
+                        onOpenSettings = onOpenSettings,
+                    )
                 }
             }
 

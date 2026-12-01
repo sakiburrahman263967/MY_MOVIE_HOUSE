@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,6 +29,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -35,8 +38,10 @@ import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.sakib.mymoviehouse.data.model.Meta
+import com.sakib.mymoviehouse.ui.theme.AccentPillButton
 import com.sakib.mymoviehouse.ui.theme.GlassCard
 import com.sakib.mymoviehouse.ui.theme.GlassColors
+import com.sakib.mymoviehouse.ui.theme.GlassPillButton
 import com.sakib.mymoviehouse.ui.theme.PillShape
 
 /** Reusable 2:3 VisionOS Liquid Glass poster card for rows and grids. */
@@ -161,6 +166,95 @@ fun PosterGlassCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+        }
+    }
+}
+
+/** Liquid Glass loading card for direct on-device TMDB, addon, and local scraper loading. */
+@Composable
+fun ServerWakeLoadingCard(
+    title: String = "Loading Spatial Catalogs...",
+    modifier: Modifier = Modifier,
+) {
+    GlassCard(
+        modifier = modifier,
+        shape = RoundedCornerShape(28.dp),
+        contentPadding = 24.dp,
+        borderColor = GlassColors.GlassBorderBright,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            CircularProgressIndicator(color = GlassColors.Accent)
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = "Fetching directly from TMDB, Stremio/Nuvio addons, and local sources...",
+                color = GlassColors.TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+/** Liquid Glass error card with Retry and Settings actions. */
+@Composable
+fun BackendErrorCard(
+    message: String,
+    onRetry: (() -> Unit)? = null,
+    onOpenSettings: () -> Unit,
+    title: String = "Source Connection Error",
+    modifier: Modifier = Modifier,
+) {
+    GlassCard(modifier = modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = title,
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = 16.sp,
+            )
+            Text(
+                text = message,
+                color = GlassColors.Rose,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(top = 4.dp),
+            ) {
+                if (onRetry != null) {
+                    AccentPillButton(onClick = onRetry) {
+                        Text(
+                            text = "Retry",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                        )
+                    }
+                }
+                GlassPillButton(onClick = onOpenSettings) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(Icons.Filled.Settings, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Text("Settings", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
         }
     }

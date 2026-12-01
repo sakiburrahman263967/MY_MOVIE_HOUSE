@@ -6,23 +6,23 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.sakib.mymoviehouse.data.model.Meta
 import com.sakib.mymoviehouse.data.model.WatchProgress
+import com.sakib.mymoviehouse.data.remote.TmdbClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Persistent SharedPreferences store for:
- * - Dynamic Backend Base URL (so Render/self-hosted URLs can be changed without rebuilding the APK)
+ * Persistent SharedPreferences store (backed up via Android Auto Backup):
+ * - TMDB v3 API key
  * - Watchlist (Library)
  * - Continue Watching progress
  * - Home catalog section preferences & playback defaults
+ * - Recent searches
  */
 object PrefsStore {
 
-    const val DEFAULT_BACKEND_URL = "https://my-movie-house-backend.onrender.com/"
-
     private const val PREFS_NAME = "mmh_prefs"
-    private const val KEY_BASE_URL = "backend_base_url"
+    private const val KEY_TMDB_API_KEY = "tmdb_api_key"
     private const val KEY_WATCHLIST = "watchlist_json"
     private const val KEY_PROGRESS = "continue_watching_json"
     private const val KEY_HOME_SECTIONS = "home_catalog_sections_json"
@@ -33,8 +33,8 @@ object PrefsStore {
     private val gson = Gson()
     private var prefs: SharedPreferences? = null
 
-    private val _baseUrl = MutableStateFlow(DEFAULT_BACKEND_URL)
-    val baseUrl: StateFlow<String> = _baseUrl.asStateFlow()
+    private val _tmdbApiKey = MutableStateFlow(TmdbClient.DEFAULT_TMDB_API_KEY)
+    val tmdbApiKey: StateFlow<String> = _tmdbApiKey.asStateFlow()
 
     private val _watchlist = MutableStateFlow<List<Meta>>(emptyList())
     val watchlist: StateFlow<List<Meta>> = _watchlist.asStateFlow()
@@ -51,46 +51,31 @@ object PrefsStore {
     private val _preferredAudio = MutableStateFlow("auto")
     val preferredAudio: StateFlow<String> = _preferredAudio.asStateFlow()
 
-    private var onBaseUrlChangedListener: ((String) -> Unit)? = null
-
     fun init(context: Context) {
         if (prefs != null) return
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs = sp
 
-        _baseUrl.value = normalizeUrl(sp.getString(KEY_BASE_URL, DEFAULT_BACKEND_URL) ?: DEFAULT_BACKEND_URL)
+        _tmdbApiKey.value = sp.getString(KEY_TMDB_API_KEY, TmdbClient.DEFAULT_TMDB_API_KEY)
+            ?.takeIf { it.isNotBlank() }
+            ?: TmdbClient.DEFAULT_TMDB_API_KEY
         _watchlist.value = loadWatchlist(sp)
         _continueWatching.value = loadProgress(sp)
         _recentSearches.value = loadRecentSearches(sp)
         _preferredQuality.value = sp.getString(KEY_PREF_QUALITY, "auto") ?: "auto"
         _preferredAudio.value = sp.getString(KEY_PREF_AUDIO, "auto") ?: "auto"
+
+        LocalSourcesStore.init(context.applicationContext)
     }
 
-    fun setOnBaseUrlChangedListener(listener: (String) -> Unit) {
-        onBaseUrlChangedListener = listener
-    }
+    // ─── TMDB API Key ───
+    fun getTmdbApiKey(): String = _tmdbApiKey.value.ifBlank { TmdbClient.DEFAULT_TMDB_API_KEY }
 
-    fun getBaseUrl(): String = _baseUrl.value
-
-    fun setBaseUrl(rawUrl: String): String {
-        val normalized = normalizeUrl(rawUrl)
-        _baseUrl.value = normalized
-        prefs?.edit()?.putString(KEY_BASE_URL, normalized)?.apply()
-        onBaseUrlChangedListener?.invoke(normalized)
-        return normalized
-    }
-
-    fun resetBaseUrl(): String = setBaseUrl(DEFAULT_BACKEND_URL)
-
-    fun normalizeUrl(raw: String): String {
-        var trimmed = raw.trim()
-        if (trimmed.isBlank()) return DEFAULT_BACKEND_URL
-        if (!trimmed.startsWith("http://", ignoreCase = true) &&
-            !trimmed.startsWith("https://", ignoreCase = true)
-        ) {
-            trimmed = "https://$trimmed"
-        }
-        return if (trimmed.endsWith("/")) trimmed else "$trimmed/"
+    fun setTmdbApiKey(key: String): String {
+        val clean = key.trim().ifBlank { TmdbClient.DEFAULT_TMDB_API_KEY }
+        _tmdbApiKey.value = clean
+        prefs?.edit()?.putString(KEY_TMDB_API_KEY, clean)?.apply()
+        return clean
     }
 
     // ─── Watchlist (Library) ───

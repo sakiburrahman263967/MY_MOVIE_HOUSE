@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sakib.mymoviehouse.data.model.Meta
+import com.sakib.mymoviehouse.ui.components.BackendErrorCard
 import com.sakib.mymoviehouse.ui.components.PosterGlassCard
 import com.sakib.mymoviehouse.ui.theme.AccentPillButton
 import com.sakib.mymoviehouse.ui.theme.GlassCard
@@ -52,6 +53,7 @@ fun SearchScreen(
     modifier: Modifier = Modifier,
     viewModel: SearchViewModel = viewModel(),
     onMovieClick: (Meta) -> Unit = {},
+    onOpenSettings: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
@@ -150,20 +152,30 @@ fun SearchScreen(
         }
 
         if (state.isSearching) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                CircularProgressIndicator(
-                    color = GlassColors.Accent,
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                )
-                Text(
-                    text = "Searching addons, MovieBox, Dramachi & TMDB...",
-                    color = GlassColors.TextSecondary,
-                    fontSize = 12.sp,
-                )
+            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircularProgressIndicator(
+                        color = GlassColors.Accent,
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Searching TMDB & Stremio/Nuvio addons...",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Querying catalogs directly from your device...",
+                            color = GlassColors.TextSecondary,
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
             }
         }
 
@@ -219,9 +231,12 @@ fun SearchScreen(
                 }
             }
         } else if (!state.error.isNullOrBlank()) {
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Text(state.error.orEmpty(), color = GlassColors.Rose, fontSize = 13.sp)
-            }
+            BackendErrorCard(
+                title = "Search Connection Issue",
+                message = state.error.orEmpty(),
+                onRetry = { viewModel.submitSearch() },
+                onOpenSettings = onOpenSettings,
+            )
         } else if (!state.isSearching && filteredResults.isEmpty()) {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Text(

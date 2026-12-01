@@ -49,6 +49,8 @@ import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.sakib.mymoviehouse.data.model.IptvChannel
+import com.sakib.mymoviehouse.ui.components.BackendErrorCard
+import com.sakib.mymoviehouse.ui.components.ServerWakeLoadingCard
 import com.sakib.mymoviehouse.ui.theme.AccentPillButton
 import com.sakib.mymoviehouse.ui.theme.GlassCard
 import com.sakib.mymoviehouse.ui.theme.GlassColors
@@ -63,6 +65,7 @@ fun LiveTvScreen(
     viewModel: LiveTvViewModel = viewModel(),
     onPlayChannel: (channel: IptvChannel, queue: List<IptvChannel>, index: Int) -> Unit = { _, _, _ -> },
     onManagePlaylists: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val filtered = state.filteredChannels
@@ -217,25 +220,19 @@ fun LiveTvScreen(
         when {
             state.isLoading -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = GlassColors.Accent)
+                    ServerWakeLoadingCard(
+                        title = "Loading Live TV Channels...",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
             !state.error.isNullOrBlank() -> {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Live TV Load Error", color = Color.White, fontWeight = FontWeight.Bold)
-                        Text(state.error.orEmpty(), color = GlassColors.Rose, fontSize = 12.sp)
-                        AccentPillButton(onClick = { viewModel.load() }) {
-                            Text(
-                                "Retry",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            )
-                        }
-                    }
-                }
+                BackendErrorCard(
+                    title = "Live TV Load Error",
+                    message = state.error.orEmpty(),
+                    onRetry = { viewModel.load() },
+                    onOpenSettings = onOpenSettings,
+                )
             }
             filtered.isEmpty() -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

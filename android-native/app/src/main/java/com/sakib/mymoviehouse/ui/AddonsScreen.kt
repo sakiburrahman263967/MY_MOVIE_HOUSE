@@ -58,6 +58,8 @@ import com.sakib.mymoviehouse.data.model.CloudStreamRepo
 import com.sakib.mymoviehouse.data.model.IptvPlaylist
 import com.sakib.mymoviehouse.data.model.PRESET_ADDONS
 import com.sakib.mymoviehouse.data.model.PRESET_CLOUDSTREAM_REPOS
+import com.sakib.mymoviehouse.ui.components.BackendErrorCard
+import com.sakib.mymoviehouse.ui.components.ServerWakeLoadingCard
 import com.sakib.mymoviehouse.ui.theme.AccentPillButton
 import com.sakib.mymoviehouse.ui.theme.GlassCard
 import com.sakib.mymoviehouse.ui.theme.GlassColors
@@ -72,6 +74,7 @@ fun AddonsScreen(
     modifier: Modifier = Modifier,
     initialTab: AddonsTab? = null,
     viewModel: AddonsViewModel = viewModel(),
+    onOpenSettings: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -144,23 +147,25 @@ fun AddonsScreen(
 
         // Feedback Banner
         if (!state.statusMessage.isNullOrBlank()) {
-            GlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                contentPadding = 12.dp,
-                borderColor = if (state.isError) GlassColors.Rose else GlassColors.Emerald,
-            ) {
-                Row(
+            if (state.isError) {
+                BackendErrorCard(
+                    title = "Source Error",
+                    message = state.statusMessage.orEmpty(),
+                    onRetry = { viewModel.loadAll() },
+                    onOpenSettings = onOpenSettings,
+                )
+            } else {
+                GlassCard(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = 12.dp,
+                    borderColor = GlassColors.Emerald,
                 ) {
                     Text(
                         text = state.statusMessage.orEmpty(),
-                        color = if (state.isError) GlassColors.Rose else GlassColors.Emerald,
+                        color = GlassColors.Emerald,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f),
                     )
                 }
             }
@@ -168,11 +173,15 @@ fun AddonsScreen(
 
         if (state.isLoading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = GlassColors.Accent)
+                ServerWakeLoadingCard(
+                    title = "Loading Addons & Local Providers...",
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         } else {
             when (state.activeTab) {
                 AddonsTab.ADDONS -> StremioAddonsTab(state = state, viewModel = viewModel)
+                AddonsTab.FTP_EMBY -> FtpAndEmbyTab(state = state, viewModel = viewModel)
                 AddonsTab.CLOUDSTREAM -> CloudStreamTab(state = state, viewModel = viewModel)
                 AddonsTab.IPTV -> IptvPlaylistsTab(state = state, viewModel = viewModel)
             }
@@ -196,9 +205,9 @@ private fun StremioAddonsTab(
         item(key = "install_custom_addon") {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Install Custom Stremio Addon", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Install Custom Stremio / Nuvio Addon", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Text(
-                        "Paste any Stremio addon manifest.json URL (Custom FTP, Emby bridges, Torrentio, CyberFlix, etc.).",
+                        "Paste any Stremio or Nuvio addon manifest.json URL (Cinemeta, Torrentio, Sootio, MediaFusion, etc.). Saved locally on device.",
                         color = GlassColors.TextTertiary,
                         fontSize = 11.sp,
                     )
@@ -426,29 +435,43 @@ private fun CloudStreamTab(
         contentPadding = PaddingValues(bottom = 110.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Master Switch
+        // Master Switch + Local Proxy Status
         item(key = "cs_master") {
             GlassCard(
                 modifier = Modifier.fillMaxWidth(),
                 borderColor = if (state.csMasterEnabled) GlassColors.Emerald.copy(alpha = 0.45f) else GlassColors.Rose.copy(alpha = 0.4f),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("CloudStream & BDIX Engine", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        Text(
-                            if (state.csMasterEnabled) "Active — scraping BDIX, DhakaFlix & FTP mirrors" else "Paused",
-                            color = GlassColors.TextTertiary,
-                            fontSize = 11.sp,
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("CloudStream (.cs3) & BDIX Engine", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text(
+                                if (state.csMasterEnabled) {
+                                    "On-device DexClassLoader (${state.loadedCs3Keys.size} .cs3 loaded) + BDIX mirrors"
+                                } else "Paused",
+                                color = GlassColors.TextTertiary,
+                                fontSize = 11.sp,
+                            )
+                        }
+                        Switch(
+                            checked = state.csMasterEnabled,
+                            onCheckedChange = { viewModel.toggleCloudStreamMaster() },
+                            colors = SwitchDefaults.colors(checkedTrackColor = GlassColors.Emerald),
                         )
                     }
-                    Switch(
-                        checked = state.csMasterEnabled,
-                        onCheckedChange = { viewModel.toggleCloudStreamMaster() },
-                        colors = SwitchDefaults.colors(checkedTrackColor = GlassColors.Emerald),
+                    Text(
+                        text = if (state.isLocalProxyRunning) {
+                            "Local Proxy Active: ${state.localProxyUrl} (100% On-Device)"
+                        } else {
+                            "Local Engine Ready • Tap 'Load .cs3' inside any repo to activate bytecode plugins"
+                        },
+                        color = GlassColors.AccentCyan,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
             }
@@ -535,11 +558,14 @@ private fun CloudStreamTab(
                 repo = repo,
                 isExpanded = state.expandedRepoId == repo.id,
                 pluginSearch = state.csPluginSearch,
+                loadedCs3Keys = state.loadedCs3Keys,
+                loadingCs3Key = state.loadingCs3Key,
                 onSearchChanged = { viewModel.onCsPluginSearchChanged(it) },
                 onToggleRepo = { viewModel.toggleCloudStreamRepo(repo.id) },
                 onToggleExpand = { viewModel.toggleExpandedRepo(repo.id) },
                 onRemoveRepo = { viewModel.removeCloudStreamRepo(repo.id) },
                 onTogglePlugin = { pluginKey -> viewModel.toggleCloudStreamPlugin(repo.id, pluginKey) },
+                onLoadCs3 = { plugin -> viewModel.installOrUnloadCs3Plugin(plugin) },
                 onEnableAll = { viewModel.enableAllCloudStreamPlugins(repo.id) },
                 onDisableAll = { viewModel.disableAllCloudStreamPlugins(repo.id) },
             )
@@ -552,11 +578,14 @@ private fun CloudStreamRepoCard(
     repo: CloudStreamRepo,
     isExpanded: Boolean,
     pluginSearch: String,
+    loadedCs3Keys: Set<String>,
+    loadingCs3Key: String?,
     onSearchChanged: (String) -> Unit,
     onToggleRepo: () -> Unit,
     onToggleExpand: () -> Unit,
     onRemoveRepo: () -> Unit,
     onTogglePlugin: (String) -> Unit,
+    onLoadCs3: (com.sakib.mymoviehouse.data.model.CloudStreamPlugin) -> Unit,
     onEnableAll: () -> Unit,
     onDisableAll: () -> Unit,
 ) {
@@ -579,8 +608,10 @@ private fun CloudStreamRepoCard(
                     )
                 }
                 Switch(checked = repo.enabled, onCheckedChange = { onToggleRepo() })
-                IconButton(onClick = onRemoveRepo) {
-                    Icon(Icons.Filled.Delete, "Remove Repo", tint = GlassColors.Rose)
+                if (!repo.builtin) {
+                    IconButton(onClick = onRemoveRepo) {
+                        Icon(Icons.Filled.Delete, "Remove Repo", tint = GlassColors.Rose)
+                    }
                 }
             }
 
@@ -640,6 +671,8 @@ private fun CloudStreamRepoCard(
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     filteredPlugins.forEach { plugin ->
+                        val isLoadedCs3 = loadedCs3Keys.contains(plugin.pluginKey)
+                        val isLoadingThis = loadingCs3Key == plugin.pluginKey
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -647,23 +680,176 @@ private fun CloudStreamRepoCard(
                                 .background(Color.White.copy(alpha = 0.04f))
                                 .clickable { onTogglePlugin(plugin.pluginKey) }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(plugin.name, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    (plugin.language ?: "MULTI").uppercase(),
-                                    color = GlassColors.TextTertiary,
+                                    "${(plugin.language ?: "MULTI").uppercase()} • ${if (plugin.enabled) "ON" else "OFF"}",
+                                    color = if (plugin.enabled) GlassColors.TextTertiary else GlassColors.Rose,
                                     fontSize = 10.sp,
                                 )
                             }
-                            Text(
-                                text = if (plugin.enabled) "ON" else "OFF",
-                                color = if (plugin.enabled) GlassColors.Emerald else GlassColors.TextTertiary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
+                            if (!plugin.url.isNullOrBlank()) {
+                                GlassPillButton(
+                                    onClick = { onLoadCs3(plugin) },
+                                    enabled = !isLoadingThis,
+                                    containerColor = if (isLoadedCs3) GlassColors.Emerald.copy(alpha = 0.22f) else GlassColors.GlassFill,
+                                    borderColor = if (isLoadedCs3) GlassColors.Emerald else GlassColors.GlassBorder,
+                                ) {
+                                    Text(
+                                        text = when {
+                                            isLoadingThis -> "Loading..."
+                                            isLoadedCs3 -> "Loaded .cs3"
+                                            else -> "Load .cs3"
+                                        },
+                                        color = if (isLoadedCs3) GlassColors.Emerald else GlassColors.AccentCyan,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FtpAndEmbyTab(
+    state: AddonsUiState,
+    viewModel: AddonsViewModel,
+) {
+    var ftpUrl by remember { mutableStateOf("") }
+    var embyName by remember { mutableStateOf("") }
+    var embyUrl by remember { mutableStateOf("") }
+    var embyToken by remember { mutableStateOf("") }
+    var embyUser by remember { mutableStateOf("") }
+    var embyPass by remember { mutableStateOf("") }
+
+    LazyColumn(
+        contentPadding = PaddingValues(bottom = 110.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item(key = "add_ftp_card") {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Custom FTP / HTTP Directory Servers", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        "Scanned directly on-device with Jsoup HTML directory parsing (zero backend server).",
+                        color = GlassColors.TextTertiary,
+                        fontSize = 11.sp,
+                    )
+                    GlassInputField(
+                        value = ftpUrl,
+                        onValueChange = { ftpUrl = it },
+                        placeholder = "http://172.16.50.7/ or https://media.example.com/",
+                    )
+                    AccentPillButton(
+                        onClick = {
+                            viewModel.addFtpServer(ftpUrl)
+                            ftpUrl = ""
+                        },
+                        enabled = ftpUrl.isNotBlank(),
+                    ) {
+                        Text(
+                            "+ Add FTP Server",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        items(state.ftpServers, key = { "ftp_$it" }) { serverUrl ->
+            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = serverUrl,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = { viewModel.removeFtpServer(serverUrl) }) {
+                        Icon(Icons.Filled.Delete, "Remove FTP Server", tint = GlassColors.Rose)
+                    }
+                }
+            }
+        }
+
+        item(key = "add_emby_card") {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Emby Media Servers (X-Emby-Token)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        "Connects directly with OkHttp passing X-Emby-Token or guest credentials, playing MKV natively via LibVLC.",
+                        color = GlassColors.TextTertiary,
+                        fontSize = 11.sp,
+                    )
+                    GlassInputField(value = embyName, onValueChange = { embyName = it }, placeholder = "Server Name (e.g. Home Emby)")
+                    GlassInputField(value = embyUrl, onValueChange = { embyUrl = it }, placeholder = "https://emby.example.com")
+                    GlassInputField(value = embyToken, onValueChange = { embyToken = it }, placeholder = "X-Emby-Token / API Key (optional if guest)")
+                    GlassInputField(value = embyUser, onValueChange = { embyUser = it }, placeholder = "Username (optional)")
+                    GlassInputField(value = embyPass, onValueChange = { embyPass = it }, placeholder = "Password (optional)", isPassword = true)
+
+                    AccentPillButton(
+                        onClick = {
+                            viewModel.addEmbyServer(embyName, embyUrl, embyToken, embyUser, embyPass)
+                            embyName = ""
+                            embyUrl = ""
+                            embyToken = ""
+                            embyUser = ""
+                            embyPass = ""
+                        },
+                        enabled = embyUrl.isNotBlank(),
+                    ) {
+                        Text(
+                            "+ Save Emby Server",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        items(state.embyServers, key = { it.id }) { srv ->
+            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(srv.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(
+                            srv.serverUrl,
+                            color = GlassColors.TextTertiary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Switch(checked = srv.enabled, onCheckedChange = { viewModel.toggleEmbyServer(srv.id) })
+                    if (!srv.builtin) {
+                        IconButton(onClick = { viewModel.removeEmbyServer(srv.id) }) {
+                            Icon(Icons.Filled.Delete, "Remove Emby", tint = GlassColors.Rose)
                         }
                     }
                 }

@@ -1,0 +1,558 @@
+package com.sakib.mymoviehouse.data.remote
+
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.sakib.mymoviehouse.data.model.BehaviorHints
+import com.sakib.mymoviehouse.data.model.EmbyServerConfig
+import com.sakib.mymoviehouse.data.model.ProxyHeaders
+import com.sakib.mymoviehouse.data.model.Stream
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import org.jsoup.Jsoup
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Pure on-device Emby (passing X-Emby-Token directly) + BDIX FTP scraper client.
+ * Zero external Node.js server needed.
+ */
+class EmbyAndBdixClient {
+
+    private data class EmbySession(val token: String, val userId: String?, val timestamp: Long)
+
+    private val embySessionCache = ConcurrentHashMap<String, EmbySession>()
+
+    suspend fun searchEmbyAndBdix(
+        embyServers: List<EmbyServerConfig>,
+        title: String,
+        imdbId: String?,
+        year: String?,
+        isSeries: Boolean,
+        season: Int,
+        episode: Int,
+    ): List<Stream> = coroutineScope {
+        val embyJobs = embyServers.filter { it.enabled }.map { server ->
+            async {
+                runCatching {
+                    searchEmbyServer(server, title, year, isSeries, season, episode)
+                }.getOrDefault(emptyList())
+            }
+        }
+        val ctgJob = async { runCatching { searchCtgMovies(title, year, isSeries, season, episode) }.getOrDefault(emptyList()) }
+        val discJob = async { runCatching { searchDiscoveryFtp(title, year, isSeries, season, episode) }.getOrDefault(emptyList()) }
+        val circleJob = async { runCatching { searchCircleSam(title, year, isSeries) }.getOrDefault(emptyList()) }
+        val cloudJob = async { runCatching { searchCloudMedia(title, year, isSeries, season, episode) }.getOrDefault(emptyList()) }
+        val ghuriJob = async { runCatching { searchGhuriFtp(title, imdbId, year) }.getOrDefault(emptyList()) }
+
+        (embyJobs.awaitAll().flatten() +
+            ctgJob.await() +
+            discJob.await() +
+            circleJob.await() +
+            cloudJob.await() +
+            ghuriJob.await())
+            .distinctBy { it.url }
+    }
+
+    // ─── Emby Direct Client (X-Emby-Token) ───
+    private suspend fun getEmbySession(server: EmbyServerConfig): EmbySession? {
+        val cleanBase = server.serverUrl.trimEnd('/')
+        if (server.apiKey.isNotBlank()) {
+            return EmbySession(token = server.apiKey.trim(), userId = null, timestamp = System.currentTimeMillis())
+        }
+
+        val now = System.currentTimeMillis()
+        embySessionCache[cleanBase]?.let {
+            if (now - it.timestamp < 45L * 60L * 1000L) return it
+        }
+
+        if (server.username.isBlank()) return null
+
+        val authPayload = """{"Username":"${server.username.replace("\"", "")}","Pw":"${server.password.replace("\"", "")}"}"""
+        val resp = HttpClients.postJson(
+            url = "$cleanBase/emby/Users/AuthenticateByName",
+            jsonBody = authPayload,
+            useFastLan = true,
+            headers = mapOf(
+                "X-Emby-Client" to "Emby Web",
+                "X-Emby-Device-Name" to "MyMovieHouse Android",
+                "X-Emby-Device-Id" to "mmh-android-native",
+                "X-Emby-Client-Version" to "4.9.3.0",
+            ),
+        ) ?: return null
+
+        return try {
+            val json = JsonParser.parseString(resp).asJsonObject
+            val token = json.get("AccessToken")?.asString ?: return null
+            val userId = json.getAsJsonObject("User")?.get("Id")?.asString
+            val session = EmbySession(token = token, userId = userId, timestamp = now)
+            embySessionCache[cleanBase] = session
+            session
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun searchEmbyServer(
+        server: EmbyServerConfig,
+        title: String,
+        year: String?,
+        isSeries: Boolean,
+        season: Int,
+        episode: Int,
+    ): List<Stream> {
+        val cleanBase = server.serverUrl.trimEnd('/')
+        val session = getEmbySession(server) ?: return emptyList()
+        val embyHeaders = mapOf("X-Emby-Token" to session.token)
+        val queries = generateQueries(title).take(2)
+        val results = mutableListOf<Stream>()
+        val seenUrls = HashSet<String>()
+
+        for (q in queries) {
+            val itemType = if (isSeries) "Series,Episode" else "Movie"
+            val searchUrl = if (!session.userId.isNullOrBlank()) {
+                "$cleanBase/emby/Users/${session.userId}/Items?SearchTerm=${enc(q)}&Recursive=true&IncludeItemTypes=$itemType&Fields=MediaSources,Path"
+            } else {
+                "$cleanBase/emby/Items?SearchTerm=${enc(q)}&Recursive=true&IncludeItemTypes=$itemType&Fields=MediaSources,Path"
+            }
+
+            val body = HttpClients.getString(searchUrl, useFastLan = true, headers = embyHeaders) ?: continue
+            val root = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull() ?: continue
+            val items = root.getAsJsonArray("Items") ?: JsonArray()
+
+            for (el in items) {
+                val item = el.asJsonObject
+                val itemId = item.str("Id") ?: continue
+                val itemName = item.str("Name") ?: continue
+                val type = item.str("Type") ?: ""
+
+                if (isSeries) {
+                    if (type.equals("Series", ignoreCase = true)) {
+                        if (!isTitleMatch(itemName, title, year)) continue
+                        val epUrl = buildString {
+                            append("$cleanBase/emby/Shows/$itemId/Episodes?Season=$season")
+                            if (!session.userId.isNullOrBlank()) append("&UserId=${session.userId}")
+                            append("&Fields=MediaSources,Path")
+                        }
+                        val epBody = HttpClients.getString(epUrl, useFastLan = true, headers = embyHeaders) ?: continue
+                        val epJson = runCatching { JsonParser.parseString(epBody).asJsonObject }.getOrNull() ?: continue
+                        val epItems = epJson.getAsJsonArray("Items") ?: continue
+                        val targetEp = epItems.firstOrNull { epEl ->
+                            epEl.asJsonObject.int("IndexNumber") == episode
+                        }?.asJsonObject ?: epItems.getOrNullOrNull(episode - 1)?.asJsonObject ?: continue
+
+                        val targetEpId = targetEp.str("Id") ?: continue
+                        val epPath = targetEp.str("Path").orEmpty()
+                        val epTitle = targetEp.str("Name") ?: "Episode $episode"
+                        val streamUrl = "$cleanBase/emby/Videos/$targetEpId/stream.mkv?Static=true&api_key=${enc(session.token)}"
+                        if (!seenUrls.add(streamUrl)) continue
+
+                        val quality = detectQuality("$epTitle $epPath")
+                        results.add(
+                            Stream(
+                                url = streamUrl,
+                                rawUrl = streamUrl,
+                                name = "[Emby] ${server.name} - $quality",
+                                title = "$itemName S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')}: $epTitle",
+                                quality = quality,
+                                size = "Emby Direct",
+                                addonId = "emby-${server.id}",
+                                addonName = server.name,
+                                serverName = server.name,
+                                behaviorHints = BehaviorHints(
+                                    notWebReady = true,
+                                    filename = epPath.substringAfterLast('/').ifBlank { "$itemName.mkv" },
+                                    proxyHeaders = ProxyHeaders(request = embyHeaders),
+                                ),
+                            )
+                        )
+                    } else if (type.equals("Episode", ignoreCase = true)) {
+                        val idx = item.int("IndexNumber")
+                        val pIdx = item.int("ParentIndexNumber") ?: 1
+                        if (idx == episode && pIdx == season) {
+                            val streamUrl = "$cleanBase/emby/Videos/$itemId/stream.mkv?Static=true&api_key=${enc(session.token)}"
+                            if (!seenUrls.add(streamUrl)) continue
+                            val itemPath = item.str("Path").orEmpty()
+                            val quality = detectQuality("$itemName $itemPath")
+                            results.add(
+                                Stream(
+                                    url = streamUrl,
+                                    rawUrl = streamUrl,
+                                    name = "[Emby] ${server.name} - $quality",
+                                    title = "$title S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')}: $itemName",
+                                    quality = quality,
+                                    size = "Emby Direct",
+                                    addonId = "emby-${server.id}",
+                                    addonName = server.name,
+                                    serverName = server.name,
+                                    behaviorHints = BehaviorHints(
+                                        notWebReady = true,
+                                        filename = itemPath.substringAfterLast('/').ifBlank { "$itemName.mkv" },
+                                        proxyHeaders = ProxyHeaders(request = embyHeaders),
+                                    ),
+                                )
+                            )
+                        }
+                    }
+                } else {
+                    if (!isTitleMatch(itemName, title, year)) continue
+                    val streamUrl = "$cleanBase/emby/Videos/$itemId/stream.mkv?Static=true&api_key=${enc(session.token)}"
+                    if (!seenUrls.add(streamUrl)) continue
+                    val itemPath = item.str("Path").orEmpty()
+                    val quality = detectQuality("$itemName $itemPath")
+                    results.add(
+                        Stream(
+                            url = streamUrl,
+                            rawUrl = streamUrl,
+                            name = "[Emby] ${server.name} - $quality",
+                            title = "$itemName (${server.name})",
+                            quality = quality,
+                            size = "Emby Direct",
+                            addonId = "emby-${server.id}",
+                            addonName = server.name,
+                            serverName = server.name,
+                            behaviorHints = BehaviorHints(
+                                notWebReady = true,
+                                filename = itemPath.substringAfterLast('/').ifBlank { "$itemName.mkv" },
+                                proxyHeaders = ProxyHeaders(request = embyHeaders),
+                            ),
+                        )
+                    )
+                }
+            }
+            if (results.isNotEmpty()) break
+        }
+        return results
+    }
+
+    // ─── CTGMovies Direct Scraper ───
+    private suspend fun searchCtgMovies(
+        title: String,
+        year: String?,
+        isSeries: Boolean,
+        season: Int,
+        episode: Int,
+    ): List<Stream> {
+        for (q in generateQueries(title).take(2)) {
+            val endpoint = if (isSeries) {
+                "https://ctgmovies.com/api/v1/tv?search=${enc(q)}"
+            } else {
+                "https://ctgmovies.com/api/v1/movies?search=${enc(q)}"
+            }
+            val body = HttpClients.getString(endpoint, useFastLan = true) ?: continue
+            val json = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull() ?: continue
+            val list = json.getAsJsonArray("movies")
+                ?: json.getAsJsonArray("tv_shows")
+                ?: json.getAsJsonArray("results")
+                ?: continue
+
+            val matched = list.map { it.asJsonObject }
+                .filter { isTitleMatch(it.str("title") ?: it.str("name").orEmpty(), title, year) }
+                .take(2)
+            if (matched.isEmpty()) continue
+
+            val streams = mutableListOf<Stream>()
+            for (item in matched) {
+                val key = item.str("slug") ?: item.str("id") ?: continue
+                val detailUrl = if (isSeries) {
+                    "https://ctgmovies.com/api/v1/tv/${enc(key)}"
+                } else {
+                    "https://ctgmovies.com/api/v1/movies/${enc(key)}"
+                }
+                val dBody = HttpClients.getString(detailUrl, useFastLan = true) ?: continue
+                val dJson = runCatching { JsonParser.parseString(dBody).asJsonObject }.getOrNull() ?: continue
+                val links = if (isSeries) {
+                    val eps = dJson.getAsJsonArray("episodes") ?: JsonArray()
+                    val targetEp = eps.map { it.asJsonObject }.firstOrNull {
+                        (it.int("season_number") ?: 1) == season && (it.int("episode_number") ?: 1) == episode
+                    }
+                    targetEp?.getAsJsonArray("links") ?: JsonArray()
+                } else {
+                    dJson.getAsJsonArray("links") ?: JsonArray()
+                }
+                for (lEl in links) {
+                    val link = lEl.asJsonObject
+                    val direct = link.str("hls_url") ?: link.str("url") ?: continue
+                    if (direct.contains("ftp.ctgfun.com", ignoreCase = true)) continue
+                    val quality = link.str("quality") ?: detectQuality(direct)
+                    val sizeBytes = link.get("size_bytes")?.takeIf { !it.isJsonNull }?.asLong
+                    val sizeLabel = sizeBytes?.let { "${it / 1024L / 1024L} MB" } ?: "BDIX"
+                    streams.add(
+                        Stream(
+                            url = direct,
+                            rawUrl = direct,
+                            name = "[BDIX FTP] CTGMovies - $quality",
+                            title = "${dJson.str("title") ?: title} ($sizeLabel)",
+                            quality = quality,
+                            size = sizeLabel,
+                            addonId = "custom-ftp-ctgmovies",
+                            addonName = "BDIX Fast FTP Servers",
+                            serverName = "CTGMovies (${link.str("source_display") ?: "BDIX"})",
+                        )
+                    )
+                }
+            }
+            if (streams.isNotEmpty()) return streams
+        }
+        return emptyList()
+    }
+
+    // ─── DiscoveryFTP Direct Scraper ───
+    private suspend fun searchDiscoveryFtp(
+        title: String,
+        year: String?,
+        isSeries: Boolean,
+        season: Int,
+        episode: Int,
+    ): List<Stream> {
+        val padSeason = season.toString().padStart(2, '0')
+        val padEp = episode.toString().padStart(2, '0')
+        val epRegex = Regex("(?:s0?${season}e0?$episode|s${padSeason}e0?$episode|episode\\s*0?$episode|e0?$episode)", RegexOption.IGNORE_CASE)
+
+        for (q in generateQueries(title).take(2)) {
+            val endpoint = if (isSeries) {
+                "http://movies.discoveryftp.net/s/find/${enc(q)}"
+            } else {
+                "http://movies.discoveryftp.net/m/find/${enc(q)}"
+            }
+            val html = HttpClients.getString(endpoint, useFastLan = true) ?: continue
+            val doc = Jsoup.parse(html, endpoint)
+            val streams = mutableListOf<Stream>()
+            val seen = HashSet<String>()
+
+            if (!isSeries) {
+                val links = doc.select("a[href*=/m/view/]").take(5)
+                for (a in links) {
+                    val mId = Regex("/m/view/(\\d+)").find(a.attr("href"))?.groupValues?.get(1) ?: continue
+                    val cardTitle = a.parent()?.selectFirst(".details h3")?.text()?.trim().orEmpty()
+                    if (cardTitle.isNotBlank() && !isTitleMatch(cardTitle, title, year)) continue
+                    val plText = HttpClients.getString("http://movies.discoveryftp.net/m/playlist/$mId", useFastLan = true) ?: continue
+                    val vUrl = Regex("https?://[^\\s\\r\\n]+\\.(?:mp4|mkv|avi|webm)[^\\s\\r\\n]*", RegexOption.IGNORE_CASE)
+                        .find(plText)?.value?.trim() ?: continue
+                    if (!seen.add(vUrl)) continue
+                    val quality = detectQuality(vUrl)
+                    streams.add(
+                        Stream(
+                            url = vUrl,
+                            rawUrl = vUrl,
+                            name = "[BDIX FTP] DiscoveryFTP - $quality",
+                            title = "${cardTitle.ifBlank { title }} (DiscoveryFTP)",
+                            quality = quality,
+                            size = "BDIX Gigabit",
+                            addonId = "custom-ftp-discovery",
+                            addonName = "BDIX Fast FTP Servers",
+                            serverName = "DiscoveryFTP CDN",
+                        )
+                    )
+                }
+            } else {
+                val links = doc.select("a[href*=/s/view/]").take(5)
+                for (a in links) {
+                    val sId = Regex("/s/view/(\\d+)").find(a.attr("href"))?.groupValues?.get(1) ?: continue
+                    val cardTitle = a.selectFirst(".ftitle")?.text()?.replace(Regex("\\(\\(\\d+\\)\\)"), "")?.trim().orEmpty()
+                    if (cardTitle.isNotBlank() && !isTitleMatch(cardTitle, title, year)) continue
+                    val sHtml = HttpClients.getString("http://movies.discoveryftp.net/s/view/$sId/$padSeason", useFastLan = true) ?: continue
+                    val epDoc = Jsoup.parse(sHtml)
+                    val vUrls = epDoc.select("a[href]")
+                        .map { it.attr("href") }
+                        .filter { Regex("\\.(mkv|mp4|webm)(\\?.*)?$", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+                    for (vUrl in vUrls) {
+                        if (epRegex.containsMatchIn(vUrl) || vUrls.size == 1) {
+                            if (!seen.add(vUrl)) continue
+                            val quality = detectQuality(vUrl)
+                            streams.add(
+                                Stream(
+                                    url = vUrl,
+                                    rawUrl = vUrl,
+                                    name = "[BDIX FTP] DiscoveryFTP - $quality",
+                                    title = "${cardTitle.ifBlank { title }} S${padSeason}E$padEp (DiscoveryFTP)",
+                                    quality = quality,
+                                    size = "BDIX Gigabit",
+                                    addonId = "custom-ftp-discovery",
+                                    addonName = "BDIX Fast FTP Servers",
+                                    serverName = "DiscoveryFTP CDN",
+                                )
+                            )
+                            break
+                        }
+                    }
+                }
+            }
+            if (streams.isNotEmpty()) return streams
+        }
+        return emptyList()
+    }
+
+    // ─── Circle/Sam FTP Direct Scraper ───
+    private suspend fun searchCircleSam(title: String, year: String?, isSeries: Boolean): List<Stream> {
+        for (q in generateQueries(title).take(2)) {
+            val body = HttpClients.getString("http://10.10.10.3/api/search?search=${enc(q)}", useFastLan = true) ?: continue
+            val arr = runCatching { JsonParser.parseString(body).asJsonArray }.getOrNull() ?: continue
+            val streams = mutableListOf<Stream>()
+            val typeParam = if (isSeries) "tv" else "movies"
+            for (el in arr.take(6)) {
+                val obj = el.asJsonObject
+                val id = obj.str("id") ?: continue
+                val itemTitle = obj.str("title") ?: continue
+                if (!isTitleMatch(itemTitle, title, year)) continue
+                val streamUrl = "http://10.10.10.3/api/stream/video/stream?type=$typeParam&id=$id"
+                val quality = detectQuality("${obj.str("file_path").orEmpty()} $itemTitle")
+                streams.add(
+                    Stream(
+                        url = streamUrl,
+                        rawUrl = streamUrl,
+                        name = "[BDIX FTP] Circle/Sam - $quality",
+                        title = "$itemTitle (Circle/Sam FTP)",
+                        quality = quality,
+                        size = "BDIX Direct",
+                        addonId = "custom-ftp-circlesam",
+                        addonName = "BDIX Fast FTP Servers",
+                        serverName = "Circle/Sam FTP (10.10.10.3)",
+                    )
+                )
+            }
+            if (streams.isNotEmpty()) return streams
+        }
+        return emptyList()
+    }
+
+    // ─── Cloud Media Direct Scraper ───
+    private suspend fun searchCloudMedia(
+        title: String,
+        year: String?,
+        isSeries: Boolean,
+        season: Int,
+        episode: Int,
+    ): List<Stream> {
+        val padSeason = season.toString().padStart(2, '0')
+        val padEp = episode.toString().padStart(2, '0')
+        val epRegex = Regex("(?:s0?${season}e0?$episode|s${padSeason}e0?$episode|episode\\s*0?$episode|e0?$episode)", RegexOption.IGNORE_CASE)
+
+        for (q in generateQueries(title).take(2)) {
+            val html = HttpClients.getString("http://172.19.178.179/search.php?q=${enc(q)}", useFastLan = true) ?: continue
+            val doc = Jsoup.parse(html, "http://172.19.178.179/")
+            val streams = mutableListOf<Stream>()
+            val selector = if (isSeries) "a[href*=series.php?id=]" else "a[href*=movie.php?id=]"
+            val candidates = doc.select(selector).filter { a ->
+                isTitleMatch(a.text().trim(), title, year)
+            }.take(2)
+
+            for (cand in candidates) {
+                val dUrl = cand.absUrl("href").takeIf { it.startsWith("http") } ?: continue
+                val dHtml = HttpClients.getString(dUrl, useFastLan = true) ?: continue
+                val vLinks = Regex("(?:src|href)=[\"'](http://172\\.19\\.[^\"']*\\.(?:mp4|mkv|avi|webm)[^\"']*)[\"']", RegexOption.IGNORE_CASE)
+                    .findAll(dHtml)
+                    .map { it.groupValues[1].replace("&amp;", "&") }
+                    .toList()
+                for (vUrl in vLinks) {
+                    if (!isSeries || epRegex.containsMatchIn(vUrl) || vLinks.size == 1) {
+                        val quality = detectQuality(vUrl)
+                        streams.add(
+                            Stream(
+                                url = vUrl,
+                                rawUrl = vUrl,
+                                name = "[BDIX FTP] Cloud Media - $quality",
+                                title = if (isSeries) "${cand.text()} S${padSeason}E$padEp" else "${cand.text()} ($quality)",
+                                quality = quality,
+                                size = "BDIX Direct",
+                                addonId = "custom-ftp-cloudmedia",
+                                addonName = "BDIX Fast FTP Servers",
+                                serverName = "Cloud Media (172.19.178.179)",
+                            )
+                        )
+                        if (isSeries) break
+                    }
+                }
+            }
+            if (streams.isNotEmpty()) return streams
+        }
+        return emptyList()
+    }
+
+    // ─── Ghuri FTP Direct Scraper ───
+    private suspend fun searchGhuriFtp(title: String, imdbId: String?, year: String?): List<Stream> {
+        for (q in generateQueries(title).take(2)) {
+            val url = "http://103.96.104.6/msearch.php?q=M&searchquery=${enc(q)}"
+            val html = HttpClients.getString(url, useFastLan = true) ?: continue
+            val doc = Jsoup.parse(html, "http://103.96.104.6/")
+            var links = doc.select("a[href*=movie.php?]").mapNotNull { it.absUrl("href").takeIf { u -> u.startsWith("http") } }
+            if (!imdbId.isNullOrBlank()) {
+                val imdbMatches = links.filter { it.contains(imdbId) }
+                if (imdbMatches.isNotEmpty()) links = imdbMatches
+            }
+            val streams = mutableListOf<Stream>()
+            for (movieUrl in links.take(3)) {
+                val mHtml = HttpClients.getString(movieUrl, useFastLan = true) ?: continue
+                val match = Regex("href=[\"'](http://103\\.96\\.104\\.6/data_content/[^\"']*\\.(?:mp4|mkv|avi))[\"']", RegexOption.IGNORE_CASE)
+                    .find(mHtml) ?: continue
+                val vUrl = match.groupValues[1]
+                if (!isTitleMatch(vUrl, title, year)) continue
+                val quality = detectQuality(vUrl)
+                streams.add(
+                    Stream(
+                        url = vUrl,
+                        rawUrl = vUrl,
+                        name = "[BDIX FTP] Ghuri - $quality",
+                        title = "$title - Ghuri BDIX High-Speed",
+                        quality = quality,
+                        size = "BDIX Direct",
+                        addonId = "custom-ftp-ghuri",
+                        addonName = "BDIX Fast FTP Servers",
+                        serverName = "Ghuri FTP (103.96)",
+                    )
+                )
+            }
+            if (streams.isNotEmpty()) return streams
+        }
+        return emptyList()
+    }
+
+    private fun generateQueries(title: String): List<String> {
+        val raw = title.trim()
+        if (raw.isBlank()) return emptyList()
+        val set = LinkedHashSet<String>()
+        set.add(raw)
+        val colonPart = raw.split(Regex("[:\\-–—]"))[0].trim()
+        if (colonPart.length >= 2) set.add(colonPart)
+        val clean = raw.replace(Regex("[^a-zA-Z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
+        if (clean.length >= 2) set.add(clean)
+        return set.filter { it.length >= 2 }
+    }
+
+    private fun isTitleMatch(candidate: String, targetTitle: String, targetYear: String?): Boolean {
+        val candNorm = candidate.lowercase().replace(Regex("[^a-z0-9]"), " ").replace(Regex("\\s+"), " ").trim()
+            .replace(Regex("^[\\d\\s._-]+"), "").trim()
+        val targNorm = targetTitle.lowercase().replace(Regex("[^a-z0-9]"), " ").replace(Regex("\\s+"), " ").trim()
+        if (candNorm.isBlank() || targNorm.isBlank()) return false
+
+        val matchesName = candNorm == targNorm ||
+            candNorm.startsWith("$targNorm ") ||
+            candNorm.contains(" $targNorm ") ||
+            candNorm.endsWith(" $targNorm") ||
+            (targNorm.length >= 5 && candNorm.contains(targNorm))
+        if (!matchesName) return false
+
+        if (!targetYear.isNullOrBlank()) {
+            val yearInCand = Regex("\\b(19\\d\\d|20\\d\\d)\\b").find(candNorm)?.groupValues?.get(1)?.toIntOrNull()
+            val targetY = targetYear.toIntOrNull()
+            if (yearInCand != null && targetY != null && kotlin.math.abs(yearInCand - targetY) > 1) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun detectQuality(text: String): String = when {
+        Regex("2160p|4k", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "4K"
+        Regex("1080p", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "1080p"
+        Regex("720p", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "720p"
+        else -> "HD"
+    }
+
+    private fun JsonArray.getOrNullOrNull(index: Int) = if (index in 0 until size()) get(index) else null
+    private fun JsonObject.str(k: String): String? = get(k)?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() }
+    private fun JsonObject.int(k: String): Int? = get(k)?.takeIf { !it.isJsonNull }?.asInt
+    private fun enc(v: String): String = URLEncoder.encode(v, StandardCharsets.UTF_8.name())
+}

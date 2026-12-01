@@ -2,10 +2,13 @@ package com.sakib.mymoviehouse.data.remote
 
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
+import com.sakib.mymoviehouse.data.local.PrefsStore
 import com.sakib.mymoviehouse.data.model.CastMember
 import com.sakib.mymoviehouse.data.model.Catalog
 import com.sakib.mymoviehouse.data.model.Episode
 import com.sakib.mymoviehouse.data.model.Meta
+import com.sakib.mymoviehouse.data.model.PersonCreditsResponse
+import com.sakib.mymoviehouse.data.model.PersonInfo
 import com.sakib.mymoviehouse.data.model.Season
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -15,11 +18,9 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Direct on-device TMDB v3 client using OkHttp + Gson (no Node.js proxy needed).
+ * Direct on-device TMDB v3 client using OkHttp + Gson (zero external backend).
  */
-class TmdbClient(
-    private val apiKey: String = DEFAULT_TMDB_API_KEY,
-) {
+class TmdbClient {
 
     private data class TmdbCatalogDef(
         val id: String,
@@ -28,7 +29,24 @@ class TmdbClient(
         val path: String,
     )
 
+    private data class PlatformDiscoverConfig(
+        val providerId: String? = null,
+        val region: String? = null,
+        val companies: String? = null,
+        val networks: String? = null,
+        val keywords: String? = null,
+        val query: String? = null,
+        val originalLanguage: String? = null,
+        val includeAdult: Boolean = false,
+    )
+
     private val metaCache = ConcurrentHashMap<String, Meta>()
+    private val similarCache = ConcurrentHashMap<String, List<Meta>>()
+    private val platformCache = ConcurrentHashMap<String, List<Meta>>()
+    private val personCache = ConcurrentHashMap<String, PersonCreditsResponse>()
+
+    private val apiKey: String
+        get() = PrefsStore.getTmdbApiKey().ifBlank { DEFAULT_TMDB_API_KEY }
 
     private val catalogDefs = listOf(
         TmdbCatalogDef("tmdb_trending_movies", "movie", "Trending Movies", "/trending/movie/week"),
@@ -43,56 +61,216 @@ class TmdbClient(
         TmdbCatalogDef("tmdb_anime_series", "series", "Anime Series", "/discover/tv?with_genres=16&with_original_language=ja&sort_by=popularity.desc"),
     )
 
+    private val platformConfigs: Map<String, PlatformDiscoverConfig> = mapOf(
+        // Global
+        "netflix" to PlatformDiscoverConfig(providerId = "8", region = "US"),
+        "amazon prime video" to PlatformDiscoverConfig(providerId = "9", region = "US"),
+        "prime" to PlatformDiscoverConfig(providerId = "9", region = "US"),
+        "hbo max" to PlatformDiscoverConfig(providerId = "384", region = "US"),
+        "hbo" to PlatformDiscoverConfig(providerId = "384", region = "US"),
+        "disney+" to PlatformDiscoverConfig(providerId = "337", region = "US"),
+        "disney" to PlatformDiscoverConfig(providerId = "337", region = "US"),
+        "apple tv+" to PlatformDiscoverConfig(providerId = "350", region = "US"),
+        "apple" to PlatformDiscoverConfig(providerId = "350", region = "US"),
+        "paramount+" to PlatformDiscoverConfig(providerId = "531", region = "US"),
+        "paramount" to PlatformDiscoverConfig(providerId = "531", region = "US"),
+        "hulu" to PlatformDiscoverConfig(providerId = "15", region = "US"),
+        "peacock" to PlatformDiscoverConfig(providerId = "386", region = "US"),
+        // India
+        "jiohotstar" to PlatformDiscoverConfig(providerId = "122|220", region = "IN"),
+        "sonyliv" to PlatformDiscoverConfig(providerId = "237", region = "IN"),
+        "zee5" to PlatformDiscoverConfig(providerId = "232", region = "IN"),
+        "hoichoi (bengali)" to PlatformDiscoverConfig(providerId = "315", region = "IN", query = "Hoichoi"),
+        "hoichoi-in" to PlatformDiscoverConfig(providerId = "315", region = "IN", query = "Hoichoi"),
+        "aha" to PlatformDiscoverConfig(providerId = "532", region = "IN"),
+        "aha (telugu/south)" to PlatformDiscoverConfig(providerId = "532", region = "IN"),
+        "sunnxt" to PlatformDiscoverConfig(providerId = "309", region = "IN"),
+        "sun nxt" to PlatformDiscoverConfig(providerId = "309", region = "IN"),
+        // Bangladesh
+        "hoichoi bd" to PlatformDiscoverConfig(query = "Hoichoi", originalLanguage = "bn"),
+        "hoichoi-bd" to PlatformDiscoverConfig(query = "Hoichoi", originalLanguage = "bn"),
+        "chorki" to PlatformDiscoverConfig(query = "Chorki", originalLanguage = "bn"),
+        "bongo bd" to PlatformDiscoverConfig(query = "Bongo", originalLanguage = "bn"),
+        "bongobd" to PlatformDiscoverConfig(query = "Bongo", originalLanguage = "bn"),
+        "bioscope" to PlatformDiscoverConfig(query = "Bengali", originalLanguage = "bn"),
+        "toffee" to PlatformDiscoverConfig(query = "Bangladeshi", originalLanguage = "bn"),
+        "binge" to PlatformDiscoverConfig(query = "Binge", originalLanguage = "bn"),
+        // Pakistan
+        "tamasha" to PlatformDiscoverConfig(query = "Pakistani", originalLanguage = "ur"),
+        "tapmad" to PlatformDiscoverConfig(query = "Urdu", originalLanguage = "ur"),
+        "urduflix" to PlatformDiscoverConfig(query = "Urdu", originalLanguage = "ur"),
+        "ary zap" to PlatformDiscoverConfig(query = "ARY Digital", originalLanguage = "ur"),
+        "aryzap" to PlatformDiscoverConfig(query = "ARY Digital", originalLanguage = "ur"),
+        // Adult 18+
+        "ullu" to PlatformDiscoverConfig(networks = "2902", companies = "134066", includeAdult = true),
+        "altt" to PlatformDiscoverConfig(networks = "2112", companies = "109229", includeAdult = true),
+        "altt (altbalaji)" to PlatformDiscoverConfig(networks = "2112", companies = "109229", includeAdult = true),
+        "vivamax" to PlatformDiscoverConfig(companies = "149142", includeAdult = true),
+        "kooku" to PlatformDiscoverConfig(companies = "148435", includeAdult = true),
+        "desiflix" to PlatformDiscoverConfig(companies = "134066|148435|157152", includeAdult = true),
+    )
+
+    suspend fun validateKey(candidateKey: String): Boolean {
+        val clean = candidateKey.trim()
+        if (clean.isBlank()) return false
+        return try {
+            val url = "$TMDB_BASE/configuration?api_key=${enc(clean)}"
+            val res = HttpClients.getJson<JsonObject>(url)
+            res?.has("images") == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun getCatalogDefinitions(): List<Catalog> = catalogDefs.map { def ->
+        Catalog(
+            addonId = "tmdb-native",
+            addonName = "TMDB",
+            id = def.id,
+            type = def.type,
+            name = def.name,
+        )
+    }
+
+    suspend fun fetchCatalogById(catalogId: String): List<Meta> {
+        val def = catalogDefs.firstOrNull { it.id == catalogId } ?: return emptyList()
+        return fetchCatalogDef(def)?.items.orEmpty()
+    }
+
     suspend fun fetchHomeCatalogs(): List<Catalog> = coroutineScope {
         catalogDefs.map { def ->
-            async {
-                try {
-                    val sep = if (def.path.contains("?")) "&" else "?"
-                    val url = "$TMDB_BASE${def.path}${sep}api_key=$apiKey&page=1"
-                    val json = HttpClients.getJson<JsonObject>(url) ?: return@async null
-                    val results = json.getAsJsonArray("results") ?: JsonArray()
-                    val isTv = def.type == "series" || def.path.contains("/tv")
-                    val items = results.mapNotNull { el ->
-                        val obj = el.asJsonObject
-                        val posterPath = obj.str("poster_path")
-                        val backdropPath = obj.str("backdrop_path")
-                        if (posterPath == null && backdropPath == null) return@mapNotNull null
-                        val tmdbId = obj.int("id") ?: return@mapNotNull null
-                        val release = obj.str("release_date") ?: obj.str("first_air_date") ?: ""
-                        val vote = obj.double("vote_average")
-                        Meta(
-                            id = "tmdb:$tmdbId",
-                            tmdbId = tmdbId,
-                            type = if (isTv) "series" else "movie",
-                            name = obj.str("title") ?: obj.str("name") ?: "Untitled",
-                            poster = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
-                                ?: backdropPath?.let { "https://image.tmdb.org/t/p/w500$it" },
-                            background = backdropPath?.let { "https://image.tmdb.org/t/p/original$it" }
-                                ?: posterPath?.let { "https://image.tmdb.org/t/p/original$it" },
-                            description = obj.str("overview"),
-                            year = release.take(4),
-                            releaseInfo = release.take(4),
-                            imdbRating = vote?.takeIf { it > 0.0 }?.let { String.format("%.1f", it) },
-                        )
-                    }
-                    if (items.isEmpty()) null
-                    else Catalog(
-                        addonId = "tmdb-native",
-                        addonName = "TMDB",
-                        id = def.id,
-                        type = def.type,
-                        name = def.name,
-                        items = items,
-                    )
-                } catch (_: Exception) {
-                    null
-                }
-            }
+            async { fetchCatalogDef(def) }
         }.awaitAll().filterNotNull()
     }
 
+    private suspend fun fetchCatalogDef(def: TmdbCatalogDef): Catalog? {
+        return try {
+            val sep = if (def.path.contains("?")) "&" else "?"
+            val url = "$TMDB_BASE${def.path}${sep}api_key=$apiKey&page=1"
+            val json = HttpClients.getJson<JsonObject>(url) ?: return null
+            val results = json.getAsJsonArray("results") ?: JsonArray()
+            val defaultType = if (def.type == "series" || def.path.contains("/tv")) "series" else "movie"
+            val items = parseTmdbList(results, defaultType = defaultType)
+            if (items.isEmpty()) null
+            else Catalog(
+                addonId = "tmdb-native",
+                addonName = "TMDB",
+                id = def.id,
+                type = def.type,
+                name = def.name,
+                items = items,
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun fetchPlatformContent(
+        platformName: String,
+        category: String? = null,
+        platformId: String? = null,
+    ): List<Meta> = coroutineScope {
+        val normKey = platformName.lowercase().trim()
+        val optId = platformId.orEmpty().lowercase().trim()
+        val cat = category.orEmpty().lowercase().trim()
+        val cacheKey = "$normKey|$optId|$cat|$apiKey"
+        platformCache[cacheKey]?.let { return@coroutineScope it }
+
+        val config = platformConfigs[normKey] ?: platformConfigs[optId] ?: PlatformDiscoverConfig()
+        val isAdult = config.includeAdult || cat == "adult" || normKey.contains("18+") || normKey.contains("adult")
+        var items: List<Meta> = emptyList()
+
+        try {
+            if (!config.providerId.isNullOrBlank()) {
+                val regionParam = config.region?.let { "&watch_region=$it" }.orEmpty()
+                val movieDef = async {
+                    HttpClients.getJson<JsonObject>(
+                        "$TMDB_BASE/discover/movie?api_key=$apiKey&with_watch_providers=${enc(config.providerId)}$regionParam&sort_by=popularity.desc&page=1"
+                    )
+                }
+                val tvDef = async {
+                    HttpClients.getJson<JsonObject>(
+                        "$TMDB_BASE/discover/tv?api_key=$apiKey&with_watch_providers=${enc(config.providerId)}$regionParam&sort_by=popularity.desc&page=1"
+                    )
+                }
+                items = interleaveResults(movieDef.await(), tvDef.await())
+            } else if (!config.companies.isNullOrBlank() || !config.networks.isNullOrBlank() || !config.keywords.isNullOrBlank()) {
+                val adultParam = if (isAdult) "&include_adult=true" else ""
+                val compParam = config.companies?.let { "&with_companies=${enc(it)}" }.orEmpty()
+                val netParam = config.networks?.let { "&with_networks=${enc(it)}" }.orEmpty()
+                val kwParam = config.keywords?.let { "&with_keywords=${enc(it)}" }.orEmpty()
+
+                val movieDef = async {
+                    HttpClients.getJson<JsonObject>(
+                        "$TMDB_BASE/discover/movie?api_key=$apiKey$adultParam$compParam$kwParam&sort_by=popularity.desc&page=1"
+                    )
+                }
+                val tvDef = async {
+                    HttpClients.getJson<JsonObject>(
+                        "$TMDB_BASE/discover/tv?api_key=$apiKey$adultParam$compParam$netParam$kwParam&sort_by=popularity.desc&page=1"
+                    )
+                }
+                items = interleaveResults(movieDef.await(), tvDef.await())
+            } else {
+                val q = config.query ?: platformName
+                val adultParam = if (isAdult) "&include_adult=true" else ""
+                val searchRes = HttpClients.getJson<JsonObject>(
+                    "$TMDB_BASE/search/multi?api_key=$apiKey&query=${enc(q)}$adultParam&page=1"
+                )
+                items = parseTmdbList(searchRes?.getAsJsonArray("results") ?: JsonArray())
+            }
+
+            if (items.size < 3) {
+                if (isAdult) {
+                    val mDef = async {
+                        HttpClients.getJson<JsonObject>(
+                            "$TMDB_BASE/discover/movie?api_key=$apiKey&with_keywords=${enc("256466|155477|298666")}&include_adult=true&sort_by=popularity.desc&page=1"
+                        )
+                    }
+                    val tDef = async {
+                        HttpClients.getJson<JsonObject>(
+                            "$TMDB_BASE/discover/tv?api_key=$apiKey&with_keywords=${enc("256466|155477")}&include_adult=true&sort_by=popularity.desc&page=1"
+                        )
+                    }
+                    items = interleaveResults(mDef.await(), tDef.await())
+                } else if (cat == "bd" || config.originalLanguage == "bn") {
+                    val mDef = async {
+                        HttpClients.getJson<JsonObject>(
+                            "$TMDB_BASE/discover/movie?api_key=$apiKey&with_original_language=bn&sort_by=popularity.desc&page=1"
+                        )
+                    }
+                    val tDef = async {
+                        HttpClients.getJson<JsonObject>(
+                            "$TMDB_BASE/discover/tv?api_key=$apiKey&with_original_language=bn&sort_by=popularity.desc&page=1"
+                        )
+                    }
+                    items = interleaveResults(mDef.await(), tDef.await())
+                } else if (cat == "pk" || config.originalLanguage == "ur") {
+                    val mDef = async {
+                        HttpClients.getJson<JsonObject>(
+                            "$TMDB_BASE/discover/movie?api_key=$apiKey&with_original_language=ur&sort_by=popularity.desc&page=1"
+                        )
+                    }
+                    val tDef = async {
+                        HttpClients.getJson<JsonObject>(
+                            "$TMDB_BASE/discover/tv?api_key=$apiKey&with_original_language=ur&sort_by=popularity.desc&page=1"
+                        )
+                    }
+                    items = interleaveResults(mDef.await(), tDef.await())
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        val finalItems = items.take(40)
+        if (finalItems.isNotEmpty()) {
+            platformCache[cacheKey] = finalItems
+        }
+        finalItems
+    }
+
     suspend fun fetchMeta(type: String, rawId: String): Meta? {
-        val cacheKey = "$type:$rawId"
+        val cacheKey = "$type:$rawId:$apiKey"
         metaCache[cacheKey]?.let { return it }
 
         val numericId = resolveNumericTmdbId(type, rawId) ?: return null
@@ -167,12 +345,112 @@ class TmdbClient(
         return meta
     }
 
+    suspend fun fetchSimilar(type: String, rawId: String): List<Meta> = coroutineScope {
+        val numericId = resolveNumericTmdbId(type, rawId) ?: return@coroutineScope emptyList()
+        val isTv = type == "series" || type == "tv"
+        val tmdbType = if (isTv) "tv" else "movie"
+        val cacheKey = "$tmdbType:$numericId:$apiKey"
+        similarCache[cacheKey]?.let { return@coroutineScope it }
+
+        val recDef = async {
+            runCatching {
+                HttpClients.getJson<JsonObject>("$TMDB_BASE/$tmdbType/$numericId/recommendations?api_key=$apiKey")
+            }.getOrNull()
+        }
+        val simDef = async {
+            runCatching {
+                HttpClients.getJson<JsonObject>("$TMDB_BASE/$tmdbType/$numericId/similar?api_key=$apiKey")
+            }.getOrNull()
+        }
+
+        val combined = buildList {
+            recDef.await()?.getAsJsonArray("results")?.let { addAll(parseTmdbList(it, defaultType = if (isTv) "series" else "movie")) }
+            simDef.await()?.getAsJsonArray("results")?.let { addAll(parseTmdbList(it, defaultType = if (isTv) "series" else "movie")) }
+        }.distinctBy { it.tmdbId ?: it.id }.take(24)
+
+        if (combined.isNotEmpty()) {
+            similarCache[cacheKey] = combined
+        }
+        combined
+    }
+
+    suspend fun fetchPersonCredits(nameOrId: String): PersonCreditsResponse = coroutineScope {
+        val clean = nameOrId.trim()
+        if (clean.isBlank()) return@coroutineScope PersonCreditsResponse()
+
+        val cacheKey = "$clean:$apiKey"
+        personCache[cacheKey]?.let { return@coroutineScope it }
+
+        val personId: Int? = clean.toIntOrNull() ?: run {
+            val s = runCatching {
+                HttpClients.getJson<JsonObject>("$TMDB_BASE/search/person?api_key=$apiKey&query=${enc(clean)}")
+            }.getOrNull()
+            s?.getAsJsonArray("results")?.firstOrNull()?.asJsonObject?.int("id")
+        }
+
+        if (personId == null) return@coroutineScope PersonCreditsResponse()
+
+        val detailDef = async {
+            runCatching { HttpClients.getJson<JsonObject>("$TMDB_BASE/person/$personId?api_key=$apiKey") }.getOrNull()
+        }
+        val creditsDef = async {
+            runCatching { HttpClients.getJson<JsonObject>("$TMDB_BASE/person/$personId/combined_credits?api_key=$apiKey") }.getOrNull()
+        }
+
+        val detail = detailDef.await()
+        val person = detail?.let { p ->
+            PersonInfo(
+                id = p.int("id"),
+                name = p.str("name") ?: clean,
+                photo = p.str("profile_path")?.let { "https://image.tmdb.org/t/p/w500$it" },
+                biography = p.str("biography"),
+                birthday = p.str("birthday"),
+                placeOfBirth = p.str("place_of_birth"),
+                knownFor = p.str("known_for_department"),
+            )
+        }
+
+        val rawCast = creditsDef.await()?.getAsJsonArray("cast") ?: JsonArray()
+        val seen = HashSet<Int>()
+        val scoredCast = rawCast.mapNotNull { el ->
+            val obj = el.asJsonObject
+            val id = obj.int("id") ?: return@mapNotNull null
+            val poster = obj.str("poster_path") ?: return@mapNotNull null
+            if (!seen.add(id)) return@mapNotNull null
+            val mediaType = obj.str("media_type")
+            val isTv = mediaType == "tv"
+            val voteCount = obj.int("vote_count") ?: 0
+            val release = obj.str("release_date") ?: obj.str("first_air_date") ?: ""
+            val vote = obj.double("vote_average")
+            val meta = Meta(
+                id = "tmdb:$id",
+                tmdbId = id,
+                type = if (isTv) "series" else "movie",
+                name = obj.str("title") ?: obj.str("name"),
+                poster = "https://image.tmdb.org/t/p/w500$poster",
+                background = obj.str("backdrop_path")?.let { "https://image.tmdb.org/t/p/w780$it" },
+                character = obj.str("character"),
+                year = release.take(4),
+                releaseInfo = release.take(4),
+                imdbRating = vote?.takeIf { it > 0.0 }?.let { String.format("%.1f", it) },
+                description = obj.str("overview"),
+            )
+            meta to voteCount
+        }.sortedByDescending { it.second }.map { it.first }.take(40)
+
+        val result = PersonCreditsResponse(person = person, cast = scoredCast)
+        personCache[cacheKey] = result
+        result
+    }
+
     suspend fun fetchSeasonEpisodes(type: String, rawId: String, seasonNumber: Int): List<Episode> {
         val numericId = resolveNumericTmdbId(type, rawId) ?: return emptyList()
         val url = "$TMDB_BASE/tv/$numericId/season/$seasonNumber?api_key=$apiKey"
         val data = HttpClients.getJson<JsonObject>(url) ?: return emptyList()
         val eps = data.getAsJsonArray("episodes") ?: return emptyList()
-        val baseImdb = rawId.takeIf { it.startsWith("tt") } ?: metaCache["series:$rawId"]?.imdbId ?: rawId
+        val baseImdb = rawId.takeIf { it.startsWith("tt") }
+            ?: metaCache["series:$rawId:$apiKey"]?.imdbId
+            ?: rawId
 
         return eps.mapNotNull { el ->
             val e = el.asJsonObject
@@ -191,29 +469,51 @@ class TmdbClient(
     }
 
     suspend fun search(query: String): List<Meta> {
-        val encoded = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8.name())
-        val url = "$TMDB_BASE/search/multi?api_key=$apiKey&query=$encoded"
+        val url = "$TMDB_BASE/search/multi?api_key=$apiKey&query=${enc(query.trim())}"
         val data = HttpClients.getJson<JsonObject>(url) ?: return emptyList()
         val results = data.getAsJsonArray("results") ?: return emptyList()
+        return parseTmdbList(results)
+    }
 
+    private fun interleaveResults(movieJson: JsonObject?, tvJson: JsonObject?): List<Meta> {
+        val mItems = parseTmdbList(movieJson?.getAsJsonArray("results") ?: JsonArray(), defaultType = "movie")
+        val tItems = parseTmdbList(tvJson?.getAsJsonArray("results") ?: JsonArray(), defaultType = "series")
+        val combined = mutableListOf<Meta>()
+        val maxLen = maxOf(mItems.size, tItems.size)
+        for (i in 0 until maxLen) {
+            if (i < mItems.size) combined.add(mItems[i])
+            if (i < tItems.size) combined.add(tItems[i])
+        }
+        return combined
+    }
+
+    private fun parseTmdbList(results: JsonArray, defaultType: String? = null): List<Meta> {
         return results.mapNotNull { el ->
             val obj = el.asJsonObject
             val mediaType = obj.str("media_type")
-            if (mediaType != "movie" && mediaType != "tv") return@mapNotNull null
+            if (defaultType == null && mediaType != "movie" && mediaType != "tv") return@mapNotNull null
             val posterPath = obj.str("poster_path")
             val backdropPath = obj.str("backdrop_path")
             if (posterPath == null && backdropPath == null) return@mapNotNull null
             val id = obj.int("id") ?: return@mapNotNull null
             val release = obj.str("release_date") ?: obj.str("first_air_date") ?: ""
             val vote = obj.double("vote_average")
+            val resolvedType = when {
+                mediaType == "tv" -> "series"
+                mediaType == "movie" -> "movie"
+                defaultType != null -> defaultType
+                obj.str("first_air_date") != null -> "series"
+                else -> "movie"
+            }
             Meta(
                 id = "tmdb:$id",
                 tmdbId = id,
-                type = if (mediaType == "tv") "series" else "movie",
-                name = obj.str("title") ?: obj.str("name"),
+                type = resolvedType,
+                name = obj.str("title") ?: obj.str("name") ?: "Untitled",
                 poster = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
                     ?: backdropPath?.let { "https://image.tmdb.org/t/p/w500$it" },
-                background = backdropPath?.let { "https://image.tmdb.org/t/p/original$it" },
+                background = backdropPath?.let { "https://image.tmdb.org/t/p/original$it" }
+                    ?: posterPath?.let { "https://image.tmdb.org/t/p/original$it" },
                 description = obj.str("overview"),
                 year = release.take(4),
                 releaseInfo = release.take(4),
@@ -223,7 +523,7 @@ class TmdbClient(
     }
 
     private suspend fun resolveNumericTmdbId(type: String, rawId: String): Int? {
-        val clean = rawId.removePrefix("tmdb:").substringBefore(":")
+        val clean = rawId.removePrefix("tmdb:").removePrefix("imdb:").substringBefore(":")
         clean.toIntOrNull()?.let { return it }
 
         if (clean.startsWith("tt")) {
@@ -237,6 +537,8 @@ class TmdbClient(
         }
         return null
     }
+
+    private fun enc(v: String): String = URLEncoder.encode(v, StandardCharsets.UTF_8.name())
 
     private fun JsonObject.str(key: String): String? =
         get(key)?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() }

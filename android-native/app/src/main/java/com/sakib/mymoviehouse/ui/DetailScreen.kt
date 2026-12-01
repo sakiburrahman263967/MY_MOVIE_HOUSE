@@ -69,7 +69,9 @@ import com.sakib.mymoviehouse.data.model.CastMember
 import com.sakib.mymoviehouse.data.model.Episode
 import com.sakib.mymoviehouse.data.model.Meta
 import com.sakib.mymoviehouse.data.remote.ResolvedStream
+import com.sakib.mymoviehouse.ui.components.BackendErrorCard
 import com.sakib.mymoviehouse.ui.components.PosterGlassCard
+import com.sakib.mymoviehouse.ui.components.ServerWakeLoadingCard
 import com.sakib.mymoviehouse.ui.theme.AccentPillButton
 import com.sakib.mymoviehouse.ui.theme.GlassCard
 import com.sakib.mymoviehouse.ui.theme.GlassColors
@@ -86,6 +88,7 @@ fun DetailScreen(
     viewModel: DetailViewModel = viewModel(),
     onBack: () -> Unit,
     onMovieClick: (Meta) -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     onPlayStream: (stream: ResolvedStream, playTitle: String, meta: Meta?, episodeLabel: String?) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -278,15 +281,26 @@ fun DetailScreen(
                 }
             }
 
-            if (!state.metaError.isNullOrBlank()) {
-                item(key = "meta_error") {
-                    GlassCard(
+            if (state.isMetaLoading && meta == null) {
+                item(key = "meta_loading") {
+                    ServerWakeLoadingCard(
+                        title = "Loading Title Details...",
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp),
-                    ) {
-                        Text(state.metaError.orEmpty(), color = GlassColors.Rose, fontSize = 12.sp)
-                    }
+                    )
+                }
+            }
+
+            if (!state.metaError.isNullOrBlank()) {
+                item(key = "meta_error") {
+                    BackendErrorCard(
+                        title = "Metadata Connection Issue",
+                        message = state.metaError.orEmpty(),
+                        onRetry = { viewModel.load(type = type, id = id, initialPreview = initialPreview) },
+                        onOpenSettings = onOpenSettings,
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
                 }
             }
 
@@ -484,25 +498,26 @@ fun DetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             CircularProgressIndicator(color = GlassColors.Accent, modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
-                            Column {
-                                Text("Fetching merged streams...", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text("Querying Custom FTP, Emby, CloudStream, BDIX & Stremio addons", color = GlassColors.TextTertiary, fontSize = 12.sp)
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("Scanning sources locally...", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text(
+                                    "Checking Stremio/Nuvio addons, FTP, Emby, and CloudStream (.cs3) plugins...",
+                                    color = GlassColors.TextSecondary,
+                                    fontSize = 12.sp,
+                                )
                             }
                         }
                     }
                 }
             } else if (!state.streamsError.isNullOrBlank()) {
                 item(key = "streams_error") {
-                    GlassCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp),
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Could not load sources", color = Color.White, fontWeight = FontWeight.Bold)
-                            Text(state.streamsError.orEmpty(), color = GlassColors.Rose, fontSize = 12.sp)
-                        }
-                    }
+                    BackendErrorCard(
+                        title = "Could not load sources",
+                        message = state.streamsError.orEmpty(),
+                        onRetry = { viewModel.refreshStreams() },
+                        onOpenSettings = onOpenSettings,
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
                 }
             } else if (state.streams.isEmpty()) {
                 item(key = "streams_empty") {
@@ -512,7 +527,7 @@ fun DetailScreen(
                             .padding(horizontal = 20.dp),
                     ) {
                         Text(
-                            text = "No playable sources returned by backend for this title.",
+                            text = "No playable sources found from active addons, FTP, Emby, or CloudStream plugins.",
                             color = GlassColors.TextSecondary,
                             fontSize = 13.sp,
                         )
@@ -779,20 +794,20 @@ private fun StreamSourceCard(
 ) {
     val borderColor = when {
         stream.isCustomFtp -> GlassColors.Gold.copy(alpha = 0.45f)
-        stream.isTranscoded -> GlassColors.AccentCyan.copy(alpha = 0.38f)
+        stream.preferLibVlc -> GlassColors.AccentCyan.copy(alpha = 0.38f)
         stream.isEmbed -> GlassColors.GlassBorder
         else -> GlassColors.Emerald.copy(alpha = 0.35f)
     }
     val icon = when {
         stream.isCustomFtp -> Icons.Filled.FolderZip
         stream.isEmbed -> Icons.Filled.Language
-        stream.isTranscoded -> Icons.Filled.Transform
+        stream.preferLibVlc -> Icons.Filled.Transform
         else -> Icons.Filled.CloudQueue
     }
     val iconTint = when {
         stream.isCustomFtp -> GlassColors.Gold
         stream.isEmbed -> GlassColors.TextSecondary
-        stream.isTranscoded -> GlassColors.AccentCyan
+        stream.preferLibVlc -> GlassColors.AccentCyan
         else -> GlassColors.Emerald
     }
 
@@ -858,7 +873,7 @@ private fun StreamSourceCard(
                         color = when {
                             stream.isCustomFtp -> GlassColors.Gold.copy(alpha = 0.22f)
                             stream.isEmbed -> Color.White.copy(alpha = 0.12f)
-                            stream.isTranscoded -> GlassColors.AccentCyan.copy(alpha = 0.20f)
+                            stream.preferLibVlc -> GlassColors.AccentCyan.copy(alpha = 0.20f)
                             else -> GlassColors.Emerald.copy(alpha = 0.20f)
                         },
                         textColor = iconTint,

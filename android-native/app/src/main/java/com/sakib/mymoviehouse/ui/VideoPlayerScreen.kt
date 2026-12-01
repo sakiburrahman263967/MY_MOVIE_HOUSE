@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.net.Uri
 import android.view.ViewGroup
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -32,7 +33,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.Transform
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
@@ -66,32 +67,40 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
+import com.sakib.mymoviehouse.data.local.LocalCloudstreamProxy
 import com.sakib.mymoviehouse.data.local.PrefsStore
 import com.sakib.mymoviehouse.data.model.WatchProgress
-import com.sakib.mymoviehouse.data.remote.StreamUrlResolver
 import com.sakib.mymoviehouse.ui.theme.AccentPillButton
 import com.sakib.mymoviehouse.ui.theme.GlassCard
 import com.sakib.mymoviehouse.ui.theme.GlassColors
 import com.sakib.mymoviehouse.ui.theme.GlassPillButton
 import com.sakib.mymoviehouse.ui.theme.PillShape
 import kotlinx.coroutines.delay
+import org.videolan.libvlc.LibVLC
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.util.VLCVideoLayout
 import java.util.Locale
 
 const val DUMMY_VIDEO_URL = "https://storage.googleapis.com/exoplayer-test-media-0/play.mp3"
 
 /**
- * Native Media3 ExoPlayer screen with iOS / VisionOS Liquid Glass controls:
- * - Supports HLS (.m3u8), direct MP4, proxy streams, Live TV IPTV channels, and /api/transcode/stream
- * - Saves Continue Watching progress in PrefsStore for VOD titles
- * - Supports Prev/Next Channel zapping in Live TV mode
+ * 100% On-Device Dual Playback Engine with VisionOS Liquid Glass controls:
+ * - LibVLC (org.videolan.android:libvlc-all): Plays MKV, AVI, TS, HEVC/x265, AC3, EAC3, DTS,
+ *   Emby, and FTP streams natively on device hardware with zero server transcoding.
+ * - Media3 ExoPlayer: Fast native playback for standard HLS (.m3u8) and MP4 streams.
+ * - Custom HTTP headers (Referer / User-Agent / X-Emby-Token) passed natively or via 127.0.0.1:8080 local proxy.
  */
 @Composable
 fun VideoPlayerScreen(
     modifier: Modifier = Modifier,
     streamUrl: String = DUMMY_VIDEO_URL,
     rawUrl: String = streamUrl,
+    headersJson: String = "",
     title: String = "My Movie House",
-    isTranscodedInitially: Boolean = false,
+    preferLibVlcInitially: Boolean = false,
     isLiveTv: Boolean = false,
     mediaId: String? = null,
     mediaType: String = "movie",
@@ -106,109 +115,289 @@ fun VideoPlayerScreen(
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
 
-    var activeUrl by remember(streamUrl) { mutableStateOf(streamUrl) }
-    var isTranscoded by remember(streamUrl, isTranscodedInitially) { mutableStateOf(isTranscodedInitially) }
+    val customHeaders = remember(headersJson) { parseHeadersJson(headersJson) }
+    val autoPreferVlc = remember(streamUrl, preferLibVlcInitially) {
+        preferLibVlcInitially ||
+            streamUrl.contains(".mkv", ignoreCase = true) ||
+            streamUrl.contains(".avi", ignoreCase = true) ||
+            streamUrl.contains(".ts", ignoreCase = true) ||
+            streamUrl.contains("/emby/Videos/", ignoreCase = true)
+    }
+
+    var useLibVlc by remember(streamUrl, autoPreferVlc) { mutableStateOf(autoPreferVlc) }
     var isFullscreen by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
-    var playbackError by remember(streamUrl) { mutableStateOf<String?>(null) }
+    var playbackError by remember(streamUrl, useLibVlc) { mutableStateOf<String?>(null) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var positionMs by remember { mutableLongStateOf(resumePositionMs) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPositionMs by remember { mutableLongStateOf(0L) }
 
-    val exoPlayer = remember(activeUrl) {
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(20_000)
-            .setReadTimeoutMs(30_000)
-            .setUserAgent("MyMovieHouse-Android/1.0 (ExoPlayer)")
-
-        ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
-            .build()
-            .apply {
-                setMediaItem(MediaItem.fromUri(activeUrl))
-                prepare()
-                if (resumePositionMs > 0L && !isLiveTv) {
-                    seekTo(resumePositionMs)
-                }
-                playWhenReady = true
-                repeatMode = Player.REPEAT_MODE_OFF
-            }
+    val vlcPlayableUrl = remember(streamUrl, customHeaders) {
+        val referer = customHeaders["Referer"] ?: customHeaders["referer"]
+        val embyToken = customHeaders["X-Emby-Token"] ?: customHeaders["x-emby-token"]
+        val ua = customHeaders["User-Agent"] ?: customHeaders["user-agent"]
+        if (!referer.isNullOrBlank() || (!embyToken.isNullOrBlank() && !streamUrl.contains("api_key=", true))) {
+            LocalCloudstreamProxy.buildLocalStreamProxyUrl(
+                targetUrl = streamUrl,
+                referer = referer,
+                userAgent = ua,
+                embyToken = embyToken,
+            )
+        } else {
+            streamUrl
+        }
     }
 
-    DisposableEffect(exoPlayer) {
-        val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) {
-                isPlaying = playing
+    // ─── Engine 1: LibVLC (Hardware MKV/AC3/HEVC/DTS/FTP/Emby) ───
+    val vlcHolder = remember(vlcPlayableUrl, useLibVlc) {
+        if (!useLibVlc) null
+        else {
+            val options = arrayListOf(
+                "--aout=opensles",
+                "--http-reconnect",
+                "--network-caching=2500",
+                "--no-drop-late-frames",
+                "--no-skip-frames",
+            )
+            val libVlc = LibVLC(context, options)
+            val player = MediaPlayer(libVlc)
+            val media = Media(libVlc, Uri.parse(vlcPlayableUrl)).apply {
+                setHWDecoderEnabled(true, false)
+                addOption(":network-caching=2500")
+                customHeaders["User-Agent"]?.let { addOption(":http-user-agent=$it") }
+            }
+            player.media = media
+            media.release()
+            libVlc to player
+        }
+    }
+
+    // ─── Engine 2: Media3 ExoPlayer (HLS & MP4) ───
+    val exoPlayer = remember(streamUrl, useLibVlc, customHeaders) {
+        if (useLibVlc) null
+        else {
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(20_000)
+                .setReadTimeoutMs(30_000)
+                .setUserAgent(customHeaders["User-Agent"] ?: "MyMovieHouse-Android/2.0 (ExoPlayer)")
+            if (customHeaders.isNotEmpty()) {
+                httpFactory.setDefaultRequestProperties(customHeaders)
             }
 
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                isBuffering = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_READY) {
-                    playbackError = null
-                    durationMs = exoPlayer.duration.coerceAtLeast(0L)
+            ExoPlayer.Builder(context)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+                .build()
+                .apply {
+                    setMediaItem(MediaItem.fromUri(streamUrl))
+                    prepare()
+                    if (resumePositionMs > 0L && !isLiveTv) {
+                        seekTo(resumePositionMs)
+                    }
+                    playWhenReady = true
+                    repeatMode = Player.REPEAT_MODE_OFF
+                }
+        }
+    }
+
+    // Helper lambdas targeting whichever engine is currently active
+    val seekToMs: (Long) -> Unit = { target ->
+        val safeTarget = target.coerceAtLeast(0L)
+        if (useLibVlc) {
+            vlcHolder?.second?.time = safeTarget
+        } else {
+            exoPlayer?.seekTo(safeTarget)
+        }
+        positionMs = safeTarget
+    }
+
+    val togglePlayPause: () -> Unit = {
+        if (useLibVlc) {
+            vlcHolder?.second?.let { mp ->
+                if (mp.isPlaying) {
+                    mp.pause()
+                    isPlaying = false
+                } else {
+                    mp.play()
+                    isPlaying = true
                 }
             }
-
-            override fun onPlayerError(error: PlaybackException) {
-                isBuffering = false
-                playbackError = error.localizedMessage ?: "Unable to play this stream."
+        } else {
+            exoPlayer?.let { exo ->
+                if (exo.isPlaying) exo.pause() else exo.play()
             }
         }
-        exoPlayer.addListener(listener)
-        onDispose {
-            val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
-            val curDur = exoPlayer.duration.coerceAtLeast(0L)
-            if (!isLiveTv && !mediaId.isNullOrBlank() && curPos > 5_000L) {
-                PrefsStore.saveWatchProgress(
-                    WatchProgress(
-                        id = mediaId,
-                        type = mediaType,
-                        title = title,
-                        poster = posterUrl,
-                        backdrop = backdropUrl,
-                        streamUrl = activeUrl,
-                        rawUrl = rawUrl,
-                        isTranscoded = isTranscoded,
-                        episodeLabel = episodeLabel,
-                        positionMs = curPos,
-                        durationMs = curDur,
-                    )
+    }
+
+    // LibVLC lifecycle & events
+    DisposableEffect(vlcHolder) {
+        val pair = vlcHolder
+        if (pair != null) {
+            val (libVlc, mp) = pair
+            var seekedInitial = false
+            mp.setEventListener { event ->
+                when (event.type) {
+                    MediaPlayer.Event.Opening -> {
+                        isBuffering = true
+                        playbackError = null
+                    }
+                    MediaPlayer.Event.Buffering -> {
+                        isBuffering = event.buffering < 99f
+                    }
+                    MediaPlayer.Event.Playing -> {
+                        isBuffering = false
+                        isPlaying = true
+                        playbackError = null
+                        val len = mp.length
+                        if (len > 0) durationMs = len
+                        if (!seekedInitial && resumePositionMs > 0L && !isLiveTv) {
+                            seekedInitial = true
+                            mp.time = resumePositionMs
+                        }
+                    }
+                    MediaPlayer.Event.Paused -> {
+                        isPlaying = false
+                    }
+                    MediaPlayer.Event.TimeChanged -> {
+                        if (!isScrubbing) {
+                            positionMs = event.timeChanged.coerceAtLeast(0L)
+                        }
+                    }
+                    MediaPlayer.Event.LengthChanged -> {
+                        if (event.lengthChanged > 0L) {
+                            durationMs = event.lengthChanged
+                        }
+                    }
+                    MediaPlayer.Event.EndReached -> {
+                        isPlaying = false
+                        isBuffering = false
+                    }
+                    MediaPlayer.Event.EncounteredError -> {
+                        isBuffering = false
+                        isPlaying = false
+                        playbackError = "LibVLC could not open this stream URL."
+                    }
+                }
+            }
+            mp.play()
+
+            onDispose {
+                val curPos = mp.time.coerceAtLeast(positionMs)
+                val curDur = mp.length.coerceAtLeast(durationMs)
+                saveVodProgressIfEligible(
+                    isLiveTv = isLiveTv,
+                    mediaId = mediaId,
+                    mediaType = mediaType,
+                    title = title,
+                    posterUrl = posterUrl,
+                    backdropUrl = backdropUrl,
+                    streamUrl = streamUrl,
+                    rawUrl = rawUrl,
+                    preferLibVlc = true,
+                    headersJson = headersJson,
+                    episodeLabel = episodeLabel,
+                    positionMs = curPos,
+                    durationMs = curDur,
                 )
+                mp.setEventListener(null)
+                runCatching { mp.stop() }
+                runCatching { mp.detachViews() }
+                runCatching { mp.release() }
+                runCatching { libVlc.release() }
             }
-            exoPlayer.removeListener(listener)
-            exoPlayer.release()
+        } else {
+            onDispose { }
         }
     }
 
-    // Poll playback position & persist VOD Continue Watching periodically
-    LaunchedEffect(exoPlayer, isScrubbing) {
+    // ExoPlayer lifecycle & events
+    DisposableEffect(exoPlayer) {
+        val exo = exoPlayer
+        if (exo != null) {
+            val listener = object : Player.Listener {
+                override fun onIsPlayingChanged(playing: Boolean) {
+                    isPlaying = playing
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    isBuffering = playbackState == Player.STATE_BUFFERING
+                    if (playbackState == Player.STATE_READY) {
+                        playbackError = null
+                        durationMs = exo.duration.coerceAtLeast(0L)
+                    }
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    isBuffering = false
+                    playbackError = error.localizedMessage ?: "ExoPlayer codec/network error. Try LibVLC HW."
+                }
+            }
+            exo.addListener(listener)
+            onDispose {
+                val curPos = exo.currentPosition.coerceAtLeast(0L)
+                val curDur = exo.duration.coerceAtLeast(0L)
+                saveVodProgressIfEligible(
+                    isLiveTv = isLiveTv,
+                    mediaId = mediaId,
+                    mediaType = mediaType,
+                    title = title,
+                    posterUrl = posterUrl,
+                    backdropUrl = backdropUrl,
+                    streamUrl = streamUrl,
+                    rawUrl = rawUrl,
+                    preferLibVlc = false,
+                    headersJson = headersJson,
+                    episodeLabel = episodeLabel,
+                    positionMs = curPos,
+                    durationMs = curDur,
+                )
+                exo.removeListener(listener)
+                exo.release()
+            }
+        } else {
+            onDispose { }
+        }
+    }
+
+    // Periodic VOD progress poll & save
+    LaunchedEffect(useLibVlc, vlcHolder, exoPlayer, isScrubbing) {
         var tick = 0
         while (true) {
             if (!isScrubbing) {
-                positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                val d = exoPlayer.duration
-                if (d > 0) durationMs = d
+                if (useLibVlc) {
+                    vlcHolder?.second?.let { mp ->
+                        val t = mp.time
+                        if (t >= 0) positionMs = t
+                        val d = mp.length
+                        if (d > 0) durationMs = d
+                    }
+                } else {
+                    exoPlayer?.let { exo ->
+                        positionMs = exo.currentPosition.coerceAtLeast(0L)
+                        val d = exo.duration
+                        if (d > 0) durationMs = d
+                    }
+                }
             }
             tick++
-            if (tick % 12 == 0 && !isLiveTv && !mediaId.isNullOrBlank() && positionMs > 5_000L) {
-                PrefsStore.saveWatchProgress(
-                    WatchProgress(
-                        id = mediaId,
-                        type = mediaType,
-                        title = title,
-                        poster = posterUrl,
-                        backdrop = backdropUrl,
-                        streamUrl = activeUrl,
-                        rawUrl = rawUrl,
-                        isTranscoded = isTranscoded,
-                        episodeLabel = episodeLabel,
-                        positionMs = positionMs,
-                        durationMs = durationMs,
-                    )
+            if (tick % 12 == 0) {
+                saveVodProgressIfEligible(
+                    isLiveTv = isLiveTv,
+                    mediaId = mediaId,
+                    mediaType = mediaType,
+                    title = title,
+                    posterUrl = posterUrl,
+                    backdropUrl = backdropUrl,
+                    streamUrl = streamUrl,
+                    rawUrl = rawUrl,
+                    preferLibVlc = useLibVlc,
+                    headersJson = headersJson,
+                    episodeLabel = episodeLabel,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
                 )
             }
             delay(400)
@@ -257,20 +446,36 @@ fun VideoPlayerScreen(
                 controlsVisible = !controlsVisible
             },
     ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = false
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                    )
-                }
-            },
-            update = { view -> view.player = exoPlayer },
-            modifier = Modifier.fillMaxSize(),
-        )
+        if (useLibVlc && vlcHolder != null) {
+            val mp = vlcHolder.second
+            AndroidView(
+                factory = { ctx ->
+                    VLCVideoLayout(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        mp.attachViews(this, null, true, false)
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else if (exoPlayer != null) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        player = exoPlayer
+                        useController = false
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                    }
+                },
+                update = { view -> view.player = exoPlayer },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         if (isBuffering && playbackError == null) {
             Box(
@@ -300,26 +505,25 @@ fun VideoPlayerScreen(
                         Text("Playback Error", color = Color.White, fontWeight = FontWeight.Black, fontSize = 17.sp)
                         Text(playbackError.orEmpty(), color = GlassColors.TextSecondary, fontSize = 13.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (!isTranscoded) {
-                                AccentPillButton(
-                                    onClick = {
-                                        playbackError = null
-                                        isBuffering = true
-                                        isTranscoded = true
-                                        activeUrl = StreamUrlResolver.buildTranscodeUrl(
-                                            sourceUrl = rawUrl,
-                                            baseUrl = PrefsStore.getBaseUrl(),
-                                        )
-                                    }
+                            AccentPillButton(
+                                onClick = {
+                                    playbackError = null
+                                    isBuffering = true
+                                    useLibVlc = !useLibVlc
+                                }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Icon(Icons.Filled.Transform, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                        Text("Transcode via Server", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    }
+                                    Icon(Icons.Filled.SwapHoriz, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = if (useLibVlc) "Try ExoPlayer" else "Switch to LibVLC HW",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
                                 }
                             }
                             GlassPillButton(onClick = onBack) {
@@ -384,10 +588,11 @@ fun VideoPlayerScreen(
                         )
 
                         val modeLabel = when {
+                            isLiveTv && useLibVlc -> "LIVE • VLC"
                             isLiveTv -> "LIVE TV"
-                            isTranscoded -> "Transcoded"
-                            activeUrl.contains(".m3u8", ignoreCase = true) -> "HLS"
-                            else -> "Direct"
+                            useLibVlc -> "LibVLC HW"
+                            streamUrl.contains(".m3u8", ignoreCase = true) -> "HLS • Exo"
+                            else -> "ExoPlayer"
                         }
                         Box(
                             modifier = Modifier
@@ -395,7 +600,7 @@ fun VideoPlayerScreen(
                                 .background(
                                     when {
                                         isLiveTv -> GlassColors.Rose.copy(alpha = 0.28f)
-                                        isTranscoded -> GlassColors.AccentCyan.copy(alpha = 0.22f)
+                                        useLibVlc -> GlassColors.AccentCyan.copy(alpha = 0.22f)
                                         else -> GlassColors.GlassFillStrong
                                     }
                                 )
@@ -405,7 +610,7 @@ fun VideoPlayerScreen(
                                 text = modeLabel,
                                 color = when {
                                     isLiveTv -> GlassColors.Rose
-                                    isTranscoded -> GlassColors.AccentCyan
+                                    useLibVlc -> GlassColors.AccentCyan
                                     else -> GlassColors.TextSecondary
                                 },
                                 fontSize = 11.sp,
@@ -431,13 +636,7 @@ fun VideoPlayerScreen(
                             )
                         }
                     } else {
-                        GlassPillButton(
-                            onClick = {
-                                val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
-                                exoPlayer.seekTo(target)
-                                positionMs = target
-                            }
-                        ) {
+                        GlassPillButton(onClick = { seekToMs(positionMs - 10_000L) }) {
                             Icon(
                                 imageVector = Icons.Filled.Replay10,
                                 contentDescription = "Rewind 10s",
@@ -448,9 +647,7 @@ fun VideoPlayerScreen(
                     }
 
                     GlassPillButton(
-                        onClick = {
-                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                        },
+                        onClick = togglePlayPause,
                         containerColor = Color.White.copy(alpha = 0.20f),
                         borderColor = Color.White.copy(alpha = 0.35f),
                     ) {
@@ -475,9 +672,7 @@ fun VideoPlayerScreen(
                         GlassPillButton(
                             onClick = {
                                 val maxDur = if (durationMs > 0) durationMs else Long.MAX_VALUE
-                                val target = (exoPlayer.currentPosition + 10_000L).coerceAtMost(maxDur)
-                                exoPlayer.seekTo(target)
-                                positionMs = target
+                                seekToMs((positionMs + 10_000L).coerceAtMost(maxDur))
                             }
                         ) {
                             Icon(
@@ -490,7 +685,7 @@ fun VideoPlayerScreen(
                     }
                 }
 
-                // Bottom Seek & Fullscreen Dock
+                // Bottom Seek, Engine Switch & Fullscreen Dock
                 GlassCard(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -510,8 +705,7 @@ fun VideoPlayerScreen(
                                     scrubPositionMs = newVal.toLong()
                                 },
                                 onValueChangeFinished = {
-                                    exoPlayer.seekTo(scrubPositionMs)
-                                    positionMs = scrubPositionMs
+                                    seekToMs(scrubPositionMs)
                                     isScrubbing = false
                                 },
                                 valueRange = 0f..sliderMax,
@@ -541,25 +735,25 @@ fun VideoPlayerScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                if (!isTranscoded && !isLiveTv) {
-                                    GlassPillButton(
-                                        onClick = {
-                                            isBuffering = true
-                                            isTranscoded = true
-                                            activeUrl = StreamUrlResolver.buildTranscodeUrl(
-                                                sourceUrl = rawUrl,
-                                                baseUrl = PrefsStore.getBaseUrl(),
-                                            )
-                                        }
+                                GlassPillButton(
+                                    onClick = {
+                                        isBuffering = true
+                                        playbackError = null
+                                        useLibVlc = !useLibVlc
+                                    }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            Icon(Icons.Filled.Transform, "Transcode", tint = GlassColors.AccentCyan, modifier = Modifier.size(14.dp))
-                                            Text("Transcode", color = GlassColors.AccentCyan, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                        }
+                                        Icon(Icons.Filled.SwapHoriz, "Switch Engine", tint = GlassColors.AccentCyan, modifier = Modifier.size(14.dp))
+                                        Text(
+                                            text = if (useLibVlc) "Use Exo" else "Use VLC HW",
+                                            color = GlassColors.AccentCyan,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
                                     }
                                 }
 
@@ -589,6 +783,50 @@ fun VideoPlayerScreen(
                 }
             }
         }
+    }
+}
+
+private fun saveVodProgressIfEligible(
+    isLiveTv: Boolean,
+    mediaId: String?,
+    mediaType: String,
+    title: String,
+    posterUrl: String?,
+    backdropUrl: String?,
+    streamUrl: String,
+    rawUrl: String,
+    preferLibVlc: Boolean,
+    headersJson: String,
+    episodeLabel: String?,
+    positionMs: Long,
+    durationMs: Long,
+) {
+    if (isLiveTv || mediaId.isNullOrBlank() || positionMs <= 5_000L) return
+    PrefsStore.saveWatchProgress(
+        WatchProgress(
+            id = mediaId,
+            type = mediaType,
+            title = title,
+            poster = posterUrl,
+            backdrop = backdropUrl,
+            streamUrl = streamUrl,
+            rawUrl = rawUrl,
+            preferLibVlc = preferLibVlc,
+            headersJson = headersJson,
+            episodeLabel = episodeLabel,
+            positionMs = positionMs,
+            durationMs = durationMs,
+        )
+    )
+}
+
+private fun parseHeadersJson(json: String): Map<String, String> {
+    if (json.isBlank()) return emptyMap()
+    return try {
+        val type = object : TypeToken<Map<String, String>>() {}.type
+        Gson().fromJson<Map<String, String>>(json, type).orEmpty()
+    } catch (_: Exception) {
+        emptyMap()
     }
 }
 

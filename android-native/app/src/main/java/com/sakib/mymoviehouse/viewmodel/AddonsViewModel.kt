@@ -2,10 +2,13 @@ package com.sakib.mymoviehouse.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.sakib.mymoviehouse.data.local.LocalCloudstreamProxy
 import com.sakib.mymoviehouse.data.model.AddIptvPlaylistRequest
 import com.sakib.mymoviehouse.data.model.AddonHealthItem
 import com.sakib.mymoviehouse.data.model.AddonInfo
+import com.sakib.mymoviehouse.data.model.CloudStreamPlugin
 import com.sakib.mymoviehouse.data.model.CloudStreamRepo
+import com.sakib.mymoviehouse.data.model.EmbyServerConfig
 import com.sakib.mymoviehouse.data.model.IptvPlaylist
 import com.sakib.mymoviehouse.data.remote.ApiErrorParser
 import com.sakib.mymoviehouse.data.repository.HomeRepository
@@ -17,8 +20,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 enum class AddonsTab(val label: String) {
-    ADDONS("Stremio Addons"),
-    CLOUDSTREAM("CloudStream & BDIX"),
+    ADDONS("Stremio & Nuvio"),
+    FTP_EMBY("FTP & Emby"),
+    CLOUDSTREAM("CloudStream (.cs3)"),
     IPTV("IPTV Playlists"),
 }
 
@@ -28,15 +32,22 @@ data class AddonsUiState(
     val isSubmitting: Boolean = false,
     val statusMessage: String? = null,
     val isError: Boolean = false,
-    // Stremio Addons
+    // Stremio / Nuvio Addons
     val addons: List<AddonInfo> = emptyList(),
     val healthMap: Map<String, AddonHealthItem> = emptyMap(),
     val isRefreshingHealth: Boolean = false,
-    // CloudStream
+    // Custom FTP & Emby
+    val ftpServers: List<String> = emptyList(),
+    val embyServers: List<EmbyServerConfig> = emptyList(),
+    // CloudStream (.cs3 + Local Proxy)
     val csRepos: List<CloudStreamRepo> = emptyList(),
     val csMasterEnabled: Boolean = true,
     val expandedRepoId: String? = null,
     val csPluginSearch: String = "",
+    val loadedCs3Keys: Set<String> = emptySet(),
+    val loadingCs3Key: String? = null,
+    val localProxyUrl: String = LocalCloudstreamProxy.baseUrl,
+    val isLocalProxyRunning: Boolean = LocalCloudstreamProxy.isRunning,
     // IPTV
     val iptvPlaylists: List<IptvPlaylist> = emptyList(),
 )
@@ -51,44 +62,43 @@ class AddonsViewModel(private val repository: HomeRepository = HomeRepository())
     }
 
     fun selectTab(tab: AddonsTab) {
-        _uiState.value = _uiState.value.copy(activeTab = tab, statusMessage = null)
+        _uiState.value = _uiState.value.copy(activeTab = tab, statusMessage = null, isError = false)
     }
 
     fun clearMessage() {
-        _uiState.value = _uiState.value.copy(statusMessage = null)
+        _uiState.value = _uiState.value.copy(statusMessage = null, isError = false)
     }
 
     fun loadAll() {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true, statusMessage = null, isError = false)
             try {
-                val (addons, health, cs, iptv) = coroutineScope {
-                    val a = async { repository.fetchAddons() }
+                val addons = repository.fetchAddons()
+                val ftp = repository.fetchFtpServers()
+                val emby = repository.fetchEmbyServers()
+                val iptv = repository.fetchIptvPlaylists()
+                val (health, cs) = coroutineScope {
                     val h = async { runCatching { repository.fetchAddonsHealth() }.getOrDefault(emptyList()) }
                     val c = async { runCatching { repository.fetchCloudStreamRepos() }.getOrNull() }
-                    val i = async { runCatching { repository.fetchIptvPlaylists() }.getOrDefault(emptyList()) }
-                    listOf(a.await(), h.await(), c.await(), i.await())
+                    h.await() to c.await()
                 }
-                @Suppress("UNCHECKED_CAST")
-                val addonList = addons as List<AddonInfo>
-                @Suppress("UNCHECKED_CAST")
-                val healthList = health as List<AddonHealthItem>
-                val csResp = cs as com.sakib.mymoviehouse.data.model.CloudStreamReposResponse?
-                @Suppress("UNCHECKED_CAST")
-                val iptvList = iptv as List<IptvPlaylist>
-
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
-                    addons = addonList,
-                    healthMap = healthList.associateBy { it.id },
-                    csRepos = csResp?.repos ?: emptyList(),
-                    csMasterEnabled = csResp?.masterEnabled ?: true,
-                    iptvPlaylists = iptvList,
+                    addons = addons,
+                    healthMap = health.associateBy { it.id },
+                    ftpServers = ftp,
+                    embyServers = emby,
+                    csRepos = cs?.repos ?: emptyList(),
+                    csMasterEnabled = cs?.masterEnabled ?: true,
+                    loadedCs3Keys = repository.getLoadedCs3Keys(),
+                    localProxyUrl = LocalCloudstreamProxy.baseUrl,
+                    isLocalProxyRunning = LocalCloudstreamProxy.isRunning,
+                    iptvPlaylists = iptv,
                 )
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
-                    statusMessage = ApiErrorParser.format(e, "Could not load addons"),
+                    statusMessage = ApiErrorParser.format(e, "Could not load local sources"),
                     isError = true,
                 )
             }
@@ -110,7 +120,7 @@ class AddonsViewModel(private val repository: HomeRepository = HomeRepository())
                 _uiState.value = _uiState.value.copy(
                     isSubmitting = false,
                     addons = updated,
-                    statusMessage = "Installed addon: ${added.name}",
+                    statusMessage = "Installed addon locally: ${added.name}",
                     isError = false,
                 )
             } catch (e: Exception) {
@@ -124,36 +134,20 @@ class AddonsViewModel(private val repository: HomeRepository = HomeRepository())
     }
 
     fun toggleAddon(id: String) {
-        viewModelScope.launch {
-            try {
-                repository.toggleAddon(id)
-                val updated = repository.fetchAddons()
-                _uiState.value = _uiState.value.copy(addons = updated)
-            } catch (e: Exception) {
-                _uiState.value = _uiState.value.copy(
-                    statusMessage = ApiErrorParser.format(e, "Toggle addon failed"),
-                    isError = true,
-                )
-            }
+        runCatching {
+            repository.toggleAddon(id)
+            _uiState.value = _uiState.value.copy(addons = repository.fetchAddons())
         }
     }
 
     fun removeAddon(id: String) {
-        viewModelScope.launch {
-            try {
-                repository.removeAddon(id)
-                val updated = repository.fetchAddons()
-                _uiState.value = _uiState.value.copy(
-                    addons = updated,
-                    statusMessage = "Addon removed.",
-                    isError = false,
-                )
-            } catch (e: Exception) {
-                _uiState.value = _uiState.value.copy(
-                    statusMessage = ApiErrorParser.format(e, "Remove addon failed"),
-                    isError = true,
-                )
-            }
+        runCatching {
+            repository.removeAddon(id)
+            _uiState.value = _uiState.value.copy(
+                addons = repository.fetchAddons(),
+                statusMessage = "Addon removed.",
+                isError = false,
+            )
         }
     }
 
@@ -162,39 +156,82 @@ class AddonsViewModel(private val repository: HomeRepository = HomeRepository())
             _uiState.value = _uiState.value.copy(isRefreshingHealth = true)
             try {
                 val updated = repository.refreshAddons()
-                val health = runCatching { repository.fetchAddonsHealth() }.getOrDefault(emptyList())
+                val health = repository.fetchAddonsHealth()
                 _uiState.value = _uiState.value.copy(
                     isRefreshingHealth = false,
                     addons = updated,
                     healthMap = health.associateBy { it.id },
-                    statusMessage = "Addons & health status synced.",
+                    statusMessage = "Addons pinged directly from device.",
                     isError = false,
                 )
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(
                     isRefreshingHealth = false,
-                    statusMessage = ApiErrorParser.format(e, "Refresh failed"),
+                    statusMessage = ApiErrorParser.format(e, "Health check failed"),
                     isError = true,
                 )
             }
         }
     }
 
+    // ─── Custom FTP & Emby Actions ───
+    fun addFtpServer(url: String) {
+        val clean = url.trim()
+        if (clean.isBlank()) return
+        val updated = repository.addFtpServer(clean)
+        _uiState.value = _uiState.value.copy(
+            ftpServers = updated,
+            statusMessage = "Custom FTP server added locally.",
+            isError = false,
+        )
+    }
+
+    fun removeFtpServer(url: String) {
+        val updated = repository.removeFtpServer(url)
+        _uiState.value = _uiState.value.copy(
+            ftpServers = updated,
+            statusMessage = "FTP server removed.",
+            isError = false,
+        )
+    }
+
+    fun addEmbyServer(
+        name: String,
+        serverUrl: String,
+        apiKey: String,
+        username: String,
+        password: String,
+    ) {
+        if (serverUrl.isBlank()) {
+            _uiState.value = _uiState.value.copy(statusMessage = "Please enter an Emby server URL.", isError = true)
+            return
+        }
+        val updated = repository.addEmbyServer(name, serverUrl, apiKey, username, password)
+        _uiState.value = _uiState.value.copy(
+            embyServers = updated,
+            statusMessage = "Emby server saved locally.",
+            isError = false,
+        )
+    }
+
+    fun toggleEmbyServer(id: String) {
+        _uiState.value = _uiState.value.copy(embyServers = repository.toggleEmbyServer(id))
+    }
+
+    fun removeEmbyServer(id: String) {
+        _uiState.value = _uiState.value.copy(
+            embyServers = repository.removeEmbyServer(id),
+            statusMessage = "Emby server removed.",
+            isError = false,
+        )
+    }
+
     // ─── CloudStream Actions ───
     fun toggleCloudStreamMaster() {
-        viewModelScope.launch {
-            try {
-                val res = repository.toggleCloudStreamMaster()
-                _uiState.value = _uiState.value.copy(
-                    csMasterEnabled = res.masterEnabled ?: !_uiState.value.csMasterEnabled,
-                )
-            } catch (e: Exception) {
-                _uiState.value = _uiState.value.copy(
-                    statusMessage = ApiErrorParser.format(e, "CloudStream toggle failed"),
-                    isError = true,
-                )
-            }
-        }
+        val res = repository.toggleCloudStreamMaster()
+        _uiState.value = _uiState.value.copy(
+            csMasterEnabled = res.masterEnabled ?: !_uiState.value.csMasterEnabled,
+        )
     }
 
     fun addCloudStreamRepo(url: String) {
@@ -222,25 +259,18 @@ class AddonsViewModel(private val repository: HomeRepository = HomeRepository())
     }
 
     fun toggleCloudStreamRepo(repoId: String) {
-        viewModelScope.launch {
-            runCatching { repository.toggleCloudStreamRepo(repoId) }
-                .onSuccess { res ->
-                    res.repos?.let { _uiState.value = _uiState.value.copy(csRepos = it) }
-                }
+        repository.toggleCloudStreamRepo(repoId).repos?.let {
+            _uiState.value = _uiState.value.copy(csRepos = it)
         }
     }
 
     fun removeCloudStreamRepo(repoId: String) {
-        viewModelScope.launch {
-            runCatching { repository.removeCloudStreamRepo(repoId) }
-                .onSuccess { res ->
-                    _uiState.value = _uiState.value.copy(
-                        csRepos = res.repos ?: _uiState.value.csRepos.filterNot { it.id == repoId },
-                        statusMessage = "Repository removed.",
-                        isError = false,
-                    )
-                }
-        }
+        val res = repository.removeCloudStreamRepo(repoId)
+        _uiState.value = _uiState.value.copy(
+            csRepos = res.repos ?: _uiState.value.csRepos.filterNot { it.id == repoId },
+            statusMessage = "Repository removed.",
+            isError = false,
+        )
     }
 
     fun toggleExpandedRepo(repoId: String) {
@@ -253,30 +283,52 @@ class AddonsViewModel(private val repository: HomeRepository = HomeRepository())
         _uiState.value = _uiState.value.copy(csPluginSearch = q)
     }
 
-    fun toggleCloudStreamPlugin(repoId: String, pluginId: String) {
-        viewModelScope.launch {
-            runCatching { repository.toggleCloudStreamPlugin(repoId, pluginId) }
-                .onSuccess { res ->
-                    res.repos?.let { _uiState.value = _uiState.value.copy(csRepos = it) }
-                }
+    fun toggleCloudStreamPlugin(repoId: String, pluginKey: String) {
+        repository.toggleCloudStreamPlugin(repoId, pluginKey).repos?.let {
+            _uiState.value = _uiState.value.copy(csRepos = it)
         }
     }
 
     fun enableAllCloudStreamPlugins(repoId: String) {
-        viewModelScope.launch {
-            runCatching { repository.enableAllCloudStreamPlugins(repoId) }
-                .onSuccess { res ->
-                    res.repos?.let { _uiState.value = _uiState.value.copy(csRepos = it) }
-                }
+        repository.enableAllCloudStreamPlugins(repoId).repos?.let {
+            _uiState.value = _uiState.value.copy(csRepos = it)
         }
     }
 
     fun disableAllCloudStreamPlugins(repoId: String) {
+        repository.disableAllCloudStreamPlugins(repoId).repos?.let {
+            _uiState.value = _uiState.value.copy(csRepos = it)
+        }
+    }
+
+    fun installOrUnloadCs3Plugin(plugin: CloudStreamPlugin) {
+        val key = plugin.pluginKey
+        if (_uiState.value.loadedCs3Keys.contains(key)) {
+            repository.unloadCs3Plugin(key)
+            _uiState.value = _uiState.value.copy(
+                loadedCs3Keys = repository.getLoadedCs3Keys(),
+                statusMessage = "Unloaded .cs3 extension: ${plugin.name}",
+                isError = false,
+            )
+            return
+        }
         viewModelScope.launch {
-            runCatching { repository.disableAllCloudStreamPlugins(repoId) }
-                .onSuccess { res ->
-                    res.repos?.let { _uiState.value = _uiState.value.copy(csRepos = it) }
-                }
+            _uiState.value = _uiState.value.copy(
+                loadingCs3Key = key,
+                statusMessage = null,
+                isError = false,
+            )
+            val info = repository.loadCs3Plugin(plugin)
+            _uiState.value = _uiState.value.copy(
+                loadingCs3Key = null,
+                loadedCs3Keys = repository.getLoadedCs3Keys(),
+                statusMessage = if (info.error == null) {
+                    "Loaded .cs3 via DexClassLoader: ${info.name} (${info.apiCount} providers)"
+                } else {
+                    "${info.name}: ${info.error}"
+                },
+                isError = info.error != null,
+            )
         }
     }
 
@@ -289,7 +341,7 @@ class AddonsViewModel(private val repository: HomeRepository = HomeRepository())
                 _uiState.value = _uiState.value.copy(
                     isSubmitting = false,
                     iptvPlaylists = updated,
-                    statusMessage = "Playlist \"${request.name}\" loaded!",
+                    statusMessage = "Playlist \"${request.name}\" loaded locally!",
                     isError = false,
                 )
             } catch (e: Exception) {

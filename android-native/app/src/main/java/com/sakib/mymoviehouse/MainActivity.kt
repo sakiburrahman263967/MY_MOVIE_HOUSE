@@ -99,8 +99,9 @@ class MainActivity : ComponentActivity() {
                                         val route = buildString {
                                             append("player?url=").append(Uri.encode(prog.streamUrl))
                                             append("&rawUrl=").append(Uri.encode(prog.rawUrl))
+                                            append("&headers=").append(Uri.encode(prog.headersJson))
                                             append("&title=").append(Uri.encode(prog.title))
-                                            append("&transcoded=").append(prog.isTranscoded)
+                                            append("&preferLibVlc=").append(prog.preferLibVlc)
                                             append("&live=false")
                                             append("&mediaId=").append(Uri.encode(prog.id))
                                             append("&mediaType=").append(Uri.encode(prog.type))
@@ -118,7 +119,10 @@ class MainActivity : ComponentActivity() {
                             }
 
                             composable(AppNavTab.SEARCH.route) {
-                                SearchScreen(onMovieClick = navigateToDetail)
+                                SearchScreen(
+                                    onMovieClick = navigateToDetail,
+                                    onOpenSettings = { navigateToTab(AppNavTab.SETTINGS) },
+                                )
                             }
 
                             composable(AppNavTab.LIVE_TV.route) {
@@ -129,8 +133,9 @@ class MainActivity : ComponentActivity() {
                                         val route = buildString {
                                             append("player?url=").append(Uri.encode(channel.url))
                                             append("&rawUrl=").append(Uri.encode(channel.url))
+                                            append("&headers=")
                                             append("&title=").append(Uri.encode(channel.name))
-                                            append("&transcoded=false")
+                                            append("&preferLibVlc=false")
                                             append("&live=true")
                                             append("&mediaId=").append(Uri.encode(channel.id))
                                         }
@@ -140,17 +145,19 @@ class MainActivity : ComponentActivity() {
                                         requestedAddonsTab = AddonsTab.IPTV
                                         navigateToTab(AppNavTab.ADDONS)
                                     },
+                                    onOpenSettings = { navigateToTab(AppNavTab.SETTINGS) },
                                 )
                             }
 
                             composable(AppNavTab.ADDONS.route) {
-                                AddonsScreen(initialTab = requestedAddonsTab)
+                                AddonsScreen(
+                                    initialTab = requestedAddonsTab,
+                                    onOpenSettings = { navigateToTab(AppNavTab.SETTINGS) },
+                                )
                             }
 
                             composable(AppNavTab.SETTINGS.route) {
-                                SettingsScreen(
-                                    onBackendUrlUpdated = { homeViewModel.load() },
-                                )
+                                SettingsScreen()
                             }
 
                             composable(
@@ -176,6 +183,10 @@ class MainActivity : ComponentActivity() {
                                     initialPreview = preview,
                                     onBack = { navController.popBackStack() },
                                     onMovieClick = navigateToDetail,
+                                    onOpenSettings = {
+                                        navController.popBackStack()
+                                        navigateToTab(AppNavTab.SETTINGS)
+                                    },
                                     onPlayStream = { resolved, playTitle, metaObj, episodeLabel ->
                                         if (resolved.isEmbed) {
                                             val route = "embed?url=${Uri.encode(resolved.playableUrl)}&title=${Uri.encode(playTitle)}"
@@ -190,8 +201,9 @@ class MainActivity : ComponentActivity() {
                                             val route = buildString {
                                                 append("player?url=").append(Uri.encode(resolved.playableUrl))
                                                 append("&rawUrl=").append(Uri.encode(resolved.rawUrl))
+                                                append("&headers=").append(Uri.encode(resolved.headersJson))
                                                 append("&title=").append(Uri.encode(playTitle))
-                                                append("&transcoded=").append(resolved.isTranscoded)
+                                                append("&preferLibVlc=").append(resolved.preferLibVlc)
                                                 append("&live=false")
                                                 append("&mediaId=").append(Uri.encode(resolvedId))
                                                 append("&mediaType=").append(Uri.encode(metaObj?.type ?: type))
@@ -207,12 +219,13 @@ class MainActivity : ComponentActivity() {
                             }
 
                             composable(
-                                route = "player?url={url}&rawUrl={rawUrl}&title={title}&transcoded={transcoded}&live={live}&mediaId={mediaId}&mediaType={mediaType}&poster={poster}&backdrop={backdrop}&ep={ep}&resumeMs={resumeMs}",
+                                route = "player?url={url}&rawUrl={rawUrl}&headers={headers}&title={title}&preferLibVlc={preferLibVlc}&live={live}&mediaId={mediaId}&mediaType={mediaType}&poster={poster}&backdrop={backdrop}&ep={ep}&resumeMs={resumeMs}",
                                 arguments = listOf(
                                     navArgument("url") { type = NavType.StringType; defaultValue = DUMMY_VIDEO_URL },
                                     navArgument("rawUrl") { type = NavType.StringType; defaultValue = DUMMY_VIDEO_URL },
+                                    navArgument("headers") { type = NavType.StringType; defaultValue = "" },
                                     navArgument("title") { type = NavType.StringType; defaultValue = "My Movie House" },
-                                    navArgument("transcoded") { type = NavType.BoolType; defaultValue = false },
+                                    navArgument("preferLibVlc") { type = NavType.BoolType; defaultValue = false },
                                     navArgument("live") { type = NavType.BoolType; defaultValue = false },
                                     navArgument("mediaId") { type = NavType.StringType; defaultValue = "" },
                                     navArgument("mediaType") { type = NavType.StringType; defaultValue = "movie" },
@@ -231,9 +244,10 @@ class MainActivity : ComponentActivity() {
                                     ?: Uri.decode(entry.arguments?.getString("url") ?: DUMMY_VIDEO_URL)
                                 val rawUrl = queueChannel?.url
                                     ?: Uri.decode(entry.arguments?.getString("rawUrl") ?: url)
+                                val headersJson = if (isLive) "" else Uri.decode(entry.arguments?.getString("headers") ?: "")
                                 val title = queueChannel?.name
                                     ?: Uri.decode(entry.arguments?.getString("title") ?: "My Movie House")
-                                val transcoded = entry.arguments?.getBoolean("transcoded") ?: false
+                                val preferLibVlc = entry.arguments?.getBoolean("preferLibVlc") ?: false
                                 val mediaId = Uri.decode(entry.arguments?.getString("mediaId") ?: "").ifBlank { null }
                                 val mediaType = Uri.decode(entry.arguments?.getString("mediaType") ?: "movie")
                                 val poster = Uri.decode(entry.arguments?.getString("poster") ?: "").ifBlank { null }
@@ -244,8 +258,9 @@ class MainActivity : ComponentActivity() {
                                 VideoPlayerScreen(
                                     streamUrl = url,
                                     rawUrl = rawUrl,
+                                    headersJson = headersJson,
                                     title = title,
-                                    isTranscodedInitially = transcoded,
+                                    preferLibVlcInitially = preferLibVlc,
                                     isLiveTv = isLive,
                                     mediaId = mediaId,
                                     mediaType = mediaType,

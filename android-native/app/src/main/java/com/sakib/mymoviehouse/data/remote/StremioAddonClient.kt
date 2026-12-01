@@ -1,6 +1,7 @@
 package com.sakib.mymoviehouse.data.remote
 
 import com.sakib.mymoviehouse.data.model.AddonConfig
+import com.sakib.mymoviehouse.data.model.AddonHealthItem
 import com.sakib.mymoviehouse.data.model.AddonManifest
 import com.sakib.mymoviehouse.data.model.Catalog
 import com.sakib.mymoviehouse.data.model.CatalogResponse
@@ -18,8 +19,9 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Direct on-device Stremio Addon client using OkHttp + Gson.
- * Fetches manifest.json, catalogs, meta (Cinemeta), and streams directly from addon URLs.
+ * Direct on-device Stremio Addon client using OkHttp + Gson (no Node.js proxy needed).
+ * Fetches manifest.json, browseable catalogs, search catalogs, Cinemeta metadata,
+ * addon latency health, and playable streams directly from addon endpoints.
  */
 class StremioAddonClient {
 
@@ -37,10 +39,12 @@ class StremioAddonClient {
     private fun baseUrlOf(manifestUrl: String): String =
         manifestUrl.trim().trimEnd('/').replace(Regex("/manifest\\.json$", RegexOption.IGNORE_CASE), "")
 
-    suspend fun fetchManifest(addon: AddonConfig): AddonManifest? {
+    suspend fun fetchManifest(addon: AddonConfig, forceRefresh: Boolean = false): AddonManifest? {
         val now = System.currentTimeMillis()
-        manifestCache[addon.manifestUrl]?.let {
-            if (now - it.timestamp < MANIFEST_TTL_MS) return it.manifest
+        if (!forceRefresh) {
+            manifestCache[addon.manifestUrl]?.let {
+                if (now - it.timestamp < MANIFEST_TTL_MS) return it.manifest
+            }
         }
         return try {
             val manifest = HttpClients.getJson<AddonManifest>(addon.manifestUrl) ?: return null
@@ -48,6 +52,60 @@ class StremioAddonClient {
             manifest
         } catch (_: Exception) {
             null
+        }
+    }
+
+    suspend fun checkAddonsHealth(addons: List<AddonConfig>): List<AddonHealthItem> = coroutineScope {
+        addons.map { addon ->
+            async {
+                val (ok, latency, err) = HttpClients.timedGetString(addon.manifestUrl)
+                AddonHealthItem(
+                    id = addon.id,
+                    name = addon.name,
+                    status = if (ok) "ok" else "error",
+                    latency = latency,
+                    error = if (ok) null else (err ?: "Unreachable"),
+                    enabled = addon.enabled,
+                )
+            }
+        }.awaitAll()
+    }
+
+    suspend fun fetchAllCatalogDefinitions(addons: List<AddonConfig>): List<Catalog> = coroutineScope {
+        addons.filter { it.enabled }.map { addon ->
+            async {
+                val manifest = fetchManifest(addon) ?: return@async emptyList()
+                manifest.catalogs.map { cat ->
+                    cat.copy(
+                        addonId = addon.id,
+                        addonName = manifest.name?.takeIf { it.isNotBlank() } ?: addon.name,
+                        baseUrl = baseUrlOf(addon.manifestUrl),
+                    )
+                }
+            }
+        }.awaitAll().flatten()
+    }
+
+    suspend fun fetchCatalogItems(
+        addon: AddonConfig,
+        type: String,
+        catalogId: String,
+        extra: Map<String, String> = emptyMap(),
+    ): List<Meta> {
+        val base = baseUrlOf(addon.manifestUrl)
+        val extraSuffix = if (extra.isEmpty()) {
+            ""
+        } else {
+            val parts = extra.entries.joinToString("&") { (k, v) ->
+                "${URLEncoder.encode(k, StandardCharsets.UTF_8.name())}=${URLEncoder.encode(v, StandardCharsets.UTF_8.name())}"
+            }
+            "/$parts"
+        }
+        val url = "$base/catalog/$type/$catalogId$extraSuffix.json"
+        return try {
+            HttpClients.getJson<CatalogResponse>(url)?.metas.orEmpty()
+        } catch (_: Exception) {
+            emptyList()
         }
     }
 
@@ -78,6 +136,23 @@ class StremioAddonClient {
         }.awaitAll().filterNotNull()
     }
 
+    suspend fun searchCinemeta(query: String): List<Meta> = coroutineScope {
+        val encoded = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8.name())
+        listOf("movie", "series").map { type ->
+            async {
+                try {
+                    HttpClients.getJson<CatalogResponse>(
+                        "https://v3-cinemeta.strem.io/catalog/$type/top/search=$encoded.json"
+                    )?.metas.orEmpty().map { m ->
+                        if (m.type.isBlank()) m.copy(type = type) else m
+                    }
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+        }.awaitAll().flatten().take(24)
+    }
+
     suspend fun fetchCinemetaMeta(type: String, id: String): Meta? {
         val baseId = id.substringBefore(":")
         if (!baseId.startsWith("tt")) return null
@@ -89,18 +164,17 @@ class StremioAddonClient {
         }
     }
 
-    suspend fun fetchStreamsFromAddons(
+    suspend fun fetchRawStreamsFromAddons(
         addons: List<AddonConfig>,
         type: String,
         streamId: String,
-        onAddonFinished: (addonName: String, found: List<PlayableStream>) -> Unit = { _, _ -> },
-    ): List<PlayableStream> = coroutineScope {
+    ): List<Stream> = coroutineScope {
         val enabledAddons = addons.filter { it.enabled && it.id != "cinemeta" }
         val encodedId = URLEncoder.encode(streamId, StandardCharsets.UTF_8.name()).replace("%3A", ":")
 
         enabledAddons.map { addon ->
             async {
-                val collected = try {
+                try {
                     val manifest = fetchManifest(addon)
                     val base = baseUrlOf(addon.manifestUrl)
                     val supportsType = manifest?.types.isNullOrEmpty() || manifest?.types?.contains(type) == true
@@ -112,15 +186,30 @@ class StremioAddonClient {
                     } else {
                         val url = "$base/stream/$type/$encodedId.json"
                         val resp = HttpClients.getJson<StreamsResponse>(url)
-                        resp?.streams.orEmpty().mapNotNull { toPlayableStream(it, addon.name) }
+                        resp?.streams.orEmpty().map { st ->
+                            st.copy(
+                                addonId = st.addonId ?: addon.id,
+                                addonName = st.addonName ?: manifest?.name ?: addon.name,
+                            )
+                        }
                     }
                 } catch (_: Exception) {
                     emptyList()
                 }
-                onAddonFinished(addon.name, collected)
-                collected
             }
         }.awaitAll().flatten()
+    }
+
+    suspend fun fetchStreamsFromAddons(
+        addons: List<AddonConfig>,
+        type: String,
+        streamId: String,
+        onAddonFinished: (addonName: String, found: List<PlayableStream>) -> Unit = { _, _ -> },
+    ): List<PlayableStream> {
+        val raw = fetchRawStreamsFromAddons(addons, type, streamId)
+        val mapped = raw.mapNotNull { toPlayableStream(it, it.addonName ?: "Stremio Addon") }
+        onAddonFinished("Stremio", mapped)
+        return mapped
     }
 
     fun toPlayableStream(stream: Stream, fallbackAddonName: String): PlayableStream? {

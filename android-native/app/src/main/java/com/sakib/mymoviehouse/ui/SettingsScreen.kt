@@ -1,9 +1,6 @@
 package com.sakib.mymoviehouse.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -19,12 +16,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -32,7 +27,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,11 +34,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.sakib.mymoviehouse.data.local.LocalCloudstreamProxy
+import com.sakib.mymoviehouse.ui.components.ServerWakeLoadingCard
 import com.sakib.mymoviehouse.ui.theme.AccentPillButton
 import com.sakib.mymoviehouse.ui.theme.GlassCard
 import com.sakib.mymoviehouse.ui.theme.GlassColors
 import com.sakib.mymoviehouse.ui.theme.GlassPillButton
-import com.sakib.mymoviehouse.ui.theme.PillShape
 import com.sakib.mymoviehouse.viewmodel.SettingsViewModel
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -52,7 +47,6 @@ import com.sakib.mymoviehouse.viewmodel.SettingsViewModel
 fun SettingsScreen(
     modifier: Modifier = Modifier,
     viewModel: SettingsViewModel = viewModel(),
-    onBackendUrlUpdated: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val preferredQuality by viewModel.preferredQuality.collectAsStateWithLifecycle()
@@ -80,108 +74,43 @@ fun SettingsScreen(
             Column {
                 Text("Settings", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Black)
                 Text(
-                    "Backend Server URL, TMDB API, Home Catalogs & Playback",
+                    "TMDB API, On-Device Engine, Home Catalogs & Playback",
                     color = GlassColors.TextTertiary,
                     fontSize = 11.sp,
                 )
             }
         }
 
-        // 1. Dynamic Backend Base URL (SharedPreferences)
-        item(key = "backend_url_card") {
+        // 1. Standalone On-Device Engine & Local Proxy Card
+        item(key = "on_device_engine_card") {
             GlassCard(
                 modifier = Modifier.fillMaxWidth(),
-                borderColor = GlassColors.Accent.copy(alpha = 0.45f),
+                borderColor = GlassColors.Emerald.copy(alpha = 0.45f),
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(Icons.Filled.CloudDone, null, tint = GlassColors.AccentHover, modifier = Modifier.size(20.dp))
-                        Text("Backend Server URL", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Icon(Icons.Filled.Memory, null, tint = GlassColors.Emerald, modifier = Modifier.size(20.dp))
+                        Text("100% Standalone On-Device Engine", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     }
                     Text(
-                        "Saved locally on device. Change this URL anytime to point to your live Render or local Node.js backend without rebuilding the APK.",
-                        color = GlassColors.TextTertiary,
+                        "No external backend server required. Stremio/Nuvio addons, FTP HTML scraping, Emby X-Emby-Token, CloudStream .cs3 plugins, and LibVLC hardware decoding run directly inside this app.",
+                        color = GlassColors.TextSecondary,
                         fontSize = 11.sp,
+                        lineHeight = 16.sp,
                     )
-
-                    GlassInputField(
-                        value = state.backendUrlInput,
-                        onValueChange = { viewModel.onBackendUrlChanged(it) },
-                        placeholder = "https://your-backend.onrender.com/",
+                    Text(
+                        text = if (LocalCloudstreamProxy.isRunning) {
+                            "Local CloudStream Proxy: Active at ${LocalCloudstreamProxy.baseUrl} • Auto Backup Enabled"
+                        } else {
+                            "Storage: Local SharedPreferences • Android Auto Backup Enabled"
+                        },
+                        color = GlassColors.AccentCyan,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
                     )
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AccentPillButton(
-                            onClick = {
-                                viewModel.saveAndTestBackendUrl()
-                                onBackendUrlUpdated()
-                            },
-                            enabled = !state.isTestingConnection,
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                if (state.isTestingConnection) {
-                                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                                }
-                                Text(
-                                    if (state.isTestingConnection) "Testing..." else "Save & Test",
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        }
-
-                        GlassPillButton(
-                            onClick = {
-                                viewModel.resetDefaultBackendUrl()
-                                onBackendUrlUpdated()
-                            }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(Icons.Filled.Restore, null, tint = GlassColors.TextSecondary, modifier = Modifier.size(14.dp))
-                                Text("Reset", color = GlassColors.TextSecondary, fontSize = 12.sp)
-                            }
-                        }
-                    }
-
-                    if (!state.connectionStatus.isNullOrBlank()) {
-                        val isOk = state.isConnectionHealthy == true
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    when (state.isConnectionHealthy) {
-                                        true -> GlassColors.Emerald.copy(alpha = 0.18f)
-                                        false -> GlassColors.Rose.copy(alpha = 0.18f)
-                                        null -> Color.White.copy(alpha = 0.08f)
-                                    }
-                                )
-                                .padding(10.dp)
-                        ) {
-                            Text(
-                                text = state.connectionStatus.orEmpty(),
-                                color = when (state.isConnectionHealthy) {
-                                    true -> GlassColors.Emerald
-                                    false -> GlassColors.Rose
-                                    null -> GlassColors.TextSecondary
-                                },
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -225,7 +154,7 @@ fun SettingsScreen(
                     if (!state.tmdbMessage.isNullOrBlank()) {
                         Text(
                             text = state.tmdbMessage.orEmpty(),
-                            color = GlassColors.AccentCyan,
+                            color = if (state.isTmdbError) GlassColors.Rose else GlassColors.AccentCyan,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -356,9 +285,10 @@ fun SettingsScreen(
 
         if (state.isLoadingCatalogs) {
             item(key = "catalogs_loading") {
-                Box(modifier = Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = GlassColors.Accent, modifier = Modifier.size(22.dp))
-                }
+                ServerWakeLoadingCard(
+                    title = "Loading Home Catalog Sections...",
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         } else {
             items(filteredCatalogs.take(50), key = { it.catalogKey }) { cat ->
