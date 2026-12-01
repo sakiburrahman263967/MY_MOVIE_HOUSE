@@ -113,6 +113,7 @@ import kotlinx.coroutines.delay
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.interfaces.IMedia
 import org.videolan.libvlc.util.VLCVideoLayout
 import java.util.Locale
 
@@ -1242,7 +1243,7 @@ fun VideoPlayerScreen(
                                             selectedExternalSubUrl = sub.url
                                             if (useLibVlc) {
                                                 runCatching {
-                                                    vlcHolder?.second?.addSlave(Media.Slave.Type.Subtitle, Uri.parse(sub.url), true)
+                                                    vlcHolder?.second?.addSlave(IMedia.Slave.Type.Subtitle, Uri.parse(sub.url), true)
                                                 }
                                             } else {
                                                 exoPlayer?.let { exo ->
