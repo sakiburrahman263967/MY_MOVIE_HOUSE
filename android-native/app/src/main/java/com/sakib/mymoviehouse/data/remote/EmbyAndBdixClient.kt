@@ -70,7 +70,10 @@ class EmbyAndBdixClient {
 
         if (server.username.isBlank()) return null
 
-        val authPayload = """{"Username":"${server.username.replace("\"", "")}","Pw":"${server.password.replace("\"", "")}"}"""
+        val authPayload = JsonObject().apply {
+            addProperty("Username", server.username)
+            addProperty("Pw", server.password)
+        }.toString()
         val resp = HttpClients.postJson(
             url = "$cleanBase/emby/Users/AuthenticateByName",
             jsonBody = authPayload,

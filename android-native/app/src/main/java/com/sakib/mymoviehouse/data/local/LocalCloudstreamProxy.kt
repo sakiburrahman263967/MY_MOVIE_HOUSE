@@ -161,12 +161,15 @@ object LocalCloudstreamProxy {
                 )
 
                 val upstream = HttpClients.standardClient.newCall(reqBuilder.build()).execute()
-                val status = Response.Status.lookup(upstream.code) ?: Response.Status.OK
+                val status = statusForCode(upstream.code)
                 val body = upstream.body
                 val contentType = body?.contentType()?.toString() ?: "application/octet-stream"
                 val contentLen = body?.contentLength() ?: -1L
                 val stream = body?.byteStream()
-                    ?: return newFixedLengthResponse(Response.Status.INTERNAL_ERROR, MIME_PLAINTEXT, "Empty stream")
+                if (stream == null) {
+                    upstream.close()
+                    return newFixedLengthResponse(Response.Status.INTERNAL_ERROR, MIME_PLAINTEXT, "Empty stream")
+                }
 
                 val res = if (contentLen >= 0) {
                     newFixedLengthResponse(status, contentType, stream, contentLen)
@@ -178,10 +181,18 @@ object LocalCloudstreamProxy {
                 res
             } catch (e: Exception) {
                 newFixedLengthResponse(
-                    Response.Status.BAD_GATEWAY,
+                    statusForCode(502),
                     MIME_PLAINTEXT,
                     e.localizedMessage ?: "Local proxy error"
                 )
+            }
+        }
+
+        private fun statusForCode(code: Int): Response.IStatus {
+            Response.Status.values().firstOrNull { it.requestStatus == code }?.let { return it }
+            return object : Response.IStatus {
+                override fun getRequestStatus(): Int = code
+                override fun getDescription(): String = "$code HTTP"
             }
         }
 

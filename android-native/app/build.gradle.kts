@@ -42,6 +42,7 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            pickFirsts += listOf("META-INF/nanohttpd/default-mimetypes.properties")
         }
         jniLibs {
             pickFirsts += listOf("**/libc++_shared.so")

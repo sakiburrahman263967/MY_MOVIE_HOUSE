@@ -365,7 +365,7 @@ export default function Home() {
                 alt=""
                 loading="eager"
                 decoding="async"
-                fetchPriority="high"
+                fetchpriority="high"
                 className="h-full w-full object-cover object-center"
               />
             ) : currentHero.poster ? (
@@ -374,7 +374,7 @@ export default function Home() {
                 alt=""
                 loading="eager"
                 decoding="async"
-                fetchPriority="high"
+                fetchpriority="high"
                 className="h-full w-full object-cover object-top opacity-60 blur-xs scale-105"
               />
             ) : null}
