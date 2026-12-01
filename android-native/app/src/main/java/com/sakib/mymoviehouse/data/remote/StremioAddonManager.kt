@@ -5,6 +5,7 @@ import com.sakib.mymoviehouse.data.model.AddonConfig
 import com.sakib.mymoviehouse.data.model.AddonHealthItem
 import com.sakib.mymoviehouse.data.model.AddonInfo
 import com.sakib.mymoviehouse.data.model.AddonManifest
+import com.sakib.mymoviehouse.data.model.AddonScanStatus
 import com.sakib.mymoviehouse.data.model.Catalog
 import com.sakib.mymoviehouse.data.model.Meta
 import com.sakib.mymoviehouse.data.model.PlayableStream
@@ -119,6 +120,12 @@ object StremioAddonManager {
 
     suspend fun fetchRawStreams(type: String, streamId: String): List<Stream> =
         client.fetchRawStreamsFromAddons(LocalSourcesStore.getAddons(), type, streamId)
+
+    suspend fun fetchRawStreamsWithStatus(
+        type: String,
+        streamId: String,
+        onStatus: suspend (AddonScanStatus) -> Unit,
+    ): List<Stream> = client.fetchRawStreamsWithStatus(LocalSourcesStore.getAddons(), type, streamId, onStatus)
 
     suspend fun fetchPlayableStreams(type: String, streamId: String): List<PlayableStream> =
         client.fetchStreamsFromAddons(LocalSourcesStore.getAddons(), type, streamId)

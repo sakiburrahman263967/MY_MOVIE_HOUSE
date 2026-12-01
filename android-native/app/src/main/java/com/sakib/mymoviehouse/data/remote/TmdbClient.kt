@@ -19,6 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Direct on-device TMDB v3 client using OkHttp + Gson (zero external backend).
+ * Matches backend/tmdb.js 1:1: all 13 built-in TMDB catalogs + all 48 streaming platform configs.
  */
 class TmdbClient {
 
@@ -49,20 +50,23 @@ class TmdbClient {
         get() = PrefsStore.getTmdbApiKey().ifBlank { DEFAULT_TMDB_API_KEY }
 
     private val catalogDefs = listOf(
-        TmdbCatalogDef("tmdb_trending_movies", "movie", "Trending Movies", "/trending/movie/week"),
-        TmdbCatalogDef("tmdb_popular_movies", "movie", "Popular Movies", "/movie/popular"),
-        TmdbCatalogDef("tmdb_toprated_movies", "movie", "Top Rated Movies", "/movie/top_rated"),
-        TmdbCatalogDef("tmdb_trending_series", "series", "Trending Series", "/trending/tv/week"),
-        TmdbCatalogDef("tmdb_popular_series", "series", "Popular Series", "/tv/popular"),
+        TmdbCatalogDef("tmdb_trending_movies", "movie", "TMDB Trending Movies", "/trending/movie/week"),
+        TmdbCatalogDef("tmdb_popular_movies", "movie", "TMDB Popular Movies", "/movie/popular"),
+        TmdbCatalogDef("tmdb_toprated_movies", "movie", "TMDB Top Rated Movies", "/movie/top_rated"),
+        TmdbCatalogDef("tmdb_upcoming_movies", "movie", "TMDB Upcoming Movies", "/movie/upcoming"),
+        TmdbCatalogDef("tmdb_trending_series", "series", "TMDB Trending Series", "/trending/tv/week"),
+        TmdbCatalogDef("tmdb_popular_series", "series", "TMDB Popular Series", "/tv/popular"),
+        TmdbCatalogDef("tmdb_toprated_series", "series", "TMDB Top Rated Series", "/tv/top_rated"),
         TmdbCatalogDef("tmdb_action_movies", "movie", "Action & Adventure", "/discover/movie?with_genres=28,12&sort_by=popularity.desc"),
         TmdbCatalogDef("tmdb_scifi_movies", "movie", "Sci-Fi & Fantasy", "/discover/movie?with_genres=878,14&sort_by=popularity.desc"),
+        TmdbCatalogDef("tmdb_animation", "movie", "Animation & Family", "/discover/movie?with_genres=16,10751&sort_by=popularity.desc"),
         TmdbCatalogDef("tmdb_hindi_cinema", "movie", "Bollywood & Hindi Cinema", "/discover/movie?with_original_language=hi&sort_by=popularity.desc"),
         TmdbCatalogDef("tmdb_kdrama_series", "series", "K-Drama & Korean Series", "/discover/tv?with_original_language=ko&sort_by=popularity.desc"),
         TmdbCatalogDef("tmdb_anime_series", "series", "Anime Series", "/discover/tv?with_genres=16&with_original_language=ja&sort_by=popularity.desc"),
     )
 
     private val platformConfigs: Map<String, PlatformDiscoverConfig> = mapOf(
-        // Global
+        // Global (9)
         "netflix" to PlatformDiscoverConfig(providerId = "8", region = "US"),
         "amazon prime video" to PlatformDiscoverConfig(providerId = "9", region = "US"),
         "prime" to PlatformDiscoverConfig(providerId = "9", region = "US"),
@@ -76,7 +80,9 @@ class TmdbClient {
         "paramount" to PlatformDiscoverConfig(providerId = "531", region = "US"),
         "hulu" to PlatformDiscoverConfig(providerId = "15", region = "US"),
         "peacock" to PlatformDiscoverConfig(providerId = "386", region = "US"),
-        // India
+        "youtube premium" to PlatformDiscoverConfig(providerId = "188", region = "US"),
+        "ytpremium" to PlatformDiscoverConfig(providerId = "188", region = "US"),
+        // India (10)
         "jiohotstar" to PlatformDiscoverConfig(providerId = "122|220", region = "IN"),
         "sonyliv" to PlatformDiscoverConfig(providerId = "237", region = "IN"),
         "zee5" to PlatformDiscoverConfig(providerId = "232", region = "IN"),
@@ -86,7 +92,15 @@ class TmdbClient {
         "aha (telugu/south)" to PlatformDiscoverConfig(providerId = "532", region = "IN"),
         "sunnxt" to PlatformDiscoverConfig(providerId = "309", region = "IN"),
         "sun nxt" to PlatformDiscoverConfig(providerId = "309", region = "IN"),
-        // Bangladesh
+        "mx player" to PlatformDiscoverConfig(providerId = "175", region = "IN"),
+        "mxplayer" to PlatformDiscoverConfig(providerId = "175", region = "IN"),
+        "lionsgate play" to PlatformDiscoverConfig(providerId = "480", region = "IN"),
+        "lionsgate" to PlatformDiscoverConfig(providerId = "480", region = "IN"),
+        "manoramamax" to PlatformDiscoverConfig(query = "Malayalam"),
+        "manorama" to PlatformDiscoverConfig(query = "Malayalam"),
+        "eros now" to PlatformDiscoverConfig(providerId = "218", region = "IN"),
+        "erosnow" to PlatformDiscoverConfig(providerId = "218", region = "IN"),
+        // Bangladesh (9)
         "hoichoi bd" to PlatformDiscoverConfig(query = "Hoichoi", originalLanguage = "bn"),
         "hoichoi-bd" to PlatformDiscoverConfig(query = "Hoichoi", originalLanguage = "bn"),
         "chorki" to PlatformDiscoverConfig(query = "Chorki", originalLanguage = "bn"),
@@ -95,19 +109,46 @@ class TmdbClient {
         "bioscope" to PlatformDiscoverConfig(query = "Bengali", originalLanguage = "bn"),
         "toffee" to PlatformDiscoverConfig(query = "Bangladeshi", originalLanguage = "bn"),
         "binge" to PlatformDiscoverConfig(query = "Binge", originalLanguage = "bn"),
-        // Pakistan
+        "iscreen" to PlatformDiscoverConfig(originalLanguage = "bn"),
+        "deeptoplay" to PlatformDiscoverConfig(query = "Deepto", originalLanguage = "bn"),
+        "cinematic" to PlatformDiscoverConfig(originalLanguage = "bn"),
+        // Pakistan (10)
+        "netflix pakistan" to PlatformDiscoverConfig(providerId = "8", region = "PK"),
+        "netflix-pk" to PlatformDiscoverConfig(providerId = "8", region = "PK"),
         "tamasha" to PlatformDiscoverConfig(query = "Pakistani", originalLanguage = "ur"),
         "tapmad" to PlatformDiscoverConfig(query = "Urdu", originalLanguage = "ur"),
         "urduflix" to PlatformDiscoverConfig(query = "Urdu", originalLanguage = "ur"),
+        "mjunoon" to PlatformDiscoverConfig(query = "Pakistani", originalLanguage = "ur"),
+        "mjunoon.tv" to PlatformDiscoverConfig(query = "Pakistani", originalLanguage = "ur"),
+        "shoq" to PlatformDiscoverConfig(query = "Pakistani", originalLanguage = "ur"),
+        "vidly" to PlatformDiscoverConfig(query = "Lollywood", originalLanguage = "ur"),
+        "vidly.tv" to PlatformDiscoverConfig(query = "Lollywood", originalLanguage = "ur"),
         "ary zap" to PlatformDiscoverConfig(query = "ARY Digital", originalLanguage = "ur"),
         "aryzap" to PlatformDiscoverConfig(query = "ARY Digital", originalLanguage = "ur"),
-        // Adult 18+
+        "harpal geo" to PlatformDiscoverConfig(query = "Geo TV", originalLanguage = "ur"),
+        "harpalgeo" to PlatformDiscoverConfig(query = "Geo TV", originalLanguage = "ur"),
+        "iflix" to PlatformDiscoverConfig(providerId = "21"),
+        // Adult 18+ (15)
         "ullu" to PlatformDiscoverConfig(networks = "2902", companies = "134066", includeAdult = true),
         "altt" to PlatformDiscoverConfig(networks = "2112", companies = "109229", includeAdult = true),
         "altt (altbalaji)" to PlatformDiscoverConfig(networks = "2112", companies = "109229", includeAdult = true),
         "vivamax" to PlatformDiscoverConfig(companies = "149142", includeAdult = true),
         "kooku" to PlatformDiscoverConfig(companies = "148435", includeAdult = true),
         "desiflix" to PlatformDiscoverConfig(companies = "134066|148435|157152", includeAdult = true),
+        "neonx vip" to PlatformDiscoverConfig(companies = "134066|148435", keywords = "256466|155477", includeAdult = true),
+        "neonxvip" to PlatformDiscoverConfig(companies = "134066|148435", keywords = "256466|155477", includeAdult = true),
+        "moodx" to PlatformDiscoverConfig(keywords = "256466|155477", includeAdult = true),
+        "hotx vip" to PlatformDiscoverConfig(keywords = "256466|155477|362757", includeAdult = true),
+        "hotxvip" to PlatformDiscoverConfig(keywords = "256466|155477|362757", includeAdult = true),
+        "hulchul" to PlatformDiscoverConfig(query = "Hulchul", keywords = "256466|155477", includeAdult = true),
+        "prime flix" to PlatformDiscoverConfig(companies = "160230|157152", includeAdult = true),
+        "primeflix" to PlatformDiscoverConfig(companies = "160230|157152", includeAdult = true),
+        "nueflicks" to PlatformDiscoverConfig(companies = "149989", includeAdult = true),
+        "boomex" to PlatformDiscoverConfig(companies = "157152|134066", keywords = "256466", includeAdult = true),
+        "showx" to PlatformDiscoverConfig(keywords = "256466|155477", includeAdult = true),
+        "faphouse" to PlatformDiscoverConfig(keywords = "256466|155477", companies = "114045", includeAdult = true),
+        "adult time" to PlatformDiscoverConfig(companies = "114045", keywords = "256466", includeAdult = true),
+        "adulttime" to PlatformDiscoverConfig(companies = "114045", keywords = "256466", includeAdult = true),
     )
 
     suspend fun validateKey(candidateKey: String): Boolean {
@@ -132,21 +173,33 @@ class TmdbClient {
         )
     }
 
-    suspend fun fetchCatalogById(catalogId: String): List<Meta> {
+    suspend fun fetchCatalogById(catalogId: String, page: Int = 1): List<Meta> {
         val def = catalogDefs.firstOrNull { it.id == catalogId } ?: return emptyList()
-        return fetchCatalogDef(def)?.items.orEmpty()
+        return fetchCatalogDef(def, page)?.items.orEmpty()
     }
 
     suspend fun fetchHomeCatalogs(): List<Catalog> = coroutineScope {
         catalogDefs.map { def ->
-            async { fetchCatalogDef(def) }
+            async { fetchCatalogDef(def, 1) }
         }.awaitAll().filterNotNull()
     }
 
-    private suspend fun fetchCatalogDef(def: TmdbCatalogDef): Catalog? {
+    suspend fun discoverForCloudStream(isTv: Boolean, queryParams: String): List<Meta> {
+        return try {
+            val media = if (isTv) "tv" else "movie"
+            val url = "$TMDB_BASE/discover/$media?$queryParams&api_key=$apiKey"
+            val json = HttpClients.getJson<JsonObject>(url) ?: return emptyList()
+            val results = json.getAsJsonArray("results") ?: JsonArray()
+            parseTmdbList(results, defaultType = if (isTv) "series" else "movie")
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private suspend fun fetchCatalogDef(def: TmdbCatalogDef, page: Int): Catalog? {
         return try {
             val sep = if (def.path.contains("?")) "&" else "?"
-            val url = "$TMDB_BASE${def.path}${sep}api_key=$apiKey&page=1"
+            val url = "$TMDB_BASE${def.path}${sep}api_key=$apiKey&page=${page.coerceAtLeast(1)}"
             val json = HttpClients.getJson<JsonObject>(url) ?: return null
             val results = json.getAsJsonArray("results") ?: JsonArray()
             val defaultType = if (def.type == "series" || def.path.contains("/tv")) "series" else "movie"
@@ -340,6 +393,9 @@ class TmdbClient {
             cast = cast,
             director = directors,
             seasons = seasons,
+            totalSeasons = data.int("number_of_seasons") ?: seasons.size,
+            totalEpisodes = data.int("number_of_episodes") ?: 0,
+            isDocumentary = genres.any { it.equals("Documentary", true) },
         )
         metaCache[cacheKey] = meta
         return meta
@@ -464,6 +520,7 @@ class TmdbClient {
                 overview = e.str("overview") ?: "",
                 stillPath = e.str("still_path")?.let { "https://image.tmdb.org/t/p/w500$it" },
                 airDate = e.str("air_date") ?: "",
+                runtime = e.int("runtime"),
             )
         }
     }
@@ -498,6 +555,9 @@ class TmdbClient {
             val id = obj.int("id") ?: return@mapNotNull null
             val release = obj.str("release_date") ?: obj.str("first_air_date") ?: ""
             val vote = obj.double("vote_average")
+            val genreIds = obj.getAsJsonArray("genre_ids")?.mapNotNull { g ->
+                runCatching { g.asInt }.getOrNull()
+            }.orEmpty()
             val resolvedType = when {
                 mediaType == "tv" -> "series"
                 mediaType == "movie" -> "movie"
@@ -518,6 +578,7 @@ class TmdbClient {
                 year = release.take(4),
                 releaseInfo = release.take(4),
                 imdbRating = vote?.takeIf { it > 0.0 }?.let { String.format("%.1f", it) },
+                isDocumentary = genreIds.contains(99),
             )
         }
     }
@@ -544,10 +605,10 @@ class TmdbClient {
         get(key)?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() }
 
     private fun JsonObject.int(key: String): Int? =
-        get(key)?.takeIf { !it.isJsonNull }?.asInt
+        runCatching { get(key)?.takeIf { !it.isJsonNull }?.asInt }.getOrNull()
 
     private fun JsonObject.double(key: String): Double? =
-        get(key)?.takeIf { !it.isJsonNull }?.asDouble
+        runCatching { get(key)?.takeIf { !it.isJsonNull }?.asDouble }.getOrNull()
 
     companion object {
         private const val TMDB_BASE = "https://api.themoviedb.org/3"

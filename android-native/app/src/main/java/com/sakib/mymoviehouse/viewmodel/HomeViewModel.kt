@@ -16,15 +16,18 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 enum class HomeCategoryFilter(val key: String, val label: String) {
-    ALL("all", "All"),
+    ALL("all", "All Content"),
     MOVIES("movies", "Movies"),
     SERIES("series", "TV Series"),
-    ADULT("adult", "Adult 18+"),
+    ADULT("adult", "Adult (18+)"),
     CLOUDSTREAM("cloudstream", "CloudStream & BDIX"),
 }
 
@@ -35,6 +38,7 @@ sealed interface HomeUiState {
         val featured: List<Meta>,
         val movies: List<Meta>,
         val totalCatalogCount: Int,
+        val totalAdultCatalogCount: Int = 0,
         val liveTvChannelCount: Int,
     ) : HomeUiState
     data class Error(val message: String) : HomeUiState
@@ -45,6 +49,41 @@ data class PlatformShelfState(
     val selectedPlatform: PlatformPreset = PRESET_STREAMING_PLATFORMS.first(),
     val items: List<Meta> = emptyList(),
     val isLoading: Boolean = false,
+    val showModal: Boolean = false,
+    val modalTab: String = "all", // all | movie | series | documentary
+    val modalSearch: String = "",
+    val showAddModal: Boolean = false,
+) {
+    val modalFilteredItems: List<Meta>
+        get() {
+            val q = modalSearch.trim().lowercase()
+            return items.filter { m ->
+                val tabOk = when (modalTab) {
+                    "movie" -> m.type == "movie" && m.isDocumentary != true
+                    "series" -> m.type == "series" || m.type == "tv"
+                    "documentary" -> m.isDocumentary == true || m.genres.any { it.contains("doc", true) }
+                    else -> true
+                }
+                val searchOk = q.isEmpty() || m.displayTitle.lowercase().contains(q)
+                tabOk && searchOk
+            }
+        }
+}
+
+data class CatalogExplorerState(
+    val catalog: Catalog? = null,
+    val items: List<Meta> = emptyList(),
+    val isLoading: Boolean = false,
+    val page: Int = 1,
+    val searchQuery: String = "",
+    // Film1K filters
+    val film1kCountry: String = "all",
+    val film1kYear: String = "all",
+    val film1kClassic: String = "all",
+    val film1kCategory: String = "all",
+    // AzNude filters
+    val azSection: String = "recent",
+    val azLetter: String = "",
 )
 
 class HomeViewModel(private val repository: HomeRepository = HomeRepository()) : ViewModel() {
@@ -55,17 +94,28 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
     private val _categoryFilter = MutableStateFlow(HomeCategoryFilter.ALL)
     val categoryFilter: StateFlow<HomeCategoryFilter> = _categoryFilter.asStateFlow()
 
+    private val _showAllAdultCatalogs = MutableStateFlow(false)
+    val showAllAdultCatalogs: StateFlow<Boolean> = _showAllAdultCatalogs.asStateFlow()
+
     private val _platformState = MutableStateFlow(PlatformShelfState())
     val platformState: StateFlow<PlatformShelfState> = _platformState.asStateFlow()
 
-    private val _explorerCatalog = MutableStateFlow<Catalog?>(null)
-    val explorerCatalog: StateFlow<Catalog?> = _explorerCatalog.asStateFlow()
+    private val _explorerState = MutableStateFlow(CatalogExplorerState())
+    val explorerState: StateFlow<CatalogExplorerState> = _explorerState.asStateFlow()
 
-    private val _explorerItems = MutableStateFlow<List<Meta>>(emptyList())
-    val explorerItems: StateFlow<List<Meta>> = _explorerItems.asStateFlow()
+    private val _repoGroupModal = MutableStateFlow<Pair<String, List<Catalog>>?>(null)
+    val repoGroupModal: StateFlow<Pair<String, List<Catalog>>?> = _repoGroupModal.asStateFlow()
 
-    private val _isExplorerLoading = MutableStateFlow(false)
-    val isExplorerLoading: StateFlow<Boolean> = _isExplorerLoading.asStateFlow()
+    val allPlatforms: StateFlow<List<PlatformPreset>> = combine(
+        PrefsStore.customPlatforms,
+        _platformState,
+    ) { custom, _ ->
+        custom + PRESET_STREAMING_PLATFORMS
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = PrefsStore.getCustomPlatforms() + PRESET_STREAMING_PLATFORMS,
+    )
 
     val continueWatching: StateFlow<List<WatchProgress>> = PrefsStore.continueWatching
     val watchlist: StateFlow<List<Meta>> = PrefsStore.watchlist
@@ -74,6 +124,7 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
     private var allCatalogDefs: List<Catalog> = emptyList()
     private var liveTvCount: Int = 0
     private var platformJob: Job? = null
+    private var explorerJob: Job? = null
 
     init {
         load()
@@ -116,49 +167,59 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
         applyCategoryFilter(filter)
     }
 
+    fun toggleShowAllAdultCatalogs() {
+        _showAllAdultCatalogs.value = !_showAllAdultCatalogs.value
+        if (_categoryFilter.value == HomeCategoryFilter.ADULT) {
+            applyCategoryFilter(HomeCategoryFilter.ADULT)
+        }
+    }
+
     private fun applyCategoryFilter(filter: HomeCategoryFilter) {
         viewModelScope.launch {
+            val allAdultDefs = allCatalogDefs.filter { isAdultCatalog(it) }
+            val homeMap = cachedHomeRows.associateBy { it.catalogKey }
+
             val selectedRows: List<Catalog> = when (filter) {
                 HomeCategoryFilter.ALL -> {
+                    val hasSaved = PrefsStore.hasSavedHomeSections()
                     val savedKeys = PrefsStore.getEnabledHomeSections()
-                    if (savedKeys.isNotEmpty() && allCatalogDefs.isNotEmpty()) {
-                        val homeMap = cachedHomeRows.associateBy { it.catalogKey }
-                        val defMap = allCatalogDefs.filterNot { isAdultCatalog(it) }.associateBy { it.catalogKey }
-                        val targetDefs = savedKeys.mapNotNull { defMap[it] }.take(12)
-                        if (targetDefs.isNotEmpty()) {
-                            hydrateCatalogDefs(targetDefs, homeMap)
-                        } else {
-                            cachedHomeRows.filterNot { isAdultCatalog(it) }
+                    when {
+                        hasSaved && savedKeys.isEmpty() -> emptyList()
+                        hasSaved && allCatalogDefs.isNotEmpty() -> {
+                            val defMap = allCatalogDefs.associateBy { it.catalogKey }
+                            val targetDefs = savedKeys.mapNotNull { defMap[it] }
+                            if (targetDefs.isNotEmpty()) hydrateCatalogDefs(targetDefs, homeMap)
+                            else cachedHomeRows.filterNot { isAdultCatalog(it) }
                         }
-                    } else {
-                        cachedHomeRows.filterNot { isAdultCatalog(it) }
+                        else -> cachedHomeRows.filterNot { isAdultCatalog(it) }
                     }
                 }
                 HomeCategoryFilter.MOVIES -> {
-                    val defs = allCatalogDefs.filter { it.type == "movie" && !isAdultCatalog(it) }.take(8)
-                    val homeMap = cachedHomeRows.associateBy { it.catalogKey }
+                    val defs = allCatalogDefs.filter { it.type == "movie" && !isAdultCatalog(it) }.take(14)
                     if (defs.isNotEmpty()) hydrateCatalogDefs(defs, homeMap)
                     else cachedHomeRows.filter { it.type == "movie" && !isAdultCatalog(it) }
                 }
                 HomeCategoryFilter.SERIES -> {
-                    val defs = allCatalogDefs.filter { (it.type == "series" || it.type == "tv") && !isAdultCatalog(it) }.take(8)
-                    val homeMap = cachedHomeRows.associateBy { it.catalogKey }
+                    val defs = allCatalogDefs.filter { (it.type == "series" || it.type == "tv") && !isAdultCatalog(it) }.take(14)
                     if (defs.isNotEmpty()) hydrateCatalogDefs(defs, homeMap)
                     else cachedHomeRows.filter { (it.type == "series" || it.type == "tv") && !isAdultCatalog(it) }
                 }
                 HomeCategoryFilter.ADULT -> {
-                    val defs = allCatalogDefs.filter { isAdultCatalog(it) }.take(10)
-                    val homeMap = cachedHomeRows.associateBy { it.catalogKey }
-                    if (defs.isNotEmpty()) hydrateCatalogDefs(defs, homeMap)
+                    val targetDefs = if (_showAllAdultCatalogs.value) {
+                        allAdultDefs
+                    } else {
+                        curateTop12Adult(allAdultDefs)
+                    }
+                    if (targetDefs.isNotEmpty()) hydrateCatalogDefs(targetDefs, homeMap)
                     else cachedHomeRows.filter { isAdultCatalog(it) }
                 }
                 HomeCategoryFilter.CLOUDSTREAM -> {
                     val defs = allCatalogDefs.filter {
                         (it.addonId?.startsWith("cloudstream") == true ||
+                            it.sourceType == "cloudstream" ||
                             it.addonName?.contains("bdix", ignoreCase = true) == true ||
                             it.addonName?.contains("ftp", ignoreCase = true) == true) && !isAdultCatalog(it)
-                    }.take(10)
-                    val homeMap = cachedHomeRows.associateBy { it.catalogKey }
+                    }.take(16)
                     if (defs.isNotEmpty()) hydrateCatalogDefs(defs, homeMap)
                     else cachedHomeRows.filter { it.addonId?.startsWith("cloudstream") == true }
                 }
@@ -167,18 +228,34 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
             val allItems = (selectedRows.ifEmpty { cachedHomeRows })
                 .flatMap { it.items }
                 .distinctBy { it.id.ifBlank { it.displayTitle } }
-            val featured = allItems
+            val featured = (cachedHomeRows.ifEmpty { selectedRows })
+                .flatMap { it.items }
                 .filter { !it.bestBackdrop.isNullOrBlank() }
-                .take(7)
+                .distinctBy { it.id.ifBlank { it.displayTitle } }
+                .take(8)
 
             _uiState.value = HomeUiState.Success(
                 rows = selectedRows,
                 featured = featured,
                 movies = allItems,
                 totalCatalogCount = allCatalogDefs.size.coerceAtLeast(cachedHomeRows.size),
+                totalAdultCatalogCount = allAdultDefs.size,
                 liveTvChannelCount = liveTvCount,
             )
         }
+    }
+
+    private fun curateTop12Adult(defs: List<Catalog>): List<Catalog> {
+        val priorityHints = listOf(
+            "film1k", "aznude", "xnxx", "xvideos", "javguru", "javmost",
+            "perverzija", "eporner", "actionview", "desisins", "allporn", "hentai"
+        )
+        val sorted = defs.sortedBy { cat ->
+            val hay = "${cat.addonId.orEmpty()} ${cat.name}".lowercase()
+            val idx = priorityHints.indexOfFirst { hay.contains(it) }
+            if (idx >= 0) idx else 100
+        }
+        return sorted.take(12)
     }
 
     private suspend fun hydrateCatalogDefs(
@@ -202,11 +279,11 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
         }.awaitAll().filter { it.items.isNotEmpty() }
     }
 
-    // ─── Streaming Platforms Shelf ───
+    // ─── Streaming Platforms Shelf & Modal ───
     fun selectPlatformCategory(category: String) {
-        val filtered = if (category == "all") PRESET_STREAMING_PLATFORMS
-        else PRESET_STREAMING_PLATFORMS.filter { it.category == category }
-        val first = filtered.firstOrNull() ?: PRESET_STREAMING_PLATFORMS.first()
+        val combined = allPlatforms.value
+        val filtered = if (category == "all") combined else combined.filter { it.category == category }
+        val first = filtered.firstOrNull() ?: combined.first()
         _platformState.value = _platformState.value.copy(category = category, selectedPlatform = first)
         loadPlatformContent(first)
     }
@@ -216,10 +293,57 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
         loadPlatformContent(platform)
     }
 
+    fun openPlatformModal() {
+        _platformState.value = _platformState.value.copy(
+            showModal = true,
+            modalTab = "all",
+            modalSearch = "",
+        )
+    }
+
+    fun closePlatformModal() {
+        _platformState.value = _platformState.value.copy(showModal = false)
+    }
+
+    fun setPlatformModalTab(tab: String) {
+        _platformState.value = _platformState.value.copy(modalTab = tab)
+    }
+
+    fun setPlatformModalSearch(q: String) {
+        _platformState.value = _platformState.value.copy(modalSearch = q)
+    }
+
+    fun openAddPlatformDialog() {
+        _platformState.value = _platformState.value.copy(showAddModal = true)
+    }
+
+    fun closeAddPlatformDialog() {
+        _platformState.value = _platformState.value.copy(showAddModal = false)
+    }
+
+    fun addCustomPlatform(name: String, category: String, badge: String, accentHex: Long) {
+        val created = PrefsStore.addCustomPlatform(name, category, badge, accentHex) ?: return
+        _platformState.value = _platformState.value.copy(
+            showAddModal = false,
+            category = category,
+            selectedPlatform = created,
+        )
+        loadPlatformContent(created)
+    }
+
+    fun removeCustomPlatform(id: String) {
+        PrefsStore.removeCustomPlatform(id)
+        if (_platformState.value.selectedPlatform.id == id) {
+            val fallback = PRESET_STREAMING_PLATFORMS.first()
+            _platformState.value = _platformState.value.copy(selectedPlatform = fallback)
+            loadPlatformContent(fallback)
+        }
+    }
+
     private fun loadPlatformContent(platform: PlatformPreset) {
         platformJob?.cancel()
         platformJob = viewModelScope.launch {
-            delay(180)
+            delay(160)
             _platformState.value = _platformState.value.copy(isLoading = true)
             val items = runCatching {
                 repository.fetchPlatformContent(
@@ -232,26 +356,85 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
         }
     }
 
-    // ─── Catalog "See All" Explorer ───
+    // ─── Catalog "See More →" Explorer (Pagination + Film1K / AzNude / Search Filters) ───
     fun openCatalogExplorer(catalog: Catalog) {
-        _explorerCatalog.value = catalog
-        _explorerItems.value = catalog.items
-        val addonId = catalog.addonId ?: return
-        viewModelScope.launch {
-            _isExplorerLoading.value = true
-            val fullItems = runCatching {
-                repository.fetchCatalogItems(addonId, catalog.type, catalog.id)
-            }.getOrNull()
-            if (!fullItems.isNullOrEmpty()) {
-                _explorerItems.value = fullItems
-            }
-            _isExplorerLoading.value = false
-        }
+        _explorerState.value = CatalogExplorerState(
+            catalog = catalog,
+            items = catalog.items,
+            isLoading = true,
+            page = 1,
+        )
+        fetchExplorerPage(page = 1)
     }
 
     fun closeCatalogExplorer() {
-        _explorerCatalog.value = null
-        _explorerItems.value = emptyList()
+        explorerJob?.cancel()
+        _explorerState.value = CatalogExplorerState()
+    }
+
+    fun updateExplorerSearch(query: String) {
+        _explorerState.value = _explorerState.value.copy(searchQuery = query)
+    }
+
+    fun submitExplorerFilters(
+        page: Int = 1,
+        film1kCountry: String = _explorerState.value.film1kCountry,
+        film1kYear: String = _explorerState.value.film1kYear,
+        film1kClassic: String = _explorerState.value.film1kClassic,
+        film1kCategory: String = _explorerState.value.film1kCategory,
+        azSection: String = _explorerState.value.azSection,
+        azLetter: String = _explorerState.value.azLetter,
+    ) {
+        _explorerState.value = _explorerState.value.copy(
+            page = page.coerceAtLeast(1),
+            film1kCountry = film1kCountry,
+            film1kYear = film1kYear,
+            film1kClassic = film1kClassic,
+            film1kCategory = film1kCategory,
+            azSection = azSection,
+            azLetter = azLetter,
+        )
+        fetchExplorerPage(page.coerceAtLeast(1))
+    }
+
+    private fun fetchExplorerPage(page: Int) {
+        val st = _explorerState.value
+        val catalog = st.catalog ?: return
+        val addonId = catalog.addonId ?: return
+        explorerJob?.cancel()
+        explorerJob = viewModelScope.launch {
+            _explorerState.value = _explorerState.value.copy(isLoading = true)
+            val extra = buildMap<String, String> {
+                put("page", page.toString())
+                if (st.searchQuery.isNotBlank()) put("search", st.searchQuery.trim())
+                if (st.film1kCountry != "all") put("country", st.film1kCountry)
+                if (st.film1kYear != "all") put("year", st.film1kYear)
+                if (st.film1kClassic != "all") put("classic", st.film1kClassic)
+                if (st.film1kCategory != "all") put("category", st.film1kCategory)
+                if (st.azSection.isNotBlank()) put("section", st.azSection)
+                if (st.azLetter.isNotBlank()) put("letter", st.azLetter)
+            }
+            val fullItems = runCatching {
+                repository.fetchCatalogItems(addonId, catalog.type, catalog.id, extra)
+            }.getOrNull()
+            _explorerState.value = _explorerState.value.copy(
+                items = fullItems ?: if (page == 1) catalog.items else emptyList(),
+                isLoading = false,
+            )
+        }
+    }
+
+    // ─── Grouped CloudStream Repo Modal ───
+    fun openRepoGroupModal(catalog: Catalog) {
+        val groupTitle = catalog.groupName ?: catalog.addonName ?: return
+        val matching = allCatalogDefs.filter {
+            (it.groupName ?: it.addonName) == groupTitle
+        }.ifEmpty { listOf(catalog) }
+        _repoGroupModal.value = groupTitle to matching
+    }
+
+    fun closeRepoGroupModal() {
+        _repoGroupModal.value = null
     }
 
     fun removeContinueWatching(id: String) {

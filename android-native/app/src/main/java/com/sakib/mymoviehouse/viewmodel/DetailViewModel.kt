@@ -3,10 +3,13 @@ package com.sakib.mymoviehouse.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.sakib.mymoviehouse.data.local.PrefsStore
+import com.sakib.mymoviehouse.data.model.AddonScanStatus
 import com.sakib.mymoviehouse.data.model.CastMember
 import com.sakib.mymoviehouse.data.model.Episode
 import com.sakib.mymoviehouse.data.model.Meta
 import com.sakib.mymoviehouse.data.model.PersonCreditsResponse
+import com.sakib.mymoviehouse.data.model.PersonInfo
+import com.sakib.mymoviehouse.data.model.SubtitleTrack
 import com.sakib.mymoviehouse.data.remote.ApiErrorParser
 import com.sakib.mymoviehouse.data.remote.ResolvedStream
 import com.sakib.mymoviehouse.data.remote.StreamUrlResolver
@@ -28,13 +31,42 @@ data class DetailUiState(
     val selectedEpisodeId: String? = null,
     val selectedEpisodeLabel: String? = null,
     val streams: List<ResolvedStream> = emptyList(),
+    val addonStatuses: List<AddonScanStatus> = emptyList(),
+    val selectedAddonFilterId: String? = null,
+    val showAddonFilterModal: Boolean = false,
+    val showAllStreams: Boolean = false,
+    val subtitles: List<SubtitleTrack> = emptyList(),
+    val selectedSubtitle: SubtitleTrack? = null,
     val isStreamsLoading: Boolean = false,
     val streamsError: String? = null,
     val similar: List<Meta> = emptyList(),
     val selectedActor: CastMember? = null,
     val actorCredits: PersonCreditsResponse? = null,
     val isActorLoading: Boolean = false,
-)
+) {
+    val filteredStreams: List<ResolvedStream>
+        get() {
+            val base = if (selectedAddonFilterId.isNullOrBlank()) {
+                streams
+            } else {
+                streams.filter {
+                    it.addonId.equals(selectedAddonFilterId, true) ||
+                        it.addonLabel.contains(selectedAddonFilterId, true)
+                }
+            }
+            return if (showAllStreams) base else base.take(10)
+        }
+
+    val totalFilteredCount: Int
+        get() = if (selectedAddonFilterId.isNullOrBlank()) {
+            streams.size
+        } else {
+            streams.count {
+                it.addonId.equals(selectedAddonFilterId, true) ||
+                    it.addonLabel.contains(selectedAddonFilterId, true)
+            }
+        }
+}
 
 class DetailViewModel(private val repository: HomeRepository = HomeRepository()) : ViewModel() {
 
@@ -168,6 +200,29 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
         loadStreams(currentType, targetId, label = _uiState.value.selectedEpisodeLabel)
     }
 
+    fun toggleShowAllStreams() {
+        _uiState.value = _uiState.value.copy(showAllStreams = !_uiState.value.showAllStreams)
+    }
+
+    fun selectAddonFilter(addonId: String?) {
+        _uiState.value = _uiState.value.copy(
+            selectedAddonFilterId = if (_uiState.value.selectedAddonFilterId == addonId) null else addonId,
+            showAddonFilterModal = false,
+        )
+    }
+
+    fun openAddonFilterModal() {
+        _uiState.value = _uiState.value.copy(showAddonFilterModal = true)
+    }
+
+    fun closeAddonFilterModal() {
+        _uiState.value = _uiState.value.copy(showAddonFilterModal = false)
+    }
+
+    fun selectSubtitle(sub: SubtitleTrack?) {
+        _uiState.value = _uiState.value.copy(selectedSubtitle = sub)
+    }
+
     fun openActorCredits(actor: CastMember) {
         _uiState.value = _uiState.value.copy(
             selectedActor = actor,
@@ -178,7 +233,7 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
             val result = runCatching { repository.fetchPersonCredits(actor.name) }
                 .getOrElse {
                     PersonCreditsResponse(
-                        person = com.sakib.mymoviehouse.data.model.PersonInfo(
+                        person = PersonInfo(
                             name = actor.name,
                             photo = actor.photo,
                         ),
@@ -207,16 +262,39 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
             isStreamsLoading = true,
             streamsError = null,
             streams = emptyList(),
+            addonStatuses = emptyList(),
+            selectedAddonFilterId = null,
+            showAllStreams = false,
+            subtitles = emptyList(),
+            selectedSubtitle = null,
         )
 
         viewModelScope.launch {
+            val subsDeferred = async {
+                runCatching {
+                    repository.fetchSubtitles(type, streamId, meta = _uiState.value.meta)
+                }.getOrDefault(emptyList())
+            }
             try {
-                val rawStreams = repository.fetchStreams(type, streamId, meta = _uiState.value.meta)
+                val rawStreams = repository.fetchStreamsStreaming(
+                    type = type,
+                    id = streamId,
+                    meta = _uiState.value.meta,
+                ) { status ->
+                    val currentList = _uiState.value.addonStatuses.toMutableList()
+                    val idx = currentList.indexOfFirst { it.id == status.id }
+                    if (idx >= 0) currentList[idx] = status else currentList.add(status)
+                    _uiState.value = _uiState.value.copy(addonStatuses = currentList)
+                }
+
                 val resolved = StreamUrlResolver.sortStreams(
                     rawStreams.mapNotNull { StreamUrlResolver.resolve(it) }
                 )
+                val subs = subsDeferred.await()
                 _uiState.value = _uiState.value.copy(
                     streams = resolved,
+                    subtitles = subs,
+                    selectedSubtitle = subs.firstOrNull { it.name.contains("english", true) } ?: subs.firstOrNull(),
                     isStreamsLoading = false,
                     streamsError = null,
                 )

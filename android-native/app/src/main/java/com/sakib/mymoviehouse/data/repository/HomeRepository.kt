@@ -3,13 +3,15 @@ package com.sakib.mymoviehouse.data.repository
 import com.sakib.mymoviehouse.data.local.LocalSourcesStore
 import com.sakib.mymoviehouse.data.local.PrefsStore
 import com.sakib.mymoviehouse.data.model.AddIptvPlaylistRequest
-import com.sakib.mymoviehouse.data.model.AddonConfig
 import com.sakib.mymoviehouse.data.model.AddonHealthItem
 import com.sakib.mymoviehouse.data.model.AddonInfo
+import com.sakib.mymoviehouse.data.model.AddonScanStatus
 import com.sakib.mymoviehouse.data.model.AppConfig
 import com.sakib.mymoviehouse.data.model.BehaviorHints
 import com.sakib.mymoviehouse.data.model.Catalog
 import com.sakib.mymoviehouse.data.model.CloudStreamActionResponse
+import com.sakib.mymoviehouse.data.model.CloudStreamPlugin
+import com.sakib.mymoviehouse.data.model.CloudStreamRepo
 import com.sakib.mymoviehouse.data.model.CloudStreamReposResponse
 import com.sakib.mymoviehouse.data.model.EmbyServerConfig
 import com.sakib.mymoviehouse.data.model.Episode
@@ -19,18 +21,21 @@ import com.sakib.mymoviehouse.data.model.IptvPlaylist
 import com.sakib.mymoviehouse.data.model.IptvRefreshResponse
 import com.sakib.mymoviehouse.data.model.Meta
 import com.sakib.mymoviehouse.data.model.PersonCreditsResponse
+import com.sakib.mymoviehouse.data.model.ProviderResourceItem
 import com.sakib.mymoviehouse.data.model.ProxyHeaders
 import com.sakib.mymoviehouse.data.model.SaveConfigResponse
 import com.sakib.mymoviehouse.data.model.Stream
-import com.sakib.mymoviehouse.data.model.CloudStreamPlugin
+import com.sakib.mymoviehouse.data.model.SubtitleTrack
 import com.sakib.mymoviehouse.data.remote.CloudStreamClient
 import com.sakib.mymoviehouse.data.remote.CloudstreamPluginLoader
+import com.sakib.mymoviehouse.data.remote.DirectSiteScrapers
 import com.sakib.mymoviehouse.data.remote.EmbyAndBdixClient
 import com.sakib.mymoviehouse.data.remote.FtpDirectoryScanner
 import com.sakib.mymoviehouse.data.remote.IptvClient
 import com.sakib.mymoviehouse.data.remote.LoadedCs3PluginInfo
-import com.sakib.mymoviehouse.data.remote.StremioAddonManager
+import com.sakib.mymoviehouse.data.remote.MovieBoxDramachiClient
 import com.sakib.mymoviehouse.data.remote.StreamUrlResolver
+import com.sakib.mymoviehouse.data.remote.StremioAddonManager
 import com.sakib.mymoviehouse.data.remote.TmdbClient
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -38,8 +43,9 @@ import kotlinx.coroutines.coroutineScope
 
 /**
  * 100% standalone on-device repository orchestrating TMDB, Stremio/Nuvio Addons,
- * Custom FTP (Jsoup HTML listings), Emby (X-Emby-Token), BDIX scrapers,
- * CloudStream (.cs3 DexClassLoader + 127.0.0.1:8080 local proxy), and IPTV (M3U + Xtream).
+ * MovieBox, Dramachi, Custom FTP (Jsoup HTML listings), Emby (X-Emby-Token),
+ * BDIX + IBCCT scrapers, CloudStream (.cs3 DexClassLoader + direct site scrapers + 127.0.0.1:8080),
+ * and IPTV (M3U URL / Raw / File + Xtream).
  */
 class HomeRepository {
 
@@ -95,9 +101,109 @@ class HomeRepository {
     }
 
     suspend fun fetchAllCatalogDefinitions(): List<Catalog> = coroutineScope {
-        val tmdbDefs = tmdbClient.getCatalogDefinitions()
-        val addonDefs = runCatching { StremioAddonManager.fetchCatalogDefinitions() }.getOrDefault(emptyList())
-        (tmdbDefs + addonDefs).distinctBy { it.catalogKey }
+        val tmdbDefs = tmdbClient.getCatalogDefinitions().map {
+            it.copy(groupName = "TMDB Curated Catalogs", sourceType = "tmdb")
+        }
+        val addonDefsDef = async {
+            runCatching { StremioAddonManager.fetchCatalogDefinitions() }.getOrDefault(emptyList())
+        }
+        val csReposDef = async {
+            if (!LocalSourcesStore.isCloudStreamMasterEnabled()) emptyList()
+            else runCatching { fetchCloudStreamRepos().repos }.getOrDefault(emptyList())
+        }
+
+        val csCatalogDefs = mutableListOf<Catalog>()
+        for (repo in csReposDef.await().filter { it.enabled }) {
+            for (plugin in repo.plugins.filter { it.enabled }) {
+                val pName = plugin.name
+                val lowerName = pName.lowercase()
+                val lowerRepo = repo.name.lowercase()
+                val isAdult = plugin.tvTypes.any { it.equals("NSFW", true) } ||
+                    Regex("(film1k|aznude|xnxx|xvideos|jav|cxxx|adult|porn|hentai|cam4|perverzija|desisins|eporner|xhamster)", RegexOption.IGNORE_CASE)
+                        .containsMatchIn("$lowerName $lowerRepo")
+
+                val supportsTv = !isAdult && plugin.tvTypes.any {
+                    it.equals("TvSeries", true) || it.equals("Anime", true) || it.equals("AsianDrama", true)
+                }
+                val supportsMovie = plugin.tvTypes.isEmpty() || plugin.tvTypes.any {
+                    it.equals("Movie", true) || it.equals("AnimeMovie", true) || it.equals("NSFW", true)
+                } || !supportsTv
+
+                val genres = if (isAdult) listOf("Adult") else emptyList()
+                val groupLabel = "[CloudStream] ${repo.name}"
+                val addonId = "cloudstream-${plugin.pluginKey}"
+
+                if (supportsMovie) {
+                    csCatalogDefs.add(
+                        Catalog(
+                            addonId = addonId,
+                            addonName = "[CloudStream] $pName",
+                            groupName = groupLabel,
+                            repoName = repo.name,
+                            pluginName = pName,
+                            sourceType = "cloudstream",
+                            id = "cs_${plugin.pluginKey}",
+                            type = "movie",
+                            name = if (isAdult) "$pName (18+)" else "$pName • Movies",
+                            genres = genres,
+                        )
+                    )
+                }
+                if (supportsTv) {
+                    csCatalogDefs.add(
+                        Catalog(
+                            addonId = addonId,
+                            addonName = "[CloudStream] $pName",
+                            groupName = groupLabel,
+                            repoName = repo.name,
+                            pluginName = pName,
+                            sourceType = "cloudstream",
+                            id = "cs_${plugin.pluginKey}_series",
+                            type = "series",
+                            name = "$pName • Series",
+                            genres = genres,
+                        )
+                    )
+                }
+            }
+        }
+
+        // Ensure core direct adult catalogs (Film1K & AzNude) are always discoverable when CloudStream is active
+        if (LocalSourcesStore.isCloudStreamMasterEnabled()) {
+            val defaults = listOf(
+                Catalog(
+                    addonId = "cloudstream-Film1K",
+                    addonName = "[CloudStream] Film1K",
+                    groupName = "[CloudStream] Phisher / CXXX Direct",
+                    repoName = "CXXX Adult Providers",
+                    pluginName = "Film1K",
+                    sourceType = "cloudstream",
+                    id = "cs_Film1K",
+                    type = "movie",
+                    name = "Film1K Movies (18+)",
+                    genres = listOf("Adult", "Film1K"),
+                ),
+                Catalog(
+                    addonId = "cloudstream-AzNude",
+                    addonName = "[CloudStream] AzNude",
+                    groupName = "[CloudStream] Phisher / CXXX Direct",
+                    repoName = "CXXX Adult Providers",
+                    pluginName = "AzNude",
+                    sourceType = "cloudstream",
+                    id = "cs_AzNude",
+                    type = "movie",
+                    name = "AzNude Highlights (18+)",
+                    genres = listOf("Adult", "AzNude"),
+                ),
+            )
+            for (d in defaults) {
+                if (csCatalogDefs.none { it.addonId.equals(d.addonId, true) }) {
+                    csCatalogDefs.add(d)
+                }
+            }
+        }
+
+        (tmdbDefs + addonDefsDef.await() + csCatalogDefs).distinctBy { it.catalogKey }
     }
 
     suspend fun fetchCatalogItems(
@@ -106,8 +212,40 @@ class HomeRepository {
         catalogId: String,
         extra: Map<String, String> = emptyMap(),
     ): List<Meta> {
+        val page = extra["page"]?.toIntOrNull()?.coerceAtLeast(1) ?: 1
         if (addonId == "tmdb-native" || catalogId.startsWith("tmdb_")) {
-            return tmdbClient.fetchCatalogById(catalogId)
+            return tmdbClient.fetchCatalogById(catalogId, page = page)
+        }
+        if (addonId.startsWith("cloudstream-", ignoreCase = true) || catalogId.startsWith("cs_")) {
+            val targetKey = addonId.removePrefix("cloudstream-").ifBlank {
+                catalogId.removePrefix("cs_").removeSuffix("_series")
+            }
+            val repos = LocalSourcesStore.getCloudStreamRepos()
+            var matchedRepoName = "CloudStream"
+            var matchedPlugin: CloudStreamPlugin? = null
+            for (r in repos) {
+                val found = r.plugins.firstOrNull {
+                    it.pluginKey.equals(targetKey, true) || it.name.equals(targetKey, true)
+                }
+                if (found != null) {
+                    matchedRepoName = r.name
+                    matchedPlugin = found
+                    break
+                }
+            }
+            val plugin = matchedPlugin ?: CloudStreamPlugin(
+                internalName = targetKey,
+                name = targetKey,
+                tvTypes = if (targetKey.contains("film1k", true) || targetKey.contains("aznude", true)) listOf("NSFW") else listOf("Movie"),
+            )
+            return DirectSiteScrapers.fetchCloudStreamPluginCatalog(
+                plugin = plugin,
+                repoName = matchedRepoName,
+                type = type,
+                page = page,
+                extra = extra,
+                tmdbClient = tmdbClient,
+            )
         }
         return StremioAddonManager.fetchCatalog(addonId, type, catalogId, extra)
     }
@@ -128,11 +266,30 @@ class HomeRepository {
         if (q.isBlank()) return@coroutineScope emptyList()
         val tmdbDef = async { runCatching { tmdbClient.search(q) }.getOrDefault(emptyList()) }
         val cinemetaDef = async { runCatching { StremioAddonManager.searchCinemeta(q) }.getOrDefault(emptyList()) }
-        (tmdbDef.await() + cinemetaDef.await())
+        val mbDef = async {
+            if (LocalSourcesStore.isDirectProviderEnabled(LocalSourcesStore.PROVIDER_MOVIEBOX)) {
+                runCatching { MovieBoxDramachiClient.searchMovieBox(q) }.getOrDefault(emptyList())
+            } else emptyList()
+        }
+        val drDef = async {
+            if (LocalSourcesStore.isDirectProviderEnabled(LocalSourcesStore.PROVIDER_DRAMACHI)) {
+                runCatching { MovieBoxDramachiClient.searchDramachi(q) }.getOrDefault(emptyList())
+            } else emptyList()
+        }
+        (tmdbDef.await() + cinemetaDef.await() + mbDef.await() + drDef.await())
             .distinctBy { it.imdbId ?: it.id.ifBlank { "${it.type}:${it.displayTitle}" } }
     }
 
     suspend fun fetchMeta(type: String, id: String): Meta {
+        if (DirectSiteScrapers.isCustomScrapedId(id)) {
+            DirectSiteScrapers.getCustomMeta(id)?.let { return it }
+        }
+        if (id.startsWith("mb:")) {
+            MovieBoxDramachiClient.getMovieBoxMeta(id)?.let { return it }
+        }
+        if (id.startsWith("dr:")) {
+            MovieBoxDramachiClient.getDramachiMeta(id)?.let { return it }
+        }
         val resolved = coroutineScope {
             val tmdbDef = async { runCatching { tmdbClient.fetchMeta(type, id) }.getOrNull() }
             val cinemetaDef = async {
@@ -150,13 +307,35 @@ class HomeRepository {
         return resolved ?: throw IllegalStateException("Metadata not found for \"$id\".")
     }
 
-    suspend fun fetchSimilar(type: String, id: String): List<Meta> =
-        tmdbClient.fetchSimilar(type, id)
+    suspend fun fetchSimilar(type: String, id: String): List<Meta> {
+        if (DirectSiteScrapers.isCustomScrapedId(id) || id.startsWith("mb:") || id.startsWith("dr:")) {
+            return emptyList()
+        }
+        return tmdbClient.fetchSimilar(type, id)
+    }
 
     suspend fun fetchPersonCredits(nameOrId: String): PersonCreditsResponse =
         tmdbClient.fetchPersonCredits(nameOrId)
 
     suspend fun fetchSeasonEpisodes(id: String, seasonNumber: Int): List<Episode> {
+        if (id.startsWith("mb:") || id.startsWith("dr:")) {
+            val m = runCatching { fetchMeta("series", id) }.getOrNull()
+            if (m != null && m.videos.isNotEmpty()) {
+                val baseId = id.substringBefore(":")
+                return m.videos.filter { (it.season ?: 1) == seasonNumber }.map { v ->
+                    val epNum = v.number ?: v.episode ?: 1
+                    Episode(
+                        id = v.id ?: "$baseId:$seasonNumber:$epNum",
+                        episodeNumber = epNum,
+                        seasonNumber = v.season ?: seasonNumber,
+                        name = v.title ?: v.name ?: "Episode $epNum",
+                        overview = v.overview ?: "",
+                        stillPath = v.thumbnail ?: m.poster,
+                        airDate = v.released?.take(10) ?: "",
+                    )
+                }
+            }
+        }
         val eps = tmdbClient.fetchSeasonEpisodes("series", id, seasonNumber)
         if (eps.isNotEmpty()) return eps
         val cm = StremioAddonManager.fetchCinemetaMeta("series", id) ?: return emptyList()
@@ -175,110 +354,384 @@ class HomeRepository {
         }
     }
 
-    /**
-     * Fetches and merges streams directly on-device from:
-     * 1. Stremio Addons (OkHttp)
-     * 2. Custom FTP Servers (Jsoup HTML directory listings)
-     * 3. Emby Servers (OkHttp with X-Emby-Token)
-     * 4. Direct BDIX scrapers (when on matching network)
-     */
-    suspend fun fetchStreams(type: String, id: String, meta: Meta? = null): List<Stream> = coroutineScope {
+    suspend fun fetchSubtitles(
+        type: String,
+        id: String,
+        meta: Meta? = null,
+    ): List<SubtitleTrack> {
+        if (!LocalSourcesStore.isDirectProviderEnabled(LocalSourcesStore.PROVIDER_MOVIEBOX) && !id.startsWith("mb:")) {
+            return emptyList()
+        }
         val isSeries = type == "series" || type == "tv"
         val parts = id.split(":")
-        val baseId = if (id.startsWith("tmdb:") && parts.size >= 2) "tmdb:${parts[1]}" else parts.firstOrNull().orEmpty()
         val season = if (isSeries) {
-            val sIdx = if (id.startsWith("tmdb:")) 2 else 1
+            val sIdx = if (id.startsWith("tmdb:") || id.startsWith("mb:")) 2 else 1
             parts.getOrNull(sIdx)?.toIntOrNull() ?: 1
-        } else 1
+        } else 0
         val episode = if (isSeries) {
-            val eIdx = if (id.startsWith("tmdb:")) 3 else 2
+            val eIdx = if (id.startsWith("tmdb:") || id.startsWith("mb:")) 3 else 2
             parts.getOrNull(eIdx)?.toIntOrNull() ?: 1
-        } else 1
+        } else 0
+        val title = meta?.displayTitle?.takeIf { it != "Untitled" } ?: return emptyList()
+        val year = meta.displayYear.takeIf { it.length >= 4 }
+        return runCatching {
+            MovieBoxDramachiClient.getMovieBoxSubtitles(
+                title = title,
+                year = year,
+                type = if (isSeries) "series" else "movie",
+                season = season,
+                episode = episode,
+                explicitId = id.takeIf { it.startsWith("mb:") },
+            )
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun fetchStreams(type: String, id: String, meta: Meta? = null): List<Stream> =
+        fetchStreamsStreaming(type, id, meta) {}
+
+    /**
+     * Fetches and merges streams directly on-device with live per-addon status updates:
+     * 1. Direct Scraped Adult/Film1K/AzNude (`cs:*`)
+     * 2. Custom FTP Servers (Jsoup HTML listings)
+     * 3. Emby Servers (X-Emby-Token) & BDIX + IBCCT scrapers
+     * 4. MovieBox Sources & Dramachi native providers
+     * 5. Loaded CloudStream `.cs3` plugins (`DexClassLoader`)
+     * 6. All enabled Stremio / Nuvio Addons
+     */
+    suspend fun fetchStreamsStreaming(
+        type: String,
+        id: String,
+        meta: Meta? = null,
+        onAddonStatus: suspend (AddonScanStatus) -> Unit,
+    ): List<Stream> = coroutineScope {
+        if (DirectSiteScrapers.isCustomScrapedId(id)) {
+            val t0 = System.currentTimeMillis()
+            onAddonStatus(AddonScanStatus(id = "cs-direct", name = "Direct Site Extractor", status = "loading"))
+            val res = runCatching { DirectSiteScrapers.getCustomStreams(id) }.getOrDefault(emptyList())
+            onAddonStatus(
+                AddonScanStatus(
+                    id = "cs-direct",
+                    name = "Direct Site Extractor",
+                    status = if (res.isNotEmpty()) "ok" else "empty",
+                    count = res.size,
+                    latencyMs = System.currentTimeMillis() - t0,
+                )
+            )
+            return@coroutineScope res.filter { StreamUrlResolver.isValidPlayableStream(it) }
+        }
+
+        val isSeries = type == "series" || type == "tv"
+        val parts = id.split(":")
+        val baseId = if ((id.startsWith("tmdb:") || id.startsWith("mb:") || id.startsWith("dr:")) && parts.size >= 2) {
+            "${parts[0]}:${parts[1]}"
+        } else parts.firstOrNull().orEmpty()
+
+        val season = if (isSeries) {
+            val sIdx = if (id.startsWith("tmdb:") || id.startsWith("mb:") || id.startsWith("dr:")) 2 else 1
+            parts.getOrNull(sIdx)?.toIntOrNull() ?: 1
+        } else 0
+        val episode = if (isSeries) {
+            val eIdx = if (id.startsWith("tmdb:") || id.startsWith("mb:") || id.startsWith("dr:")) 3 else 2
+            parts.getOrNull(eIdx)?.toIntOrNull() ?: 1
+        } else 0
 
         val resolvedMeta = meta ?: runCatching { fetchMeta(type, baseId) }.getOrNull()
         val imdbBase = resolvedMeta?.imdbId?.takeIf { it.startsWith("tt") }
             ?: baseId.takeIf { it.startsWith("tt") }
         val stremioTargetId = when {
-            imdbBase != null && isSeries -> "$imdbBase:$season:$episode"
+            imdbBase != null && isSeries -> "$imdbBase:${if (season > 0) season else 1}:${if (episode > 0) episode else 1}"
             imdbBase != null -> imdbBase
             else -> id
         }
 
-        val addons = LocalSourcesStore.getAddons()
         val ftpServers = LocalSourcesStore.getFtpServers()
-        val embyServers = LocalSourcesStore.getEmbyServers()
+        val embyServers = if (LocalSourcesStore.isDirectProviderEnabled(LocalSourcesStore.PROVIDER_EMBY_SERVERS)) {
+            LocalSourcesStore.getEmbyServers()
+        } else emptyList()
+        val useBdix = LocalSourcesStore.isDirectProviderEnabled(LocalSourcesStore.PROVIDER_BDIX_FTP)
+        val useCustomFtp = LocalSourcesStore.isDirectProviderEnabled(LocalSourcesStore.PROVIDER_CUSTOM_FTP)
+        val useMovieBox = LocalSourcesStore.isDirectProviderEnabled(LocalSourcesStore.PROVIDER_MOVIEBOX) || id.startsWith("mb:")
+        val useDramachi = LocalSourcesStore.isDirectProviderEnabled(LocalSourcesStore.PROVIDER_DRAMACHI) || id.startsWith("dr:")
+
         val title = resolvedMeta?.displayTitle?.takeIf { it != "Untitled" }
         val year = resolvedMeta?.displayYear?.takeIf { it.length >= 4 }
 
         val stremioDeferred = async {
             runCatching {
-                StremioAddonManager.fetchRawStreams(type, stremioTargetId)
+                StremioAddonManager.fetchRawStreamsWithStatus(type, stremioTargetId, onAddonStatus)
             }.getOrDefault(emptyList())
+        }
+
+        val movieBoxDeferred = async {
+            if (!useMovieBox || title.isNullOrBlank()) emptyList()
+            else {
+                val t0 = System.currentTimeMillis()
+                onAddonStatus(AddonScanStatus(id = "moviebox-tui", name = "MovieBox Sources", status = "loading"))
+                val res = runCatching {
+                    MovieBoxDramachiClient.getMovieBoxStreams(
+                        title = title,
+                        year = year,
+                        type = if (isSeries) "series" else "movie",
+                        season = season,
+                        episode = episode,
+                        explicitId = id.takeIf { it.startsWith("mb:") },
+                    )
+                }.getOrDefault(emptyList())
+                onAddonStatus(
+                    AddonScanStatus(
+                        id = "moviebox-tui",
+                        name = "MovieBox Sources",
+                        status = if (res.isNotEmpty()) "ok" else "empty",
+                        count = res.size,
+                        latencyMs = System.currentTimeMillis() - t0,
+                    )
+                )
+                res
+            }
+        }
+
+        val dramachiDeferred = async {
+            if (!useDramachi || title.isNullOrBlank()) emptyList()
+            else {
+                val t0 = System.currentTimeMillis()
+                onAddonStatus(AddonScanStatus(id = "dramachi", name = "Dramachi", status = "loading"))
+                val res = runCatching {
+                    MovieBoxDramachiClient.getDramachiStreams(
+                        title = title,
+                        type = if (isSeries) "series" else "movie",
+                        season = season,
+                        episode = episode,
+                        explicitId = id.takeIf { it.startsWith("dr:") },
+                    )
+                }.getOrDefault(emptyList())
+                onAddonStatus(
+                    AddonScanStatus(
+                        id = "dramachi",
+                        name = "Dramachi",
+                        status = if (res.isNotEmpty()) "ok" else "empty",
+                        count = res.size,
+                        latencyMs = System.currentTimeMillis() - t0,
+                    )
+                )
+                res
+            }
         }
 
         val ftpDeferred = async {
-            if (title.isNullOrBlank() || ftpServers.isEmpty()) emptyList()
-            else runCatching {
-                ftpScanner.searchServersForTitle(
-                    servers = ftpServers,
-                    title = title,
-                    year = year,
-                    isSeries = isSeries,
-                    season = season,
-                    episode = episode,
-                ).map { p ->
-                    Stream(
-                        url = p.url,
-                        rawUrl = p.url,
-                        name = "[CustomFTP] ${p.serverLabel}",
-                        title = p.detailsLine,
-                        quality = p.qualityBadge,
-                        size = p.sizeBadge,
-                        sound = p.audioBadge,
-                        addonId = "custom-ftp",
-                        addonName = "Custom FTP Servers",
-                        serverName = p.serverLabel,
-                        behaviorHints = BehaviorHints(
-                            notWebReady = p.preferLibVlc,
-                            proxyHeaders = if (p.headers.isNotEmpty()) ProxyHeaders(p.headers) else null,
-                        ),
+            if (!useCustomFtp || title.isNullOrBlank() || ftpServers.isEmpty()) emptyList()
+            else {
+                val t0 = System.currentTimeMillis()
+                onAddonStatus(AddonScanStatus(id = "custom-ftp", name = "Custom FTP Servers", status = "loading"))
+                val res = runCatching {
+                    ftpScanner.searchServersForTitle(
+                        servers = ftpServers,
+                        title = title,
+                        year = year,
+                        isSeries = isSeries,
+                        season = season.coerceAtLeast(1),
+                        episode = episode.coerceAtLeast(1),
+                    ).map { p ->
+                        Stream(
+                            url = p.url,
+                            rawUrl = p.url,
+                            name = "[CustomFTP] ${p.serverLabel}",
+                            title = p.detailsLine,
+                            quality = p.qualityBadge,
+                            size = p.sizeBadge,
+                            sound = p.audioBadge,
+                            addonId = "custom-ftp",
+                            addonName = "Custom FTP Servers",
+                            serverName = p.serverLabel,
+                            behaviorHints = BehaviorHints(
+                                notWebReady = p.preferLibVlc,
+                                proxyHeaders = if (p.headers.isNotEmpty()) ProxyHeaders(p.headers) else null,
+                            ),
+                        )
+                    }
+                }.getOrDefault(emptyList())
+                onAddonStatus(
+                    AddonScanStatus(
+                        id = "custom-ftp",
+                        name = "Custom FTP Servers",
+                        status = if (res.isNotEmpty()) "ok" else "empty",
+                        count = res.size,
+                        latencyMs = System.currentTimeMillis() - t0,
                     )
-                }
-            }.getOrDefault(emptyList())
+                )
+                res
+            }
         }
 
         val embyBdixDeferred = async {
-            if (title.isNullOrBlank()) emptyList()
-            else runCatching {
-                embyAndBdixClient.searchEmbyAndBdix(
-                    embyServers = embyServers,
-                    title = title,
-                    imdbId = imdbBase,
-                    year = year,
-                    isSeries = isSeries,
-                    season = season,
-                    episode = episode,
+            if (title.isNullOrBlank() || (!useBdix && embyServers.isEmpty())) emptyList()
+            else {
+                val t0 = System.currentTimeMillis()
+                onAddonStatus(AddonScanStatus(id = "bdix-emby", name = "Emby & BDIX FTP", status = "loading"))
+                val res = runCatching {
+                    if (useBdix) {
+                        embyAndBdixClient.searchEmbyAndBdix(
+                            embyServers = embyServers,
+                            title = title,
+                            imdbId = imdbBase,
+                            year = year,
+                            isSeries = isSeries,
+                            season = season.coerceAtLeast(1),
+                            episode = episode.coerceAtLeast(1),
+                        )
+                    } else {
+                        // Only Emby servers if BDIX FTP is turned off
+                        embyAndBdixClient.searchEmbyAndBdix(
+                            embyServers = embyServers,
+                            title = title,
+                            imdbId = imdbBase,
+                            year = year,
+                            isSeries = isSeries,
+                            season = season.coerceAtLeast(1),
+                            episode = episode.coerceAtLeast(1),
+                        ).filter { StreamUrlResolver.isEmbySource(it) }
+                    }
+                }.getOrDefault(emptyList())
+                onAddonStatus(
+                    AddonScanStatus(
+                        id = "bdix-emby",
+                        name = "Emby & BDIX FTP",
+                        status = if (res.isNotEmpty()) "ok" else "empty",
+                        count = res.size,
+                        latencyMs = System.currentTimeMillis() - t0,
+                    )
                 )
-            }.getOrDefault(emptyList())
+                res
+            }
         }
 
         val cs3Deferred = async {
-            if (title.isNullOrBlank() || !LocalSourcesStore.isCloudStreamMasterEnabled()) emptyList()
-            else runCatching {
-                CloudstreamPluginLoader.queryLoadedPlugins(
-                    title = title,
-                    isSeries = isSeries,
-                    season = season,
-                    episode = episode,
+            val loadedCount = CloudstreamPluginLoader.getLoadedPluginKeys().size
+            if (title.isNullOrBlank() || !LocalSourcesStore.isCloudStreamMasterEnabled() || loadedCount == 0) emptyList()
+            else {
+                val t0 = System.currentTimeMillis()
+                onAddonStatus(AddonScanStatus(id = "cs3-dex", name = "CloudStream (.cs3)", status = "loading"))
+                val res = runCatching {
+                    CloudstreamPluginLoader.queryLoadedPlugins(
+                        title = title,
+                        isSeries = isSeries,
+                        season = season.coerceAtLeast(1),
+                        episode = episode.coerceAtLeast(1),
+                    )
+                }.getOrDefault(emptyList())
+                onAddonStatus(
+                    AddonScanStatus(
+                        id = "cs3-dex",
+                        name = "CloudStream (.cs3)",
+                        status = if (res.isNotEmpty()) "ok" else "empty",
+                        count = res.size,
+                        latencyMs = System.currentTimeMillis() - t0,
+                    )
                 )
-            }.getOrDefault(emptyList())
+                res
+            }
         }
 
-        val merged = (ftpDeferred.await() + embyBdixDeferred.await() + cs3Deferred.await() + stremioDeferred.await())
+        (ftpDeferred.await() +
+            embyBdixDeferred.await() +
+            movieBoxDeferred.await() +
+            dramachiDeferred.await() +
+            cs3Deferred.await() +
+            stremioDeferred.await())
             .filter { StreamUrlResolver.isValidPlayableStream(it) }
             .distinctBy { it.url ?: it.rawUrl ?: it.externalUrl }
+    }
 
-        merged
+    // ─── Unified Providers & Resources (Settings Tab Parity) ───
+    suspend fun fetchUnifiedProviderResources(): List<ProviderResourceItem> {
+        val list = mutableListOf<ProviderResourceItem>()
+        val directStates = LocalSourcesStore.getDirectProviderStates()
+
+        val directDefs = listOf(
+            Triple(LocalSourcesStore.PROVIDER_MOVIEBOX, "MovieBox Sources", "Signed multi-CDN direct streams, dubs & external captions"),
+            Triple(LocalSourcesStore.PROVIDER_DRAMACHI, "Dramachi", "Fast Asian drama, movie & anime CDN episodes"),
+            Triple(LocalSourcesStore.PROVIDER_BDIX_FTP, "BDIX FTP & IBCCT", "Bangladesh BDIX mirrors (Discovery, CTG, Circle, Cloud, Ghuri, IBCCT)"),
+            Triple(LocalSourcesStore.PROVIDER_EMBY_SERVERS, "Emby Media Servers", "RoarZone & custom Emby servers via X-Emby-Token"),
+            Triple(LocalSourcesStore.PROVIDER_CUSTOM_FTP, "Custom FTP Scanners", "On-device Jsoup HTML directory listing scrapers"),
+        )
+        directDefs.forEach { (id, name, desc) ->
+            val cat = if (id == LocalSourcesStore.PROVIDER_BDIX_FTP || id == LocalSourcesStore.PROVIDER_CUSTOM_FTP || id == LocalSourcesStore.PROVIDER_EMBY_SERVERS) "bdix" else "direct"
+            list.add(
+                ProviderResourceItem(
+                    id = id,
+                    name = name,
+                    category = cat,
+                    groupName = "Built-in Direct Engines",
+                    description = desc,
+                    enabled = directStates[id] ?: true,
+                    builtin = true,
+                )
+            )
+        }
+
+        fetchAddons().forEach { addon ->
+            list.add(
+                ProviderResourceItem(
+                    id = "stremio:${addon.id}",
+                    name = addon.name.ifBlank { addon.id },
+                    category = "stremio",
+                    groupName = "Stremio & Nuvio Addons",
+                    description = addon.url,
+                    enabled = addon.enabled,
+                    builtin = addon.builtin,
+                )
+            )
+        }
+
+        val repos = runCatching { fetchCloudStreamRepos().repos }.getOrElse { LocalSourcesStore.getCloudStreamRepos() }
+        repos.forEach { repo ->
+            repo.plugins.forEach { plugin ->
+                val isBdix = repo.name.contains("bdix", true) ||
+                    repo.name.contains("redowan", true) ||
+                    Regex("dhaka|icc|bdix|bangla|ctg|roar", RegexOption.IGNORE_CASE).containsMatchIn(plugin.name)
+                list.add(
+                    ProviderResourceItem(
+                        id = "cs:${repo.id}:${plugin.pluginKey}",
+                        name = plugin.name,
+                        category = if (isBdix) "bdix" else "cloudstream",
+                        groupName = repo.name,
+                        description = if (plugin.tvTypes.isNotEmpty()) plugin.tvTypes.joinToString(", ") else "CloudStream Extension",
+                        language = plugin.language,
+                        enabled = plugin.enabled,
+                        repoId = repo.id,
+                        pluginKey = plugin.pluginKey,
+                        cs3Url = plugin.url,
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun toggleProviderResource(item: ProviderResourceItem) {
+        when {
+            item.id.startsWith("stremio:") -> {
+                LocalSourcesStore.toggleAddon(item.id.removePrefix("stremio:"))
+            }
+            item.id.startsWith("cs:") && item.repoId != null && item.pluginKey != null -> {
+                toggleCloudStreamPlugin(item.repoId, item.pluginKey)
+            }
+            else -> {
+                LocalSourcesStore.setDirectProviderEnabled(item.id, !item.enabled)
+            }
+        }
+    }
+
+    fun setProviderResourcesBatch(items: List<ProviderResourceItem>, enabled: Boolean) {
+        val stremioIds = items.filter { it.id.startsWith("stremio:") }
+            .map { it.id.removePrefix("stremio:") }.toSet()
+        val directIds = items.filter { !it.id.startsWith("stremio:") && !it.id.startsWith("cs:") }
+            .map { it.id }.toSet()
+        val csIds = items.filter { it.id.startsWith("cs:") }
+            .map { it.id }.toSet()
+
+        if (stremioIds.isNotEmpty()) LocalSourcesStore.setAddonsEnabledBatch(stremioIds, enabled)
+        if (directIds.isNotEmpty()) LocalSourcesStore.setDirectProvidersEnabledBatch(directIds, enabled)
+        if (csIds.isNotEmpty()) LocalSourcesStore.setCloudStreamPluginsEnabledBatch(csIds, enabled)
     }
 
     // ─── Stremio / Nuvio Addons (Local StremioAddonManager) ───
@@ -388,6 +841,14 @@ class HomeRepository {
 
     fun disableAllCloudStreamPlugins(repoId: String): CloudStreamActionResponse =
         setAllCloudStreamPlugins(repoId, enabled = false)
+
+    fun setAllCloudStreamPluginsGlobally(enabled: Boolean): CloudStreamActionResponse {
+        val updated = LocalSourcesStore.getCloudStreamRepos().map { repo ->
+            repo.copy(plugins = repo.plugins.map { it.copy(enabled = enabled) })
+        }
+        LocalSourcesStore.saveCloudStreamRepos(updated)
+        return CloudStreamActionResponse(success = true, repos = updated)
+    }
 
     private fun setAllCloudStreamPlugins(repoId: String, enabled: Boolean): CloudStreamActionResponse {
         val updated = LocalSourcesStore.getCloudStreamRepos().map { repo ->

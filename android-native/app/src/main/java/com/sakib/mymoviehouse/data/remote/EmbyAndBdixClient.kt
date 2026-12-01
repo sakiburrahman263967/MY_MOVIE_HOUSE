@@ -46,13 +46,15 @@ class EmbyAndBdixClient {
         val circleJob = async { runCatching { searchCircleSam(title, year, isSeries) }.getOrDefault(emptyList()) }
         val cloudJob = async { runCatching { searchCloudMedia(title, year, isSeries, season, episode) }.getOrDefault(emptyList()) }
         val ghuriJob = async { runCatching { searchGhuriFtp(title, imdbId, year) }.getOrDefault(emptyList()) }
+        val ibcclJob = async { runCatching { searchIbcclFtp(title, year) }.getOrDefault(emptyList()) }
 
         (embyJobs.awaitAll().flatten() +
             ctgJob.await() +
             discJob.await() +
             circleJob.await() +
             cloudJob.await() +
-            ghuriJob.await())
+            ghuriJob.await() +
+            ibcclJob.await())
             .distinctBy { it.url }
     }
 
@@ -510,6 +512,81 @@ class EmbyAndBdixClient {
             if (streams.isNotEmpty()) return streams
         }
         return emptyList()
+    }
+
+    // ─── IBCCL BDIX Direct Scraper (103.203.93.2) ───
+    @Volatile
+    private var cachedIbcclAuth: Triple<String, String, Long>? = null // cookie, csrf, ts
+
+    private suspend fun searchIbcclFtp(title: String, year: String?): List<Stream> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        try {
+            val now = System.currentTimeMillis()
+            val auth = cachedIbcclAuth?.takeIf { now - it.third < 10L * 60L * 1000L } ?: run {
+                val req = okhttp3.Request.Builder().url("http://103.203.93.2/").build()
+                HttpClients.fastLanClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@run null
+                    val cookies = resp.headers("Set-Cookie").joinToString("; ") { it.substringBefore(";") }
+                    val html = resp.body?.string().orEmpty()
+                    val token = Regex("name=[\"']csrf-token[\"'][^>]*content=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE).find(html)?.groupValues?.get(1)
+                        ?: Regex("content=[\"']([^\"']+)[\"'][^>]*name=[\"']csrf-token[\"']", RegexOption.IGNORE_CASE).find(html)?.groupValues?.get(1)
+                        ?: ""
+                    if (token.isNotBlank()) Triple(cookies, token, now).also { cachedIbcclAuth = it } else null
+                }
+            } ?: return@withContext emptyList()
+
+            val results = mutableListOf<Stream>()
+            val seen = HashSet<String>()
+            for (q in generateQueries(title).take(2)) {
+                val body = HttpClients.postForm(
+                    url = "http://103.203.93.2/search_movies",
+                    fields = mapOf("query" to q),
+                    useFastLan = true,
+                    headers = mapOf(
+                        "X-Requested-With" to "XMLHttpRequest",
+                        "X-CSRF-TOKEN" to auth.second,
+                        "Cookie" to auth.first,
+                        "Referer" to "http://103.203.93.2/",
+                    ),
+                ) ?: continue
+                val json = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull() ?: continue
+                if (json.str("status") != "success") continue
+                val arr = json.getAsJsonArray("data") ?: continue
+                for (el in arr) {
+                    val item = el.asJsonObject
+                    val host = item.str("drive_host") ?: continue
+                    val videoUrl = item.str("video_url") ?: continue
+                    val folderOrTitle = item.str("video_folder_name") ?: videoUrl
+                    if (!isTitleMatch(folderOrTitle, title, year)) continue
+                    val parts = listOfNotNull(
+                        host.trimEnd('/'),
+                        item.str("category_name")?.let { enc(it).replace("+", "%20") },
+                        item.str("sub_category_title")?.let { enc(it).replace("+", "%20") },
+                        item.str("video_folder_name")?.let { enc(it).replace("+", "%20") },
+                        enc(videoUrl).replace("+", "%20"),
+                    )
+                    val streamUrl = parts.joinToString("/")
+                    if (!seen.add(streamUrl)) continue
+                    val quality = detectQuality(folderOrTitle)
+                    results.add(
+                        Stream(
+                            url = streamUrl,
+                            rawUrl = streamUrl,
+                            name = "[BDIX FTP] IBCCL - $quality",
+                            title = "$folderOrTitle (IBCCL BDIX Gigabit)",
+                            quality = quality,
+                            size = "BDIX Gigabit",
+                            addonId = "custom-ftp-ibccl",
+                            addonName = "BDIX Fast FTP Servers",
+                            serverName = "IBCCL FTP (${item.str("drive") ?: "Fast"})",
+                        )
+                    )
+                }
+                if (results.isNotEmpty()) break
+            }
+            results
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     private fun generateQueries(title: String): List<String> {

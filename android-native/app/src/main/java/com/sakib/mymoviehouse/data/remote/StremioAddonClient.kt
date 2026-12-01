@@ -3,6 +3,7 @@ package com.sakib.mymoviehouse.data.remote
 import com.sakib.mymoviehouse.data.model.AddonConfig
 import com.sakib.mymoviehouse.data.model.AddonHealthItem
 import com.sakib.mymoviehouse.data.model.AddonManifest
+import com.sakib.mymoviehouse.data.model.AddonScanStatus
 import com.sakib.mymoviehouse.data.model.Catalog
 import com.sakib.mymoviehouse.data.model.CatalogResponse
 import com.sakib.mymoviehouse.data.model.Meta
@@ -19,7 +20,7 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Direct on-device Stremio Addon client using OkHttp + Gson (no Node.js proxy needed).
+ * Direct on-device Stremio & Nuvio Addon client using OkHttp + Gson (no Node.js proxy needed).
  * Fetches manifest.json, browseable catalogs, search catalogs, Cinemeta metadata,
  * addon latency health, and playable streams directly from addon endpoints.
  */
@@ -75,10 +76,13 @@ class StremioAddonClient {
         addons.filter { it.enabled }.map { addon ->
             async {
                 val manifest = fetchManifest(addon) ?: return@async emptyList()
+                val label = manifest.name?.takeIf { it.isNotBlank() } ?: addon.name
                 manifest.catalogs.map { cat ->
                     cat.copy(
                         addonId = addon.id,
-                        addonName = manifest.name?.takeIf { it.isNotBlank() } ?: addon.name,
+                        addonName = label,
+                        groupName = label,
+                        sourceType = "stremio",
                         baseUrl = baseUrlOf(addon.manifestUrl),
                     )
                 }
@@ -124,6 +128,8 @@ class StremioAddonClient {
                     else Catalog(
                         addonId = "cinemeta",
                         addonName = "Cinemeta",
+                        groupName = "Cinemeta",
+                        sourceType = "stremio",
                         id = catId,
                         type = type,
                         name = title,
@@ -168,32 +174,67 @@ class StremioAddonClient {
         addons: List<AddonConfig>,
         type: String,
         streamId: String,
+    ): List<Stream> = fetchRawStreamsWithStatus(addons, type, streamId) {}
+
+    suspend fun fetchRawStreamsWithStatus(
+        addons: List<AddonConfig>,
+        type: String,
+        streamId: String,
+        onStatus: suspend (AddonScanStatus) -> Unit,
     ): List<Stream> = coroutineScope {
         val enabledAddons = addons.filter { it.enabled && it.id != "cinemeta" }
         val encodedId = URLEncoder.encode(streamId, StandardCharsets.UTF_8.name()).replace("%3A", ":")
 
         enabledAddons.map { addon ->
             async {
+                val start = System.currentTimeMillis()
+                onStatus(AddonScanStatus(id = addon.id, name = addon.name, status = "loading"))
                 try {
                     val manifest = fetchManifest(addon)
+                    val displayName = manifest?.name?.takeIf { it.isNotBlank() } ?: addon.name
                     val base = baseUrlOf(addon.manifestUrl)
                     val supportsType = manifest?.types.isNullOrEmpty() || manifest?.types?.contains(type) == true
                     val prefixes = manifest?.idPrefixes.orEmpty()
                     val supportsPrefix = prefixes.isEmpty() || prefixes.any { streamId.startsWith(it) }
 
                     if (!supportsType || !supportsPrefix) {
+                        val ms = System.currentTimeMillis() - start
+                        onStatus(AddonScanStatus(id = addon.id, name = displayName, status = "empty", count = 0, latencyMs = ms))
                         emptyList()
                     } else {
                         val url = "$base/stream/$type/$encodedId.json"
                         val resp = HttpClients.getJson<StreamsResponse>(url)
-                        resp?.streams.orEmpty().map { st ->
+                        val ms = System.currentTimeMillis() - start
+                        val mapped = resp?.streams.orEmpty().map { st ->
                             st.copy(
                                 addonId = st.addonId ?: addon.id,
-                                addonName = st.addonName ?: manifest?.name ?: addon.name,
+                                addonName = st.addonName ?: displayName,
+                                latencyMs = ms,
                             )
                         }
+                        onStatus(
+                            AddonScanStatus(
+                                id = addon.id,
+                                name = displayName,
+                                status = if (mapped.isNotEmpty()) "ok" else "empty",
+                                count = mapped.size,
+                                latencyMs = ms,
+                            )
+                        )
+                        mapped
                     }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    val ms = System.currentTimeMillis() - start
+                    onStatus(
+                        AddonScanStatus(
+                            id = addon.id,
+                            name = addon.name,
+                            status = "error",
+                            count = 0,
+                            latencyMs = ms,
+                            error = e.localizedMessage ?: "Timeout",
+                        )
+                    )
                     emptyList()
                 }
             }

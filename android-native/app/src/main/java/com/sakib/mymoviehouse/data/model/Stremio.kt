@@ -14,6 +14,7 @@ data class Catalog(
     @SerializedName("groupName") val groupName: String? = null,
     @SerializedName("repoName") val repoName: String? = null,
     @SerializedName("pluginName") val pluginName: String? = null,
+    val sourceType: String? = null,
     val baseUrl: String? = null,
     val id: String = "",
     val type: String = "movie",
@@ -51,6 +52,10 @@ data class Meta(
     val totalEpisodes: Int? = null,
     val character: String? = null,
     val isDocumentary: Boolean? = null,
+    val href: String? = null,
+    val embed: String? = null,
+    val addonId: String? = null,
+    val addonName: String? = null,
 ) {
     val displayTitle: String
         get() = name?.takeIf { it.isNotBlank() } ?: title?.takeIf { it.isNotBlank() } ?: "Untitled"
@@ -108,6 +113,15 @@ data class SeasonEpisodesResponse(
     val episodes: List<Episode> = emptyList(),
 )
 
+data class SubtitleTrack(
+    val id: String = "",
+    val url: String = "",
+    val lang: String = "en",
+    val name: String = "Subtitle",
+    val addonId: String? = null,
+    val addonName: String? = null,
+)
+
 /** Stremio / Custom FTP / Emby / CloudStream / BDIX stream returned by /api/streams. */
 data class Stream(
     val name: String? = null,
@@ -124,8 +138,13 @@ data class Stream(
     val size: String? = null,
     val sound: String? = null,
     val language: String? = null,
+    val audioLangs: List<String> = emptyList(),
+    val isDual: Boolean = false,
+    val isMulti: Boolean = false,
+    val isDubbed: Boolean = false,
     val serverName: String? = null,
     val codec: String? = null,
+    val latencyMs: Long = 0L,
     @SerializedName("addonName") val addonName: String? = null,
     @SerializedName("addonId") val addonId: String? = null,
     val behaviorHints: BehaviorHints? = null,
@@ -143,6 +162,29 @@ data class BehaviorHints(
 data class ProxyHeaders(val request: Map<String, String>? = null)
 
 data class StreamsResponse(val streams: List<Stream> = emptyList())
+
+data class AddonScanStatus(
+    val id: String,
+    val name: String,
+    val status: String, // "loading", "ok", "empty", "error"
+    val count: Int = 0,
+    val latencyMs: Long = 0L,
+    val error: String? = null,
+)
+
+data class ProviderResourceItem(
+    val id: String,
+    val name: String,
+    val category: String, // "stremio", "bdix", "cloudstream", "direct"
+    val groupName: String,
+    val description: String = "",
+    val language: String? = null,
+    val enabled: Boolean = true,
+    val builtin: Boolean = false,
+    val repoId: String? = null,
+    val pluginKey: String? = null,
+    val cs3Url: String? = null,
+)
 
 // ─── Health & App Config ───
 data class HealthResponse(
@@ -238,6 +280,7 @@ enum class StreamSourceType {
     CUSTOM_FTP,
     EMBY_SERVER,
     BDIX_FTP,
+    DIRECT_PROVIDER,
 }
 
 data class EmbyServerConfig(
@@ -400,17 +443,18 @@ data class WatchProgress(
     val updatedAt: Long = System.currentTimeMillis(),
 )
 
-// ─── Presets (1:1 parity with React frontend) ───
+// ─── Presets (1:1 parity with React frontend — 48 platforms + custom) ───
 data class PlatformPreset(
     val id: String,
     val name: String,
     val category: String,
     val accentHex: Long,
     val badge: String,
+    val isCustom: Boolean = false,
 )
 
 val PRESET_STREAMING_PLATFORMS = listOf(
-    // Global
+    // Global (9)
     PlatformPreset("netflix", "Netflix", "global", 0xFFE50914, "Global #1"),
     PlatformPreset("prime", "Amazon Prime Video", "global", 0xFF00A8E1, "Originals"),
     PlatformPreset("hbo", "HBO Max", "global", 0xFF9933FF, "Blockbusters"),
@@ -419,31 +463,55 @@ val PRESET_STREAMING_PLATFORMS = listOf(
     PlatformPreset("paramount", "Paramount+", "global", 0xFF0064FF, "Premieres"),
     PlatformPreset("hulu", "Hulu", "global", 0xFF1CE783, "Live & Shows"),
     PlatformPreset("peacock", "Peacock", "global", 0xFF14B8A6, "NBC Universal"),
-    // India
+    PlatformPreset("ytpremium", "YouTube Premium", "global", 0xFFFF0000, "Ad-Free"),
+    // India (10)
     PlatformPreset("jiohotstar", "JioHotstar", "india", 0xFFF59E0B, "Hotstar + Jio"),
     PlatformPreset("sonyliv", "SonyLIV", "india", 0xFF1877F2, "Premium"),
     PlatformPreset("zee5", "ZEE5", "india", 0xFF8230C6, "Desi Originals"),
     PlatformPreset("hoichoi-in", "Hoichoi (Bengali)", "india", 0xFFFFB800, "Bengali"),
     PlatformPreset("aha", "aha (Telugu/South)", "india", 0xFFFF5C00, "100% Telugu"),
     PlatformPreset("sunnxt", "Sun NXT", "india", 0xFFFF9900, "Tamil/South"),
-    // Bangladesh
+    PlatformPreset("mxplayer", "MX Player", "india", 0xFF2175D9, "Free Web"),
+    PlatformPreset("lionsgate", "Lionsgate Play", "india", 0xFFCBA135, "Hollywood"),
+    PlatformPreset("manorama", "ManoramaMAX", "india", 0xFFE60000, "Malayalam"),
+    PlatformPreset("erosnow", "Eros Now", "india", 0xFFEA005A, "Bollywood"),
+    // Bangladesh (9)
     PlatformPreset("hoichoi-bd", "Hoichoi BD", "bd", 0xFFFFB800, "বাংলা ওয়েব"),
     PlatformPreset("chorki", "Chorki", "bd", 0xFFDC2626, "ফিল্মি ফান"),
     PlatformPreset("bongobd", "Bongo BD", "bd", 0xFFEF4444, "সবাই দেখো"),
     PlatformPreset("bioscope", "Bioscope", "bd", 0xFF059669, "GP Live"),
     PlatformPreset("toffee", "Toffee", "bd", 0xFFEA580C, "লাইভ টিভি"),
     PlatformPreset("binge", "Binge", "bd", 0xFF9333EA, "অরিজিনালস"),
-    // Pakistan
+    PlatformPreset("iscreen", "iScreen", "bd", 0xFF0284C7, "ইমপ্রেস"),
+    PlatformPreset("deeptoplay", "DeeptoPlay", "bd", 0xFFE11D48, "দীপ্ত টিভি"),
+    PlatformPreset("cinematic", "Cinematic", "bd", 0xFFCA8A04, "লাইভ টেক"),
+    // Pakistan (10)
+    PlatformPreset("netflix-pk", "Netflix Pakistan", "pk", 0xFFE50914, "Pakistan"),
     PlatformPreset("tamasha", "Tamasha", "pk", 0xFFE11D48, "Jazz Live"),
     PlatformPreset("tapmad", "Tapmad", "pk", 0xFF10B981, "Live Sports"),
     PlatformPreset("urduflix", "UrduFlix", "pk", 0xFF2563EB, "Urdu Originals"),
+    PlatformPreset("mjunoon", "Mjunoon.tv", "pk", 0xFF7C3AED, "Live HD"),
+    PlatformPreset("shoq", "SHOQ", "pk", 0xFF0D9488, "PTCL"),
+    PlatformPreset("vidly", "Vidly.tv", "pk", 0xFFF43F5E, "Cinema"),
     PlatformPreset("aryzap", "ARY ZAP", "pk", 0xFFD97706, "ARY Network"),
-    // Adult 18+
+    PlatformPreset("harpalgeo", "Harpal Geo", "pk", 0xFF1D4ED8, "Geo Drama"),
+    PlatformPreset("iflix", "iflix", "pk", 0xFFEF4444, "Movies"),
+    // Adult 18+ (15)
     PlatformPreset("ullu", "Ullu", "adult", 0xFFE11D48, "18+ Originals"),
     PlatformPreset("altt", "ALTT (ALTBalaji)", "adult", 0xFFDC2626, "18+ Thriller"),
     PlatformPreset("vivamax", "Vivamax", "adult", 0xFFEA580C, "18+ Asian"),
     PlatformPreset("kooku", "Kooku", "adult", 0xFFC026D3, "18+ Web"),
     PlatformPreset("desiflix", "Desiflix", "adult", 0xFFDB2777, "18+ Desi"),
+    PlatformPreset("neonxvip", "NeonX VIP", "adult", 0xFF7C3AED, "18+ VIP"),
+    PlatformPreset("moodx", "MoodX", "adult", 0xFFBE123C, "18+ Mood"),
+    PlatformPreset("hotxvip", "HotX VIP", "adult", 0xFFB91C1C, "18+ Hot"),
+    PlatformPreset("hulchul", "Hulchul", "adult", 0xFFD97706, "18+ Sensual"),
+    PlatformPreset("primeflix", "Prime Flix", "adult", 0xFF0891B2, "18+ Drama"),
+    PlatformPreset("nueflicks", "NueFlicks", "adult", 0xFF059669, "18+ Rom"),
+    PlatformPreset("boomex", "Boomex", "adult", 0xFFDB2777, "18+ Boom"),
+    PlatformPreset("showx", "ShowX", "adult", 0xFF4F46E5, "18+ Special"),
+    PlatformPreset("faphouse", "FapHouse", "adult", 0xFF991B1B, "Adult"),
+    PlatformPreset("adulttime", "Adult Time", "adult", 0xFF581C87, "Adult"),
 )
 
 data class AddonPreset(

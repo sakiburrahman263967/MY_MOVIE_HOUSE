@@ -17,7 +17,11 @@ data class LiveTvUiState(
     val isRefreshing: Boolean = false,
     val allChannels: List<IptvChannel> = emptyList(),
     val categories: List<String> = emptyList(),
+    val categoryCounts: Map<String, Int> = emptyMap(),
+    val playlistNames: List<String> = emptyList(),
+    val playlistCounts: Map<String, Int> = emptyMap(),
     val selectedCategory: String = "All",
+    val selectedPlaylist: String = "All",
     val searchQuery: String = "",
     val playlistCount: Int = 0,
     val error: String? = null,
@@ -30,11 +34,13 @@ data class LiveTvUiState(
                     detectLiveCategory(ch).equals(selectedCategory, ignoreCase = true) ||
                     ch.category.equals(selectedCategory, ignoreCase = true) ||
                     ch.group.equals(selectedCategory, ignoreCase = true)
+                val playlistMatches = selectedPlaylist == "All" ||
+                    (ch.playlistName?.equals(selectedPlaylist, ignoreCase = true) == true)
                 val searchMatches = q.isEmpty() ||
                     ch.name.lowercase().contains(q) ||
                     (ch.group?.lowercase()?.contains(q) == true) ||
                     (ch.playlistName?.lowercase()?.contains(q) == true)
-                catMatches && searchMatches
+                catMatches && playlistMatches && searchMatches
             }
         }
 }
@@ -76,13 +82,31 @@ class LiveTvViewModel(private val repository: HomeRepository = HomeRepository())
                     Triple(ch.await(), c.await(), p.await())
                 }
                 val channels = channelsRes.channels
+
+                val catCounts = linkedMapOf<String, Int>()
+                catCounts["All"] = channels.size
+                for (ch in channels) {
+                    val cat = detectLiveCategory(ch)
+                    catCounts[cat] = (catCounts[cat] ?: 0) + 1
+                }
                 val detectedCats = channels.map { detectLiveCategory(it) }.distinct()
                 val mergedCats = (listOf("All") + (cats + detectedCats)).distinct()
+
+                val plCounts = linkedMapOf<String, Int>()
+                plCounts["All"] = channels.size
+                for (ch in channels) {
+                    val pName = ch.playlistName?.takeIf { it.isNotBlank() } ?: continue
+                    plCounts[pName] = (plCounts[pName] ?: 0) + 1
+                }
+                val plNames = listOf("All") + plCounts.keys.filter { it != "All" }
 
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
                     allChannels = channels,
                     categories = mergedCats,
+                    categoryCounts = catCounts,
+                    playlistNames = plNames,
+                    playlistCounts = plCounts,
                     playlistCount = playlists.size,
                     error = null,
                 )
@@ -113,6 +137,10 @@ class LiveTvViewModel(private val repository: HomeRepository = HomeRepository())
 
     fun selectCategory(cat: String) {
         _uiState.value = _uiState.value.copy(selectedCategory = cat)
+    }
+
+    fun selectPlaylist(playlist: String) {
+        _uiState.value = _uiState.value.copy(selectedPlaylist = playlist)
     }
 
     fun onSearchChanged(query: String) {

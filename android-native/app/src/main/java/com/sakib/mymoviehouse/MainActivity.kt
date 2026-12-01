@@ -22,9 +22,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.google.gson.Gson
 import com.sakib.mymoviehouse.data.local.PrefsStore
 import com.sakib.mymoviehouse.data.model.IptvChannel
 import com.sakib.mymoviehouse.data.model.Meta
+import com.sakib.mymoviehouse.data.model.SubtitleTrack
 import com.sakib.mymoviehouse.ui.AddonsScreen
 import com.sakib.mymoviehouse.ui.DUMMY_VIDEO_URL
 import com.sakib.mymoviehouse.ui.DetailScreen
@@ -57,6 +59,7 @@ class MainActivity : ComponentActivity() {
                 var liveChannelQueue by remember { mutableStateOf<List<IptvChannel>>(emptyList()) }
                 var liveChannelIndex by remember { mutableIntStateOf(0) }
                 var requestedAddonsTab by remember { mutableStateOf<AddonsTab?>(null) }
+                var currentPlayerSubtitles by remember { mutableStateOf<List<SubtitleTrack>>(emptyList()) }
 
                 val navigateToDetail: (Meta) -> Unit = { movie ->
                     val type = movie.type.ifBlank { "movie" }
@@ -96,6 +99,7 @@ class MainActivity : ComponentActivity() {
                                     viewModel = homeViewModel,
                                     onMovieClick = navigateToDetail,
                                     onResumeProgress = { prog ->
+                                        currentPlayerSubtitles = emptyList()
                                         val route = buildString {
                                             append("player?url=").append(Uri.encode(prog.streamUrl))
                                             append("&rawUrl=").append(Uri.encode(prog.rawUrl))
@@ -128,6 +132,7 @@ class MainActivity : ComponentActivity() {
                             composable(AppNavTab.LIVE_TV.route) {
                                 LiveTvScreen(
                                     onPlayChannel = { channel, queue, index ->
+                                        currentPlayerSubtitles = emptyList()
                                         liveChannelQueue = queue
                                         liveChannelIndex = index
                                         val route = buildString {
@@ -157,7 +162,9 @@ class MainActivity : ComponentActivity() {
                             }
 
                             composable(AppNavTab.SETTINGS.route) {
-                                SettingsScreen()
+                                SettingsScreen(
+                                    onOpenLiveTv = { navigateToTab(AppNavTab.LIVE_TV) },
+                                )
                             }
 
                             composable(
@@ -187,7 +194,8 @@ class MainActivity : ComponentActivity() {
                                         navController.popBackStack()
                                         navigateToTab(AppNavTab.SETTINGS)
                                     },
-                                    onPlayStream = { resolved, playTitle, metaObj, episodeLabel ->
+                                    onPlayStream = { resolved, playTitle, metaObj, episodeLabel, subtitles ->
+                                        currentPlayerSubtitles = subtitles
                                         if (resolved.isEmbed) {
                                             val route = "embed?url=${Uri.encode(resolved.playableUrl)}&title=${Uri.encode(playTitle)}"
                                             navController.navigate(route)
@@ -255,10 +263,15 @@ class MainActivity : ComponentActivity() {
                                 val ep = Uri.decode(entry.arguments?.getString("ep") ?: "").ifBlank { null }
                                 val resumeMs = entry.arguments?.getLong("resumeMs") ?: 0L
 
+                                val encodedSubsJson = remember(isLive, currentPlayerSubtitles) {
+                                    if (isLive || currentPlayerSubtitles.isEmpty()) "" else Gson().toJson(currentPlayerSubtitles)
+                                }
+
                                 VideoPlayerScreen(
                                     streamUrl = url,
                                     rawUrl = rawUrl,
                                     headersJson = headersJson,
+                                    subtitlesJson = encodedSubsJson,
                                     title = title,
                                     preferLibVlcInitially = preferLibVlc,
                                     isLiveTv = isLive,
@@ -268,6 +281,10 @@ class MainActivity : ComponentActivity() {
                                     backdropUrl = backdrop,
                                     episodeLabel = ep,
                                     resumePositionMs = resumeMs,
+                                    liveChannels = if (isLive) liveChannelQueue else emptyList(),
+                                    onSelectLiveChannel = if (isLive && liveChannelQueue.isNotEmpty()) {
+                                        { idx -> liveChannelIndex = idx }
+                                    } else null,
                                     onPrevChannel = if (isLive && liveChannelQueue.size > 1) {
                                         {
                                             liveChannelIndex = (liveChannelIndex - 1 + liveChannelQueue.size) % liveChannelQueue.size

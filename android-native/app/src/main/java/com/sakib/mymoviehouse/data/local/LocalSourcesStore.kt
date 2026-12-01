@@ -25,6 +25,7 @@ object LocalSourcesStore {
     private const val KEY_CS_MASTER = "cloudstream_master_v1"
     private const val KEY_IPTV_PLAYLISTS = "iptv_playlists_v1"
     private const val KEY_IPTV_CHANNELS = "iptv_channels_cache_v1"
+    private const val KEY_DIRECT_SOURCES = "direct_providers_enabled_v1"
 
     private val gson = Gson()
     private var prefs: SharedPreferences? = null
@@ -73,11 +74,54 @@ object LocalSourcesStore {
         return updated.firstOrNull { it.id == id }
     }
 
+    fun setAddonEnabled(id: String, enabled: Boolean): List<AddonConfig> {
+        val updated = getAddons().map { if (it.id == id) it.copy(enabled = enabled) else it }
+        saveAddons(updated)
+        return updated
+    }
+
+    fun setAddonsEnabledBatch(ids: Set<String>, enabled: Boolean): List<AddonConfig> {
+        val updated = getAddons().map { if (it.id in ids) it.copy(enabled = enabled) else it }
+        saveAddons(updated)
+        return updated
+    }
+
     fun removeAddon(id: String): Boolean {
         val before = getAddons()
         val updated = before.filterNot { it.id == id && !it.builtin }
         saveAddons(updated)
         return updated.size != before.size
+    }
+
+    // ─── Built-in Direct Providers (MovieBox, Dramachi, BDIX FTP, Adult Scrapers) ───
+    fun getDirectProviderStates(): Map<String, Boolean> {
+        val defaults = DEFAULT_DIRECT_PROVIDERS.associate { it to true }.toMutableMap()
+        val raw = prefs?.getString(KEY_DIRECT_SOURCES, null) ?: return defaults
+        return try {
+            val type = object : TypeToken<Map<String, Boolean>>() {}.type
+            val saved: Map<String, Boolean> = gson.fromJson(raw, type) ?: emptyMap()
+            defaults.putAll(saved)
+            defaults
+        } catch (_: Exception) {
+            defaults
+        }
+    }
+
+    fun isDirectProviderEnabled(id: String): Boolean =
+        getDirectProviderStates()[id] ?: true
+
+    fun setDirectProviderEnabled(id: String, enabled: Boolean): Map<String, Boolean> {
+        val updated = getDirectProviderStates().toMutableMap()
+        updated[id] = enabled
+        prefs?.edit()?.putString(KEY_DIRECT_SOURCES, gson.toJson(updated))?.apply()
+        return updated
+    }
+
+    fun setDirectProvidersEnabledBatch(ids: Set<String>, enabled: Boolean): Map<String, Boolean> {
+        val updated = getDirectProviderStates().toMutableMap()
+        ids.forEach { updated[it] = enabled }
+        prefs?.edit()?.putString(KEY_DIRECT_SOURCES, gson.toJson(updated))?.apply()
+        return updated
     }
 
     // ─── Custom FTP Servers ───
@@ -199,6 +243,21 @@ object LocalSourcesStore {
         prefs?.edit()?.putString(KEY_CS_REPOS, gson.toJson(repos))?.apply()
     }
 
+    fun setCloudStreamPluginsEnabledBatch(pluginKeys: Set<String>, enabled: Boolean): List<CloudStreamRepo> {
+        val updated = getCloudStreamRepos().map { repo ->
+            repo.copy(
+                plugins = repo.plugins.map { plugin ->
+                    val fullId = "cs:${repo.id}:${plugin.pluginKey}"
+                    if (plugin.pluginKey in pluginKeys || fullId in pluginKeys) {
+                        plugin.copy(enabled = enabled)
+                    } else plugin
+                }
+            )
+        }
+        saveCloudStreamRepos(updated)
+        return updated
+    }
+
     // ─── IPTV Playlists & Cached Channels ───
     fun getIptvPlaylists(): List<IptvPlaylist> {
         val raw = prefs?.getString(KEY_IPTV_PLAYLISTS, null) ?: return emptyList()
@@ -236,6 +295,20 @@ object LocalSourcesStore {
             "${trimmed.trimEnd('/')}/manifest.json"
         }
     }
+
+    const val PROVIDER_MOVIEBOX = "direct-moviebox"
+    const val PROVIDER_DRAMACHI = "direct-dramachi"
+    const val PROVIDER_BDIX_FTP = "direct-bdix-ftp"
+    const val PROVIDER_EMBY_SERVERS = "direct-emby"
+    const val PROVIDER_CUSTOM_FTP = "direct-custom-ftp"
+
+    val DEFAULT_DIRECT_PROVIDERS = listOf(
+        PROVIDER_MOVIEBOX,
+        PROVIDER_DRAMACHI,
+        PROVIDER_BDIX_FTP,
+        PROVIDER_EMBY_SERVERS,
+        PROVIDER_CUSTOM_FTP,
+    )
 
     val DEFAULT_ADDONS = listOf(
         AddonConfig(

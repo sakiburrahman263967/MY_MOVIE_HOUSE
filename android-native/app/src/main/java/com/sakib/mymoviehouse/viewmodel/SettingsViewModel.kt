@@ -2,8 +2,17 @@ package com.sakib.mymoviehouse.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.sakib.mymoviehouse.data.local.LocalCloudstreamProxy
 import com.sakib.mymoviehouse.data.local.PrefsStore
+import com.sakib.mymoviehouse.data.model.AddIptvPlaylistRequest
+import com.sakib.mymoviehouse.data.model.AddonHealthItem
+import com.sakib.mymoviehouse.data.model.AddonInfo
 import com.sakib.mymoviehouse.data.model.Catalog
+import com.sakib.mymoviehouse.data.model.CloudStreamPlugin
+import com.sakib.mymoviehouse.data.model.CloudStreamRepo
+import com.sakib.mymoviehouse.data.model.EmbyServerConfig
+import com.sakib.mymoviehouse.data.model.IptvPlaylist
+import com.sakib.mymoviehouse.data.model.ProviderResourceItem
 import com.sakib.mymoviehouse.data.remote.ApiErrorParser
 import com.sakib.mymoviehouse.data.repository.HomeRepository
 import kotlinx.coroutines.async
@@ -13,18 +22,79 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+enum class AdminTab(val label: String) {
+    ADD_IMPORT("Add & Import"),
+    PROVIDERS("Providers & Resources"),
+    INSTALLED_ADDONS("Installed Addons"),
+    LIVE_TV("Live TV"),
+    CLOUDSTREAM("CloudStream"),
+    TMDB("TMDB Settings"),
+    HOME_CATALOG("Home Catalog"),
+}
+
 data class SettingsUiState(
+    val activeTab: AdminTab = AdminTab.ADD_IMPORT,
+    val statusMessage: String? = null,
+    val isStatusError: Boolean = false,
+    val isSubmitting: Boolean = false,
+    // TMDB
     val tmdbKeyInput: String = PrefsStore.getTmdbApiKey(),
     val savedTmdbKey: String = PrefsStore.getTmdbApiKey(),
     val tmdbMessage: String? = null,
     val isTmdbError: Boolean = false,
     val isSavingTmdb: Boolean = false,
+    // Installed Addons
+    val addons: List<AddonInfo> = emptyList(),
+    val addonHealthMap: Map<String, AddonHealthItem> = emptyMap(),
+    val isRefreshingAddons: Boolean = false,
+    // Unified Providers & Resources
+    val providerResources: List<ProviderResourceItem> = emptyList(),
+    val providerSearch: String = "",
+    val providerFilter: String = "all", // all | active | disabled | stremio | bdix | cloudstream
+    // Live TV / IPTV
+    val iptvPlaylists: List<IptvPlaylist> = emptyList(),
+    val iptvChannelCount: Int = 0,
+    val isRefreshingIptv: Boolean = false,
+    // CloudStream & FTP/Emby
+    val csRepos: List<CloudStreamRepo> = emptyList(),
+    val csMasterEnabled: Boolean = true,
+    val expandedRepoId: String? = null,
+    val csPluginSearch: String = "",
+    val loadedCs3Keys: Set<String> = emptySet(),
+    val loadingCs3Key: String? = null,
+    val ftpServers: List<String> = emptyList(),
+    val embyServers: List<EmbyServerConfig> = emptyList(),
+    val localProxyUrl: String = LocalCloudstreamProxy.baseUrl,
+    val isLocalProxyRunning: Boolean = LocalCloudstreamProxy.isRunning,
+    // Home Catalog Sections (grouped accordions, NO 16-item cap)
     val allCatalogs: List<Catalog> = emptyList(),
     val enabledSectionKeys: Set<String> = emptySet(),
+    val expandedCatalogGroups: Set<String> = emptySet(),
+    val catalogSourceFilter: String = "all", // all | tmdb | stremio | cloudstream | adult
     val isLoadingCatalogs: Boolean = false,
     val catalogMessage: String? = null,
     val sectionSearch: String = "",
-)
+) {
+    val filteredProviders: List<ProviderResourceItem>
+        get() {
+            val q = providerSearch.trim().lowercase()
+            return providerResources.filter { item ->
+                val filterOk = when (providerFilter) {
+                    "active" -> item.enabled
+                    "disabled" -> !item.enabled
+                    "stremio" -> item.category == "stremio"
+                    "bdix" -> item.category == "bdix"
+                    "cloudstream" -> item.category == "cloudstream"
+                    else -> true
+                }
+                val searchOk = q.isEmpty() ||
+                    item.name.lowercase().contains(q) ||
+                    item.groupName.lowercase().contains(q) ||
+                    item.description.lowercase().contains(q)
+                filterOk && searchOk
+            }
+        }
+}
 
 class SettingsViewModel(private val repository: HomeRepository = HomeRepository()) : ViewModel() {
 
@@ -40,38 +110,385 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
         loadLocalConfig()
     }
 
+    fun selectAdminTab(tab: AdminTab) {
+        _uiState.value = _uiState.value.copy(activeTab = tab, statusMessage = null, isStatusError = false)
+    }
+
     fun loadLocalConfig() {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoadingCatalogs = true)
             try {
-                val (config, catalogs) = coroutineScope {
+                val (config, catalogs, cs, providers, iptvRes) = coroutineScope {
                     val cfg = async { repository.fetchConfig() }
                     val cats = async { runCatching { repository.fetchAllCatalogDefinitions() }.getOrDefault(emptyList()) }
-                    cfg.await() to cats.await()
+                    val cRes = async { runCatching { repository.fetchCloudStreamRepos() }.getOrNull() }
+                    val pList = async { runCatching { repository.fetchUnifiedProviderResources() }.getOrDefault(emptyList()) }
+                    val iptv = async { runCatching { repository.fetchIptvChannels() }.getOrNull() }
+                    FiveTuple(cfg.await(), cats.await(), cRes.await(), pList.await(), iptv.await())
                 }
+                val hasSaved = PrefsStore.hasSavedHomeSections()
                 val savedSections = PrefsStore.getEnabledHomeSections()
                 val browseable = catalogs.filterNot { it.extraRequired.contains("search") }
-                val effectiveKeys = if (savedSections.isNotEmpty()) {
+                val effectiveKeys = if (hasSaved) {
                     savedSections.toSet()
                 } else {
-                    browseable.take(12).map { it.catalogKey }.toSet()
+                    browseable.filterNot { isAdultCatalogDef(it) }.take(12).map { it.catalogKey }.toSet()
                 }
+                val defaultExpanded = browseable.map { catalogGroupName(it) }.distinct().take(2).toSet()
+
                 _uiState.value = _uiState.value.copy(
                     savedTmdbKey = config.tmdbApiKey.orEmpty(),
                     tmdbKeyInput = config.tmdbApiKey.orEmpty(),
+                    addons = repository.fetchAddons(),
+                    providerResources = providers,
+                    iptvPlaylists = repository.fetchIptvPlaylists(),
+                    iptvChannelCount = iptvRes?.total ?: 0,
+                    csRepos = cs?.repos ?: emptyList(),
+                    csMasterEnabled = cs?.masterEnabled ?: true,
+                    loadedCs3Keys = repository.getLoadedCs3Keys(),
+                    ftpServers = repository.fetchFtpServers(),
+                    embyServers = repository.fetchEmbyServers(),
+                    localProxyUrl = LocalCloudstreamProxy.baseUrl,
+                    isLocalProxyRunning = LocalCloudstreamProxy.isRunning,
                     allCatalogs = browseable,
                     enabledSectionKeys = effectiveKeys,
+                    expandedCatalogGroups = defaultExpanded,
                     isLoadingCatalogs = false,
                 )
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(
                     isLoadingCatalogs = false,
-                    catalogMessage = ApiErrorParser.format(e, "Could not load catalogs"),
+                    catalogMessage = ApiErrorParser.format(e, "Could not load configuration"),
                 )
             }
         }
     }
 
+    private data class FiveTuple<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
+
+    // ─── Add & Import + Installed Addons ───
+    fun installAddon(url: String, name: String? = null) {
+        val clean = url.trim()
+        if (clean.isBlank()) {
+            _uiState.value = _uiState.value.copy(statusMessage = "Enter a Stremio/Nuvio manifest URL.", isStatusError = true)
+            return
+        }
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isSubmitting = true, statusMessage = null, isStatusError = false)
+            try {
+                val installed = repository.addAddon(clean, name)
+                val providers = repository.fetchUnifiedProviderResources()
+                _uiState.value = _uiState.value.copy(
+                    isSubmitting = false,
+                    addons = repository.fetchAddons(),
+                    providerResources = providers,
+                    statusMessage = "Installed addon: ${installed.name}",
+                    isStatusError = false,
+                )
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    isSubmitting = false,
+                    statusMessage = ApiErrorParser.format(e, "Addon install failed"),
+                    isStatusError = true,
+                )
+            }
+        }
+    }
+
+    fun toggleAddon(id: String) {
+        runCatching { repository.toggleAddon(id) }
+        refreshProviderSnapshot()
+    }
+
+    fun removeAddon(id: String) {
+        repository.removeAddon(id)
+        refreshProviderSnapshot("Addon removed.")
+    }
+
+    fun refreshAddonsHealth() {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isRefreshingAddons = true)
+            try {
+                val updated = repository.refreshAddons()
+                val health = repository.fetchAddonsHealth()
+                _uiState.value = _uiState.value.copy(
+                    isRefreshingAddons = false,
+                    addons = updated,
+                    addonHealthMap = health.associateBy { it.id },
+                    statusMessage = "Refreshed ${updated.size} addons directly from device.",
+                    isStatusError = false,
+                )
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    isRefreshingAddons = false,
+                    statusMessage = ApiErrorParser.format(e, "Addon refresh failed"),
+                    isStatusError = true,
+                )
+            }
+        }
+    }
+
+    // ─── Providers & Resources (Unified Toggle + Bulk ON/OFF) ───
+    fun onProviderSearchChanged(q: String) {
+        _uiState.value = _uiState.value.copy(providerSearch = q)
+    }
+
+    fun setProviderFilter(filter: String) {
+        _uiState.value = _uiState.value.copy(providerFilter = filter)
+    }
+
+    fun toggleProviderResource(item: ProviderResourceItem) {
+        repository.toggleProviderResource(item)
+        refreshProviderSnapshot()
+    }
+
+    fun turnOnAllShownProviders() {
+        val shown = _uiState.value.filteredProviders
+        repository.setProviderResourcesBatch(shown, enabled = true)
+        refreshProviderSnapshot("Turned ON ${shown.size} shown sources.")
+    }
+
+    fun turnOffAllShownProviders() {
+        val shown = _uiState.value.filteredProviders
+        repository.setProviderResourcesBatch(shown, enabled = false)
+        refreshProviderSnapshot("Turned OFF ${shown.size} shown sources.")
+    }
+
+    private fun refreshProviderSnapshot(message: String? = null) {
+        viewModelScope.launch {
+            val providers = runCatching { repository.fetchUnifiedProviderResources() }
+                .getOrDefault(_uiState.value.providerResources)
+            _uiState.value = _uiState.value.copy(
+                addons = repository.fetchAddons(),
+                csRepos = repository.fetchCloudStreamRepos().repos,
+                providerResources = providers,
+                statusMessage = message,
+                isStatusError = false,
+            )
+        }
+    }
+
+    // ─── Live TV & IPTV Management ───
+    fun refreshIptvChannels() {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isRefreshingIptv = true)
+            try {
+                val res = repository.refreshIptvChannels()
+                _uiState.value = _uiState.value.copy(
+                    isRefreshingIptv = false,
+                    iptvPlaylists = res.playlists,
+                    iptvChannelCount = res.count,
+                    statusMessage = "Refreshed ${res.count} Live TV channels.",
+                    isStatusError = false,
+                )
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    isRefreshingIptv = false,
+                    statusMessage = ApiErrorParser.format(e, "IPTV refresh failed"),
+                    isStatusError = true,
+                )
+            }
+        }
+    }
+
+    fun addIptvPlaylist(request: AddIptvPlaylistRequest) {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isSubmitting = true, statusMessage = null, isStatusError = false)
+            try {
+                val pls = repository.addIptvPlaylist(request)
+                val ch = repository.fetchIptvChannels()
+                _uiState.value = _uiState.value.copy(
+                    isSubmitting = false,
+                    iptvPlaylists = pls,
+                    iptvChannelCount = ch.total,
+                    statusMessage = "Loaded playlist \"${request.name}\" (${ch.total} channels active).",
+                    isStatusError = false,
+                )
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    isSubmitting = false,
+                    statusMessage = ApiErrorParser.format(e, "Failed to add playlist"),
+                    isStatusError = true,
+                )
+            }
+        }
+    }
+
+    fun toggleIptvPlaylist(id: String) {
+        viewModelScope.launch {
+            runCatching {
+                val pls = repository.toggleIptvPlaylist(id)
+                val ch = repository.fetchIptvChannels()
+                _uiState.value = _uiState.value.copy(iptvPlaylists = pls, iptvChannelCount = ch.total)
+            }
+        }
+    }
+
+    fun removeIptvPlaylist(id: String) {
+        viewModelScope.launch {
+            runCatching {
+                val pls = repository.removeIptvPlaylist(id)
+                val ch = repository.fetchIptvChannels()
+                _uiState.value = _uiState.value.copy(
+                    iptvPlaylists = pls,
+                    iptvChannelCount = ch.total,
+                    statusMessage = "IPTV playlist removed.",
+                    isStatusError = false,
+                )
+            }
+        }
+    }
+
+    // ─── CloudStream + FTP + Emby Management ───
+    fun toggleCloudStreamMaster() {
+        val res = repository.toggleCloudStreamMaster()
+        _uiState.value = _uiState.value.copy(
+            csMasterEnabled = res.masterEnabled ?: !_uiState.value.csMasterEnabled,
+        )
+    }
+
+    fun addCloudStreamRepo(url: String) {
+        val clean = url.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isSubmitting = true, statusMessage = null, isStatusError = false)
+            try {
+                val res = repository.addCloudStreamRepo(clean)
+                val providers = repository.fetchUnifiedProviderResources()
+                _uiState.value = _uiState.value.copy(
+                    isSubmitting = false,
+                    csRepos = res.repos ?: repository.fetchCloudStreamRepos().repos,
+                    providerResources = providers,
+                    statusMessage = "Added CloudStream Repo: ${res.repo?.name ?: "Repository"}",
+                    isStatusError = false,
+                )
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    isSubmitting = false,
+                    statusMessage = ApiErrorParser.format(e, "Add CloudStream repo failed"),
+                    isStatusError = true,
+                )
+            }
+        }
+    }
+
+    fun toggleCloudStreamRepo(repoId: String) {
+        repository.toggleCloudStreamRepo(repoId).repos?.let {
+            _uiState.value = _uiState.value.copy(csRepos = it)
+        }
+        refreshProviderSnapshot()
+    }
+
+    fun removeCloudStreamRepo(repoId: String) {
+        val res = repository.removeCloudStreamRepo(repoId)
+        _uiState.value = _uiState.value.copy(csRepos = res.repos ?: emptyList())
+        refreshProviderSnapshot("Repository removed.")
+    }
+
+    fun toggleExpandedRepo(repoId: String) {
+        _uiState.value = _uiState.value.copy(
+            expandedRepoId = if (_uiState.value.expandedRepoId == repoId) null else repoId
+        )
+    }
+
+    fun onCsPluginSearchChanged(q: String) {
+        _uiState.value = _uiState.value.copy(csPluginSearch = q)
+    }
+
+    fun toggleCloudStreamPlugin(repoId: String, pluginKey: String) {
+        repository.toggleCloudStreamPlugin(repoId, pluginKey).repos?.let {
+            _uiState.value = _uiState.value.copy(csRepos = it)
+        }
+        refreshProviderSnapshot()
+    }
+
+    fun enableAllCloudStreamPlugins(repoId: String) {
+        repository.enableAllCloudStreamPlugins(repoId).repos?.let {
+            _uiState.value = _uiState.value.copy(csRepos = it)
+        }
+        refreshProviderSnapshot()
+    }
+
+    fun disableAllCloudStreamPlugins(repoId: String) {
+        repository.disableAllCloudStreamPlugins(repoId).repos?.let {
+            _uiState.value = _uiState.value.copy(csRepos = it)
+        }
+        refreshProviderSnapshot()
+    }
+
+    fun setAllCloudStreamPluginsGlobally(enabled: Boolean) {
+        repository.setAllCloudStreamPluginsGlobally(enabled).repos?.let {
+            _uiState.value = _uiState.value.copy(csRepos = it)
+        }
+        refreshProviderSnapshot(if (enabled) "All CloudStream extensions enabled." else "All CloudStream extensions disabled.")
+    }
+
+    fun installOrUnloadCs3Plugin(plugin: CloudStreamPlugin) {
+        val key = plugin.pluginKey
+        if (_uiState.value.loadedCs3Keys.contains(key)) {
+            repository.unloadCs3Plugin(key)
+            _uiState.value = _uiState.value.copy(
+                loadedCs3Keys = repository.getLoadedCs3Keys(),
+                statusMessage = "Unloaded .cs3 extension: ${plugin.name}",
+                isStatusError = false,
+            )
+            return
+        }
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(loadingCs3Key = key, statusMessage = null, isStatusError = false)
+            val info = repository.loadCs3Plugin(plugin)
+            _uiState.value = _uiState.value.copy(
+                loadingCs3Key = null,
+                loadedCs3Keys = repository.getLoadedCs3Keys(),
+                statusMessage = if (info.error == null) {
+                    "Loaded .cs3 via DexClassLoader: ${info.name} (${info.apiCount} providers)"
+                } else {
+                    "${info.name}: ${info.error}"
+                },
+                isStatusError = info.error != null,
+            )
+        }
+    }
+
+    fun addFtpServer(url: String) {
+        if (url.isBlank()) return
+        _uiState.value = _uiState.value.copy(
+            ftpServers = repository.addFtpServer(url),
+            statusMessage = "Custom FTP server added locally.",
+            isStatusError = false,
+        )
+    }
+
+    fun removeFtpServer(url: String) {
+        _uiState.value = _uiState.value.copy(
+            ftpServers = repository.removeFtpServer(url),
+            statusMessage = "FTP server removed.",
+            isStatusError = false,
+        )
+    }
+
+    fun addEmbyServer(name: String, serverUrl: String, apiKey: String, username: String, password: String) {
+        if (serverUrl.isBlank()) return
+        _uiState.value = _uiState.value.copy(
+            embyServers = repository.addEmbyServer(name, serverUrl, apiKey, username, password),
+            statusMessage = "Emby server saved locally.",
+            isStatusError = false,
+        )
+    }
+
+    fun toggleEmbyServer(id: String) {
+        _uiState.value = _uiState.value.copy(embyServers = repository.toggleEmbyServer(id))
+    }
+
+    fun removeEmbyServer(id: String) {
+        _uiState.value = _uiState.value.copy(
+            embyServers = repository.removeEmbyServer(id),
+            statusMessage = "Emby server removed.",
+            isStatusError = false,
+        )
+    }
+
+    // ─── TMDB Configuration ───
     fun onTmdbKeyChanged(value: String) {
         _uiState.value = _uiState.value.copy(tmdbKeyInput = value, tmdbMessage = null, isTmdbError = false)
     }
@@ -105,27 +522,63 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
         }
     }
 
+    // ─── Home Catalog Grouped Accordions (NO 16-item cap!) ───
     fun onSectionSearchChanged(query: String) {
         _uiState.value = _uiState.value.copy(sectionSearch = query)
     }
 
+    fun setCatalogSourceFilter(filter: String) {
+        _uiState.value = _uiState.value.copy(catalogSourceFilter = filter)
+    }
+
+    fun toggleCatalogGroupExpanded(groupName: String) {
+        val current = _uiState.value.expandedCatalogGroups.toMutableSet()
+        if (!current.add(groupName)) current.remove(groupName)
+        _uiState.value = _uiState.value.copy(expandedCatalogGroups = current)
+    }
+
+    fun expandAllCatalogGroups() {
+        val allGroups = _uiState.value.allCatalogs.map { catalogGroupName(it) }.toSet()
+        _uiState.value = _uiState.value.copy(expandedCatalogGroups = allGroups)
+    }
+
+    fun collapseAllCatalogGroups() {
+        _uiState.value = _uiState.value.copy(expandedCatalogGroups = emptySet())
+    }
+
+    fun toggleCatalogGroupSelection(groupName: String) {
+        val groupKeys = _uiState.value.allCatalogs
+            .filter { catalogGroupName(it) == groupName }
+            .map { it.catalogKey }
+        val updated = _uiState.value.enabledSectionKeys.toMutableSet()
+        val allActive = groupKeys.isNotEmpty() && groupKeys.all { updated.contains(it) }
+        if (allActive) {
+            updated.removeAll(groupKeys.toSet())
+        } else {
+            updated.addAll(groupKeys)
+        }
+        persistSections(updated)
+    }
+
     fun toggleCatalogSection(key: String) {
         val updated = _uiState.value.enabledSectionKeys.toMutableSet()
-        if (updated.contains(key)) {
+        if (!updated.add(key)) {
             updated.remove(key)
-        } else {
-            if (updated.size >= 16) {
-                _uiState.value = _uiState.value.copy(catalogMessage = "Max 16 home sections recommended.")
-                return
-            }
-            updated.add(key)
         }
         persistSections(updated)
     }
 
     fun resetDefaultSections() {
-        val defaults = _uiState.value.allCatalogs.take(12).map { it.catalogKey }.toSet()
+        val defaults = _uiState.value.allCatalogs
+            .filterNot { isAdultCatalogDef(it) }
+            .take(12)
+            .map { it.catalogKey }
+            .toSet()
         persistSections(defaults)
+    }
+
+    fun disableAllSections() {
+        persistSections(emptySet())
     }
 
     private fun persistSections(keys: Set<String>) {
@@ -141,4 +594,19 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
     fun setPreferredAudio(a: String) = PrefsStore.setPreferredAudio(a)
     fun clearWatchlist() = PrefsStore.clearWatchlist()
     fun clearContinueWatching() = PrefsStore.clearWatchProgress()
+
+    companion object {
+        fun catalogGroupName(cat: Catalog): String {
+            return cat.groupName?.takeIf { it.isNotBlank() }
+                ?: cat.addonName?.takeIf { it.isNotBlank() }
+                ?: "Other Sources"
+        }
+
+        fun isAdultCatalogDef(cat: Catalog): Boolean {
+            val hay = "${cat.addonId.orEmpty()} ${cat.addonName.orEmpty()} ${cat.name} ${cat.id}".lowercase()
+            return cat.genres.any { it.contains("adult", true) || it.contains("nsfw", true) } ||
+                Regex("cxxx|adult|porn|xvideo|xnxx|jav|hentai|cam4|eporner|xhamster|perverzija|film1k|aznude|desisins|actionview|erotic")
+                    .containsMatchIn(hay)
+        }
+    }
 }

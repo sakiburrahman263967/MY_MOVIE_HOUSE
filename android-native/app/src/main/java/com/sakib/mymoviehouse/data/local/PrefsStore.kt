@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.sakib.mymoviehouse.data.model.Meta
+import com.sakib.mymoviehouse.data.model.PlatformPreset
 import com.sakib.mymoviehouse.data.model.WatchProgress
 import com.sakib.mymoviehouse.data.remote.TmdbClient
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,8 +17,8 @@ import kotlinx.coroutines.flow.asStateFlow
  * - TMDB v3 API key
  * - Watchlist (Library)
  * - Continue Watching progress
- * - Home catalog section preferences & playback defaults
- * - Recent searches
+ * - Home catalog section preferences & custom streaming platforms
+ * - Playback defaults & recent searches
  */
 object PrefsStore {
 
@@ -29,6 +30,7 @@ object PrefsStore {
     private const val KEY_RECENT_SEARCHES = "recent_searches_json"
     private const val KEY_PREF_QUALITY = "preferred_quality"
     private const val KEY_PREF_AUDIO = "preferred_audio_lang"
+    private const val KEY_CUSTOM_PLATFORMS = "custom_streaming_platforms_json"
 
     private val gson = Gson()
     private var prefs: SharedPreferences? = null
@@ -51,6 +53,9 @@ object PrefsStore {
     private val _preferredAudio = MutableStateFlow("auto")
     val preferredAudio: StateFlow<String> = _preferredAudio.asStateFlow()
 
+    private val _customPlatforms = MutableStateFlow<List<PlatformPreset>>(emptyList())
+    val customPlatforms: StateFlow<List<PlatformPreset>> = _customPlatforms.asStateFlow()
+
     fun init(context: Context) {
         if (prefs != null) return
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -64,6 +69,7 @@ object PrefsStore {
         _recentSearches.value = loadRecentSearches(sp)
         _preferredQuality.value = sp.getString(KEY_PREF_QUALITY, "auto") ?: "auto"
         _preferredAudio.value = sp.getString(KEY_PREF_AUDIO, "auto") ?: "auto"
+        _customPlatforms.value = loadCustomPlatforms(sp)
 
         LocalSourcesStore.init(context.applicationContext)
     }
@@ -76,6 +82,37 @@ object PrefsStore {
         _tmdbApiKey.value = clean
         prefs?.edit()?.putString(KEY_TMDB_API_KEY, clean)?.apply()
         return clean
+    }
+
+    // ─── Custom Streaming Platforms ───
+    fun getCustomPlatforms(): List<PlatformPreset> = _customPlatforms.value
+
+    fun addCustomPlatform(
+        name: String,
+        category: String,
+        badge: String,
+        accentHex: Long = 0xFF2563EB,
+    ): PlatformPreset? {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) return null
+        val created = PlatformPreset(
+            id = "custom-${System.currentTimeMillis()}",
+            name = cleanName,
+            category = category.ifBlank { "global" },
+            accentHex = accentHex,
+            badge = badge.trim().ifBlank { "Custom" },
+            isCustom = true,
+        )
+        val updated = listOf(created) + _customPlatforms.value
+        _customPlatforms.value = updated
+        prefs?.edit()?.putString(KEY_CUSTOM_PLATFORMS, gson.toJson(updated))?.apply()
+        return created
+    }
+
+    fun removeCustomPlatform(id: String) {
+        val updated = _customPlatforms.value.filterNot { it.id == id }
+        _customPlatforms.value = updated
+        prefs?.edit()?.putString(KEY_CUSTOM_PLATFORMS, gson.toJson(updated))?.apply()
     }
 
     // ─── Watchlist (Library) ───
@@ -141,6 +178,8 @@ object PrefsStore {
     }
 
     // ─── Home Catalog Section Keys ───
+    fun hasSavedHomeSections(): Boolean = prefs?.contains(KEY_HOME_SECTIONS) == true
+
     fun getEnabledHomeSections(): List<String> {
         val raw = prefs?.getString(KEY_HOME_SECTIONS, null) ?: return emptyList()
         return try {
@@ -153,6 +192,10 @@ object PrefsStore {
 
     fun setEnabledHomeSections(keys: List<String>) {
         prefs?.edit()?.putString(KEY_HOME_SECTIONS, gson.toJson(keys))?.apply()
+    }
+
+    fun clearEnabledHomeSections() {
+        prefs?.edit()?.remove(KEY_HOME_SECTIONS)?.apply()
     }
 
     // ─── Playback Defaults ───
@@ -190,6 +233,16 @@ object PrefsStore {
         val raw = sp.getString(KEY_RECENT_SEARCHES, null) ?: return emptyList()
         return try {
             val type = object : TypeToken<List<String>>() {}.type
+            gson.fromJson(raw, type) ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun loadCustomPlatforms(sp: SharedPreferences): List<PlatformPreset> {
+        val raw = sp.getString(KEY_CUSTOM_PLATFORMS, null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<PlatformPreset>>() {}.type
             gson.fromJson(raw, type) ?: emptyList()
         } catch (_: Exception) {
             emptyList()

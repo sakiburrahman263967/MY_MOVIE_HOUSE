@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -75,7 +76,7 @@ fun LiveTvScreen(
             .fillMaxSize()
             .statusBarsPadding()
             .padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(11.dp),
     ) {
         // Header
         Row(
@@ -188,15 +189,17 @@ fun LiveTvScreen(
             )
         }
 
-        // Category Filter Pills
+        // Category Filter Pills WITH Live Counts
         val categories = state.categories.ifEmpty { listOf("All") }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(categories, key = { it }) { cat ->
+            items(categories, key = { "cat_$it" }) { cat ->
                 val selected = state.selectedCategory.equals(cat, ignoreCase = true)
+                val count = state.categoryCounts[cat] ?: 0
+                val label = "$cat ($count)"
                 if (selected) {
                     AccentPillButton(onClick = { viewModel.selectCategory(cat) }) {
                         Text(
-                            text = cat,
+                            text = label,
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
@@ -206,12 +209,47 @@ fun LiveTvScreen(
                 } else {
                     GlassPillButton(onClick = { viewModel.selectCategory(cat) }) {
                         Text(
-                            text = cat,
+                            text = label,
                             color = GlassColors.TextSecondary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                         )
+                    }
+                }
+            }
+        }
+
+        // PLAYLISTS: Filter Row (when multiple playlists or >1 entries including All)
+        if (state.playlistNames.size > 1) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "PLAYLISTS:",
+                    color = GlassColors.TextTertiary,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(state.playlistNames, key = { "pl_$it" }) { pl ->
+                        val selected = state.selectedPlaylist.equals(pl, ignoreCase = true)
+                        val count = state.playlistCounts[pl] ?: 0
+                        val label = "$pl ($count)"
+                        GlassPillButton(
+                            onClick = { viewModel.selectPlaylist(pl) },
+                            containerColor = if (selected) GlassColors.AccentCyan.copy(alpha = 0.25f) else GlassColors.GlassFill,
+                            borderColor = if (selected) GlassColors.AccentCyan else GlassColors.GlassBorder,
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) Color.White else GlassColors.TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -246,9 +284,9 @@ fun LiveTvScreen(
                             Text("No Live Channels Found", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                             Text(
                                 text = if (state.allChannels.isEmpty()) {
-                                    "Add an M3U playlist or Xtream Codes account in Addons -> IPTV Playlists to stream Live TV."
+                                    "Add an M3U playlist or Xtream Codes account in Settings -> Live TV to stream channels."
                                 } else {
-                                    "No channels match your current category or search filter."
+                                    "No channels match your current category, playlist, or search filter."
                                 },
                                 color = GlassColors.TextSecondary,
                                 fontSize = 12.sp,
@@ -268,7 +306,7 @@ fun LiveTvScreen(
             }
             else -> {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 148.dp),
+                    columns = GridCells.Adaptive(minSize = 152.dp),
                     modifier = Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -381,6 +419,28 @@ private fun LiveChannelCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(start = 6.dp),
+                    )
+                }
+            }
+
+            AccentPillButton(
+                onClick = onClick,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = "Watch Live",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(start = 4.dp),
                     )
                 }
             }
