@@ -388,10 +388,10 @@ fun SettingsScreen(
                             )
                             AccentPillButton(
                                 onClick = { viewModel.saveAndVerifyTmdbKey() },
-                                enabled = !state.isSavingTmdb && state.tmdbKeyInput.isNotBlank(),
+                                enabled = !state.isSavingTmdb,
                             ) {
                                 Text(
-                                    text = if (state.isSavingTmdb) "Verifying..." else "Save & Verify TMDB Key",
+                                    text = if (state.isSavingTmdb) "Verifying..." else if (state.tmdbKeyInput.isBlank()) "Clear Key" else "Save & Verify TMDB Key",
                                     color = Color.White,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,

@@ -1618,11 +1618,40 @@ export class AddonManager {
               'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
               'Referer': 'https://www.film1k.com/'
             }
-          }, 6000);
+          }, 7000);
           const html = await res.text();
+
+          const mp4Matches = [...html.matchAll(/https?:\/\/[^"'\s<>]+\.mp4/gi)].map(m => m[0]);
+          const m3u8Match = html.match(/https?:\/\/[^"'\s<>]+\.m3u8/i);
+
+          if (m3u8Match) {
+            streams.push({
+              addonId: 'cloudstream-Film1K',
+              addonName: '[CloudStream] Film1K',
+              name: '[Film1K] Direct HLS ⚡',
+              title: `${cached?.name || 'Film1K Movie'}\n⚡ Fast Direct Stream (HLS)\n💾 Stream`,
+              url: m3u8Match[0],
+              behaviorHints: { notWebReady: false }
+            });
+          }
+          if (mp4Matches.length > 0) {
+            const hdMp4 = mp4Matches.find(m => /hd|1080|720/i.test(m)) || mp4Matches[0];
+            const proxiedUrl = `/api/proxy/stream?url=${encodeURIComponent(hdMp4)}&headers=${encodeURIComponent(JSON.stringify({'Referer': 'https://www.film1k.com/'}))}`;
+            streams.push({
+              addonId: 'cloudstream-Film1K',
+              addonName: '[CloudStream] Film1K',
+              name: '[Film1K] 1080p HD MP4 Direct ⚡',
+              title: `${cached?.name || 'Film1K Movie'}\nDirect High Quality MP4\n💾 MP4 HD`,
+              url: proxiedUrl,
+              externalUrl: hdMp4,
+              behaviorHints: { notWebReady: false }
+            });
+          }
+
           const iframeMatch = html.match(/<iframe[^>]*data-litespeed-src=["']([^"']+)["']/i) || html.match(/<iframe[^>]*src=["']([^"']+)["']/i);
-          if (iframeMatch) {
-            const embedUrl = iframeMatch[1];
+          const embedUrl = iframeMatch ? iframeMatch[1] : null;
+
+          if (embedUrl) {
             streams.push({
               addonId: 'cloudstream-Film1K',
               addonName: '[CloudStream] Film1K',
@@ -1648,6 +1677,36 @@ export class AddonManager {
                       name: '[Film1K] Mirror ⚡ Embed',
                       title: `${cached?.name || 'Film1K Movie'}\n⚡ Film1K Fast Mirror Stream\n💾 Full HD`,
                       url: det.embed_frame_url,
+                      behaviorHints: { notWebReady: false }
+                    });
+                  }
+                  if (det.video_url || det.file || det.url) {
+                    streams.push({
+                      addonId: 'cloudstream-Film1K',
+                      addonName: '[CloudStream] Film1K Mirror Direct',
+                      name: '[Film1K] Mirror Direct ⚡',
+                      title: `${cached?.name || 'Film1K Movie'}\n⚡ Direct Mirror Video\n💾 HD`,
+                      url: det.video_url || det.file || det.url,
+                      behaviorHints: { notWebReady: false }
+                    });
+                  }
+                }
+              } catch {}
+
+              try {
+                const embRes = await fetchWithTimeout(embedUrl, {
+                  headers: { 'User-Agent': 'Mozilla/5.0', 'Referer': pageUrl }
+                }, 4000);
+                if (embRes.ok) {
+                  const embHtml = await embRes.text();
+                  const embMp4s = [...embHtml.matchAll(/https?:\/\/[^"'\s<>]+\.mp4/gi)].map(m => m[0]);
+                  if (embMp4s.length > 0) {
+                    streams.push({
+                      addonId: 'cloudstream-Film1K',
+                      addonName: '[CloudStream] Film1K Embed MP4',
+                      name: '[Film1K] Embed MP4 Direct ⚡',
+                      title: `${cached?.name || 'Film1K Movie'}\n⚡ Direct MP4 from Embed\n💾 HD`,
+                      url: embMp4s[0],
                       behaviorHints: { notWebReady: false }
                     });
                   }

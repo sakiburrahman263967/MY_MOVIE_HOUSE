@@ -539,9 +539,12 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
     fun saveAndVerifyTmdbKey() {
         val key = _uiState.value.tmdbKeyInput.trim()
         if (key.isBlank()) {
+            PrefsStore.setTmdbApiKey("")
             _uiState.value = _uiState.value.copy(
-                tmdbMessage = "Please enter a TMDB v3 API key.",
-                isTmdbError = true,
+                savedTmdbKey = "",
+                tmdbKeyInput = "",
+                tmdbMessage = "TMDB key cleared. App runs independently on addons.",
+                isTmdbError = false,
             )
             return
         }

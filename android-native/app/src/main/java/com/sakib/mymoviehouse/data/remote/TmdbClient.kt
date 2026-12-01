@@ -47,7 +47,7 @@ class TmdbClient {
     private val personCache = ConcurrentHashMap<String, PersonCreditsResponse>()
 
     private val apiKey: String
-        get() = PrefsStore.getTmdbApiKey().ifBlank { DEFAULT_TMDB_API_KEY }
+        get() = PrefsStore.getTmdbApiKey().trim()
 
     private val catalogDefs = listOf(
         TmdbCatalogDef("tmdb_trending_movies", "movie", "TMDB Trending Movies", "/trending/movie/week"),
@@ -179,12 +179,14 @@ class TmdbClient {
     }
 
     suspend fun fetchHomeCatalogs(): List<Catalog> = coroutineScope {
+        if (apiKey.isBlank()) return@coroutineScope emptyList()
         catalogDefs.map { def ->
             async { fetchCatalogDef(def, 1) }
         }.awaitAll().filterNotNull()
     }
 
     suspend fun discoverForCloudStream(isTv: Boolean, queryParams: String): List<Meta> {
+        if (apiKey.isBlank()) return emptyList()
         return try {
             val media = if (isTv) "tv" else "movie"
             val url = "$TMDB_BASE/discover/$media?$queryParams&api_key=$apiKey"
@@ -197,6 +199,7 @@ class TmdbClient {
     }
 
     private suspend fun fetchCatalogDef(def: TmdbCatalogDef, page: Int): Catalog? {
+        if (apiKey.isBlank()) return null
         return try {
             val sep = if (def.path.contains("?")) "&" else "?"
             val url = "$TMDB_BASE${def.path}${sep}api_key=$apiKey&page=${page.coerceAtLeast(1)}"
@@ -223,6 +226,7 @@ class TmdbClient {
         category: String? = null,
         platformId: String? = null,
     ): List<Meta> = coroutineScope {
+        if (apiKey.isBlank()) return@coroutineScope emptyList()
         val normKey = platformName.lowercase().trim()
         val optId = platformId.orEmpty().lowercase().trim()
         val cat = category.orEmpty().lowercase().trim()
@@ -323,6 +327,7 @@ class TmdbClient {
     }
 
     suspend fun fetchMeta(type: String, rawId: String): Meta? {
+        if (apiKey.isBlank()) return null
         val cacheKey = "$type:$rawId:$apiKey"
         metaCache[cacheKey]?.let { return it }
 
@@ -402,6 +407,7 @@ class TmdbClient {
     }
 
     suspend fun fetchSimilar(type: String, rawId: String): List<Meta> = coroutineScope {
+        if (apiKey.isBlank()) return@coroutineScope emptyList()
         val numericId = resolveNumericTmdbId(type, rawId) ?: return@coroutineScope emptyList()
         val isTv = type == "series" || type == "tv"
         val tmdbType = if (isTv) "tv" else "movie"
@@ -431,6 +437,7 @@ class TmdbClient {
     }
 
     suspend fun fetchPersonCredits(nameOrId: String): PersonCreditsResponse = coroutineScope {
+        if (apiKey.isBlank()) return@coroutineScope PersonCreditsResponse()
         val clean = nameOrId.trim()
         if (clean.isBlank()) return@coroutineScope PersonCreditsResponse()
 
@@ -500,6 +507,7 @@ class TmdbClient {
     }
 
     suspend fun fetchSeasonEpisodes(type: String, rawId: String, seasonNumber: Int): List<Episode> {
+        if (apiKey.isBlank()) return emptyList()
         val numericId = resolveNumericTmdbId(type, rawId) ?: return emptyList()
         val url = "$TMDB_BASE/tv/$numericId/season/$seasonNumber?api_key=$apiKey"
         val data = HttpClients.getJson<JsonObject>(url) ?: return emptyList()
@@ -526,6 +534,7 @@ class TmdbClient {
     }
 
     suspend fun search(query: String): List<Meta> {
+        if (apiKey.isBlank()) return emptyList()
         val url = "$TMDB_BASE/search/multi?api_key=$apiKey&query=${enc(query.trim())}"
         val data = HttpClients.getJson<JsonObject>(url) ?: return emptyList()
         val results = data.getAsJsonArray("results") ?: return emptyList()
@@ -588,6 +597,7 @@ class TmdbClient {
         clean.toIntOrNull()?.let { return it }
 
         if (clean.startsWith("tt")) {
+            if (apiKey.isBlank()) return null
             val url = "$TMDB_BASE/find/$clean?api_key=$apiKey&external_source=imdb_id"
             val data = HttpClients.getJson<JsonObject>(url) ?: return null
             val key = if (type == "series" || type == "tv") "tv_results" else "movie_results"
@@ -612,6 +622,5 @@ class TmdbClient {
 
     companion object {
         private const val TMDB_BASE = "https://api.themoviedb.org/3"
-        const val DEFAULT_TMDB_API_KEY = "cc193f87c2fc2ca5dd68011aa92830aa"
     }
 }

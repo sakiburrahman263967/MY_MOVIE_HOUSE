@@ -289,6 +289,38 @@ object StreamUrlResolver {
         )
     }
 
+    /**
+     * Strict sort for Resource/Streams Box:
+     * 1. Selected first
+     * 2. Quality (High to Low: 4K > 1080p > 720p > SD)
+     * 3. Size (Largest to Smallest)
+     * 4. Reliable direct sources
+     */
+    fun sortStreamsForResourceBox(
+        list: List<ResolvedStream>,
+        selectedUrl: String? = null,
+    ): List<ResolvedStream> {
+        return list.distinctBy { it.playableUrl }.sortedWith(
+            compareByDescending<ResolvedStream> { selectedUrl != null && it.playableUrl == selectedUrl }
+                .thenByDescending { resolutionRank(it.qualityBadge) }
+                .thenByDescending { parseSizeBytes(it.sizeBadge) }
+                .thenByDescending { it.isCustomFtp || it.isEmby }
+                .thenBy { it.isEmbed }
+        )
+    }
+
+    fun parseSizeBytes(sizeBadge: String?): Long {
+        if (sizeBadge.isNullOrBlank()) return 0L
+        val clean = sizeBadge.trim().uppercase()
+        val num = clean.replace(Regex("[^0-9.]"), "").toDoubleOrNull() ?: return 0L
+        return when {
+            clean.contains("GB") -> (num * 1024.0 * 1024.0 * 1024.0).toLong()
+            clean.contains("MB") -> (num * 1024.0 * 1024.0).toLong()
+            clean.contains("KB") -> (num * 1024.0).toLong()
+            else -> num.toLong()
+        }
+    }
+
     private fun resolutionRank(quality: String): Int = when {
         quality.contains("4K") || quality.contains("2160") -> 2160
         quality.contains("1440") || quality.contains("2K") -> 1440

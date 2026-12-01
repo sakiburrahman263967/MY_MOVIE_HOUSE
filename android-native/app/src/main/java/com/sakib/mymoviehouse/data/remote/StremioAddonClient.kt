@@ -170,6 +170,17 @@ class StremioAddonClient {
         }
     }
 
+    suspend fun fetchMetaFromAddon(addon: AddonConfig, type: String, id: String): Meta? {
+        val base = baseUrlOf(addon.manifestUrl)
+        val cleanId = id.substringBefore(":")
+        val encodedId = URLEncoder.encode(cleanId, StandardCharsets.UTF_8.name())
+        return try {
+            HttpClients.getJson<MetaResponse>("$base/meta/$type/$encodedId.json")?.meta
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun fetchRawStreamsFromAddons(
         addons: List<AddonConfig>,
         type: String,
@@ -181,6 +192,7 @@ class StremioAddonClient {
         type: String,
         streamId: String,
         onStatus: suspend (AddonScanStatus) -> Unit,
+        onStreamsBatch: (suspend (List<Stream>) -> Unit)? = null,
     ): List<Stream> = coroutineScope {
         val enabledAddons = addons.filter { it.enabled && it.id != "cinemeta" }
         val encodedId = URLEncoder.encode(streamId, StandardCharsets.UTF_8.name()).replace("%3A", ":")
@@ -221,6 +233,9 @@ class StremioAddonClient {
                                 latencyMs = ms,
                             )
                         )
+                        if (mapped.isNotEmpty()) {
+                            onStreamsBatch?.invoke(mapped)
+                        }
                         mapped
                     }
                 } catch (e: Exception) {

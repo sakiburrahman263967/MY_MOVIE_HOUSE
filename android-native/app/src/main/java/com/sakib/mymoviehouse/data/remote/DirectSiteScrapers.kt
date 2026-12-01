@@ -955,8 +955,43 @@ object DirectSiteScrapers {
                     pageUrl,
                     headers = mapOf("User-Agent" to CHROME_UA, "Referer" to "https://www.film1k.com/"),
                 ) ?: return emptyList()
+
+                val m3u8Match = Regex("https?://[^\"'\\s<>]+\\.m3u8", RegexOption.IGNORE_CASE).find(html)?.value
+                if (!m3u8Match.isNullOrBlank()) {
+                    streams.add(
+                        Stream(
+                            url = m3u8Match,
+                            rawUrl = m3u8Match,
+                            name = "[Film1K] Direct HLS ⚡",
+                            title = "${cached?.displayTitle ?: "Film1K"} • Direct HLS",
+                            quality = "HD",
+                            addonId = "cloudstream-Film1K",
+                            addonName = "[CloudStream] Film1K",
+                            serverName = "Film1K HLS",
+                        )
+                    )
+                }
+
+                val mp4Matches = Regex("https?://[^\"'\\s<>]+\\.mp4", RegexOption.IGNORE_CASE).findAll(html).map { it.value }.toList()
+                if (mp4Matches.isNotEmpty()) {
+                    val hdMp4 = mp4Matches.firstOrNull { it.contains("hd", true) || it.contains("1080", true) || it.contains("720", true) } ?: mp4Matches.first()
+                    streams.add(
+                        Stream(
+                            url = hdMp4,
+                            rawUrl = hdMp4,
+                            name = "[Film1K] 1080p HD MP4 Direct ⚡",
+                            title = "${cached?.displayTitle ?: "Film1K"} • MP4 Direct",
+                            quality = "1080P",
+                            addonId = "cloudstream-Film1K",
+                            addonName = "[CloudStream] Film1K",
+                            serverName = "Film1K Direct",
+                        )
+                    )
+                }
+
                 val iframeUrl = Regex("<iframe[^>]*data-litespeed-src=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE).find(html)?.groupValues?.get(1)
                     ?: Regex("<iframe[^>]*src=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE).find(html)?.groupValues?.get(1)
+
                 if (!iframeUrl.isNullOrBlank()) {
                     streams.add(
                         Stream(
@@ -976,22 +1011,59 @@ object DirectSiteScrapers {
                             "https://film1k.xyz/api/videos/$code/embed/details",
                             headers = mapOf("User-Agent" to CHROME_UA, "Referer" to iframeUrl),
                         )
-                        val frame = detBody?.let {
-                            runCatching { JsonParser.parseString(it).asJsonObject.get("embed_frame_url")?.asString }.getOrNull()
+                        detBody?.let { body ->
+                            runCatching {
+                                val obj = JsonParser.parseString(body).asJsonObject
+                                val frame = obj.get("embed_frame_url")?.asString
+                                if (!frame.isNullOrBlank()) {
+                                    streams.add(
+                                        Stream(
+                                            url = frame,
+                                            rawUrl = frame,
+                                            name = "[Film1K] Mirror ⚡ Embed",
+                                            title = "${cached?.displayTitle ?: "Film1K"} • Mirror",
+                                            quality = "1080P",
+                                            addonId = "cloudstream-Film1K",
+                                            addonName = "[CloudStream] Film1K Mirror",
+                                            serverName = "Film1K Mirror",
+                                        )
+                                    )
+                                }
+                                val directVid = obj.get("video_url")?.asString ?: obj.get("file")?.asString ?: obj.get("url")?.asString
+                                if (!directVid.isNullOrBlank()) {
+                                    streams.add(
+                                        Stream(
+                                            url = directVid,
+                                            rawUrl = directVid,
+                                            name = "[Film1K] Mirror Direct ⚡",
+                                            title = "${cached?.displayTitle ?: "Film1K"} • Mirror Direct",
+                                            quality = "1080P",
+                                            addonId = "cloudstream-Film1K",
+                                            addonName = "[CloudStream] Film1K Mirror Direct",
+                                            serverName = "Film1K Mirror Direct",
+                                        )
+                                    )
+                                }
+                            }
                         }
-                        if (!frame.isNullOrBlank()) {
-                            streams.add(
-                                Stream(
-                                    url = frame,
-                                    rawUrl = frame,
-                                    name = "[Film1K] Mirror ⚡ Embed",
-                                    title = "${cached?.displayTitle ?: "Film1K"} • Mirror",
-                                    quality = "1080P",
-                                    addonId = "cloudstream-Film1K",
-                                    addonName = "[CloudStream] Film1K Mirror",
-                                    serverName = "Film1K Mirror",
+
+                        val embHtml = HttpClients.getString(iframeUrl, headers = mapOf("User-Agent" to CHROME_UA, "Referer" to pageUrl))
+                        if (!embHtml.isNullOrBlank()) {
+                            val embMp4s = Regex("https?://[^\"'\\s<>]+\\.mp4", RegexOption.IGNORE_CASE).findAll(embHtml).map { it.value }.toList()
+                            if (embMp4s.isNotEmpty()) {
+                                streams.add(
+                                    Stream(
+                                        url = embMp4s.first(),
+                                        rawUrl = embMp4s.first(),
+                                        name = "[Film1K] Embed MP4 Direct ⚡",
+                                        title = "${cached?.displayTitle ?: "Film1K"} • Embed MP4",
+                                        quality = "1080P",
+                                        addonId = "cloudstream-Film1K",
+                                        addonName = "[CloudStream] Embed MP4",
+                                        serverName = "Film1K Embed MP4",
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                 }

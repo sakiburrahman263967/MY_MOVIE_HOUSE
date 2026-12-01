@@ -35,7 +35,7 @@ object PrefsStore {
     private val gson = Gson()
     private var prefs: SharedPreferences? = null
 
-    private val _tmdbApiKey = MutableStateFlow(TmdbClient.DEFAULT_TMDB_API_KEY)
+    private val _tmdbApiKey = MutableStateFlow("")
     val tmdbApiKey: StateFlow<String> = _tmdbApiKey.asStateFlow()
 
     private val _watchlist = MutableStateFlow<List<Meta>>(emptyList())
@@ -61,9 +61,7 @@ object PrefsStore {
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs = sp
 
-        _tmdbApiKey.value = sp.getString(KEY_TMDB_API_KEY, TmdbClient.DEFAULT_TMDB_API_KEY)
-            ?.takeIf { it.isNotBlank() }
-            ?: TmdbClient.DEFAULT_TMDB_API_KEY
+        _tmdbApiKey.value = sp.getString(KEY_TMDB_API_KEY, "") ?: ""
         _watchlist.value = loadWatchlist(sp)
         _continueWatching.value = loadProgress(sp)
         _recentSearches.value = loadRecentSearches(sp)
@@ -75,10 +73,10 @@ object PrefsStore {
     }
 
     // ─── TMDB API Key ───
-    fun getTmdbApiKey(): String = _tmdbApiKey.value.ifBlank { TmdbClient.DEFAULT_TMDB_API_KEY }
+    fun getTmdbApiKey(): String = _tmdbApiKey.value
 
     fun setTmdbApiKey(key: String): String {
-        val clean = key.trim().ifBlank { TmdbClient.DEFAULT_TMDB_API_KEY }
+        val clean = key.trim()
         _tmdbApiKey.value = clean
         prefs?.edit()?.putString(KEY_TMDB_API_KEY, clean)?.apply()
         return clean
@@ -242,6 +240,48 @@ object PrefsStore {
     fun getAudioMode(): String = prefs?.getString("mmh_audio_mode", "normal") ?: "normal"
     fun setAudioMode(mode: String) {
         prefs?.edit()?.putString("mmh_audio_mode", mode)?.apply()
+    }
+
+    // ─── Collapsible Accordion Sections State ───
+    fun isSectionExpanded(sectionId: String, default: Boolean = false): Boolean {
+        return prefs?.getBoolean("sec_exp_$sectionId", default) ?: default
+    }
+
+    fun setSectionExpanded(sectionId: String, expanded: Boolean) {
+        prefs?.edit()?.putBoolean("sec_exp_$sectionId", expanded)?.apply()
+    }
+
+    // ─── Trailer Autoplay & Sound Settings ───
+    fun isAutoplayTrailers(): Boolean = prefs?.getBoolean("trailer_autoplay", true) ?: true
+    fun setAutoplayTrailers(enabled: Boolean) {
+        prefs?.edit()?.putBoolean("trailer_autoplay", enabled)?.apply()
+    }
+
+    fun isTrailerSoundMuted(): Boolean = prefs?.getBoolean("trailer_sound_muted", true) ?: true
+    fun setTrailerSoundMuted(muted: Boolean) {
+        prefs?.edit()?.putBoolean("trailer_sound_muted", muted)?.apply()
+    }
+
+    // ─── 24h Trailer Cache (TTL 24 hours) ───
+    fun getTrailerCache(cacheKey: String): String? {
+        val sp = prefs ?: return null
+        val timeKey = "trailer_ts_$cacheKey"
+        val valKey = "trailer_val_$cacheKey"
+        val timestamp = sp.getLong(timeKey, 0L)
+        if (timestamp == 0L || System.currentTimeMillis() - timestamp > 24 * 60 * 60 * 1000L) {
+            return null
+        }
+        return sp.getString(valKey, null)
+    }
+
+    fun setTrailerCache(cacheKey: String, trailerData: String) {
+        val sp = prefs ?: return
+        val timeKey = "trailer_ts_$cacheKey"
+        val valKey = "trailer_val_$cacheKey"
+        sp.edit()
+            .putLong(timeKey, System.currentTimeMillis())
+            .putString(valKey, trailerData)
+            .apply()
     }
 
     private fun loadWatchlist(sp: SharedPreferences): List<Meta> {

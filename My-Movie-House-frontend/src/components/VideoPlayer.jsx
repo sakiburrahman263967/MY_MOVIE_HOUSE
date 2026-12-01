@@ -160,6 +160,7 @@ export default function VideoPlayer({
   const hlsRef = useRef(null);
   const fileInputRef = useRef(null);
   const seekbarRef = useRef(null);
+  const swipeStartXRef = useRef(0);
 
   const [internalStream, setInternalStream] = useState(() => {
     if (initialStream) {
@@ -1970,6 +1971,36 @@ export default function VideoPlayer({
       ref={containerRef}
       onMouseMove={handleMouseMove}
       onWheel={handleWheel}
+      onTouchStart={(e) => { swipeStartXRef.current = e.touches[0]?.clientX || 0; }}
+      onTouchEnd={(e) => {
+        const endX = e.changedTouches[0]?.clientX || 0;
+        const diff = endX - swipeStartXRef.current;
+        if (Math.abs(diff) > 60 && sortedStreams.length > 1) {
+          const currentIndex = sortedStreams.findIndex(s => s.url === stream?.url || s.externalUrl === stream?.externalUrl);
+          if (currentIndex !== -1) {
+            const nextIdx = diff < 0 
+              ? (currentIndex + 1) % sortedStreams.length 
+              : (currentIndex - 1 + sortedStreams.length) % sortedStreams.length;
+            handleSwitchServer(sortedStreams[nextIdx]);
+            showOsd(`Swiped to video #${nextIdx + 1}: ${parseStreamInfo(sortedStreams[nextIdx]).serverName}`);
+          }
+        }
+      }}
+      onMouseDown={(e) => { swipeStartXRef.current = e.clientX || 0; }}
+      onMouseUp={(e) => {
+        const endX = e.clientX || 0;
+        const diff = endX - swipeStartXRef.current;
+        if (Math.abs(diff) > 80 && sortedStreams.length > 1) {
+          const currentIndex = sortedStreams.findIndex(s => s.url === stream?.url || s.externalUrl === stream?.externalUrl);
+          if (currentIndex !== -1) {
+            const nextIdx = diff < 0 
+              ? (currentIndex + 1) % sortedStreams.length 
+              : (currentIndex - 1 + sortedStreams.length) % sortedStreams.length;
+            handleSwitchServer(sortedStreams[nextIdx]);
+            showOsd(`Swiped to video #${nextIdx + 1}: ${parseStreamInfo(sortedStreams[nextIdx]).serverName}`);
+          }
+        }
+      }}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();

@@ -28,6 +28,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -860,9 +861,11 @@ fun VideoPlayerScreen(
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(activity) {
+        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose {
             activity?.let { act ->
+                act.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 val lp = act.window.attributes
                 lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
@@ -956,6 +959,30 @@ fun VideoPlayerScreen(
                                 }
                             }
                         },
+                    )
+                }
+                .pointerInput(sortedStreams, activeStreamUrl) {
+                    var totalDragX = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { totalDragX = 0f },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            totalDragX += dragAmount
+                        },
+                        onDragEnd = {
+                            if (Math.abs(totalDragX) > 60f && sortedStreams.size > 1) {
+                                val currentIndex = sortedStreams.indexOfFirst { it.playableUrl == activeStreamUrl }
+                                if (currentIndex != -1) {
+                                    val nextIdx = if (totalDragX < 0f) {
+                                        (currentIndex + 1) % sortedStreams.size
+                                    } else {
+                                        (currentIndex - 1 + sortedStreams.size) % sortedStreams.size
+                                    }
+                                    val targetStream = sortedStreams[nextIdx]
+                                    switchToStream(targetStream)
+                                }
+                            }
+                        }
                     )
                 }
                 .pointerInput(activity) {

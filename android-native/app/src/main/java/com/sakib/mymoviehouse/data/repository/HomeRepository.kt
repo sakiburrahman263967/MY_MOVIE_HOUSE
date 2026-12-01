@@ -97,14 +97,27 @@ class HomeRepository {
     suspend fun fetchCatalogRows(): List<Catalog> = coroutineScope {
         val tmdbDef = async { runCatching { tmdbClient.fetchHomeCatalogs() }.getOrDefault(emptyList()) }
         val cinemetaDef = async { runCatching { StremioAddonManager.fetchCinemetaCatalogs() }.getOrDefault(emptyList()) }
-        val merged = tmdbDef.await() + cinemetaDef.await()
+        val addonCatalogsDef = async {
+            runCatching {
+                val defs = StremioAddonManager.fetchCatalogDefinitions()
+                defs.filter { it.addonId != "cinemeta" && !it.extraRequired.contains("search") }.take(10).map { cat ->
+                    async {
+                        val items = StremioAddonManager.fetchCatalog(cat.addonId, cat.type, cat.id).take(20)
+                        if (items.isNotEmpty()) cat.copy(items = items) else null
+                    }
+                }.awaitAll().filterNotNull()
+            }.getOrDefault(emptyList())
+        }
+        val merged = tmdbDef.await() + cinemetaDef.await() + addonCatalogsDef.await()
         merged.filter { it.items.isNotEmpty() }
     }
 
     suspend fun fetchAllCatalogDefinitions(): List<Catalog> = coroutineScope {
-        val tmdbDefs = tmdbClient.getCatalogDefinitions().map {
-            it.copy(groupName = "TMDB Curated Catalogs", sourceType = "tmdb")
-        }
+        val tmdbDefs = if (PrefsStore.getTmdbApiKey().isNotBlank()) {
+            tmdbClient.getCatalogDefinitions().map {
+                it.copy(groupName = "TMDB Curated Catalogs", sourceType = "tmdb")
+            }
+        } else emptyList()
         val addonDefsDef = async {
             runCatching { StremioAddonManager.fetchCatalogDefinitions() }.getOrDefault(emptyList())
         }
@@ -297,13 +310,17 @@ class HomeRepository {
                 if (id.startsWith("tt")) runCatching { StremioAddonManager.fetchCinemetaMeta(type, id) }.getOrNull()
                 else null
             }
+            val addonMetaDef = async {
+                runCatching { StremioAddonManager.fetchMetaFromAddons(type, id) }.getOrNull()
+            }
             val tmdbMeta = tmdbDef.await()
             val cmMeta = cinemetaDef.await()
+            val adMeta = addonMetaDef.await()
             tmdbMeta?.let { tm ->
                 if (cmMeta != null && tm.videos.isEmpty() && cmMeta.videos.isNotEmpty()) {
                     tm.copy(videos = cmMeta.videos)
                 } else tm
-            } ?: cmMeta
+            } ?: cmMeta ?: adMeta
         }
         return resolved ?: throw IllegalStateException("Metadata not found for \"$id\".")
     }
@@ -395,7 +412,7 @@ class HomeRepository {
     }
 
     suspend fun fetchStreams(type: String, id: String, meta: Meta? = null): List<Stream> =
-        fetchStreamsStreaming(type, id, meta) {}
+        fetchStreamsStreaming(type, id, meta, onStreamsBatch = null, onAddonStatus = {})
 
     /**
      * Fetches and merges streams directly on-device with live per-addon status updates:
@@ -410,22 +427,27 @@ class HomeRepository {
         type: String,
         id: String,
         meta: Meta? = null,
+        onStreamsBatch: (suspend (List<Stream>) -> Unit)? = null,
         onAddonStatus: suspend (AddonScanStatus) -> Unit,
     ): List<Stream> = coroutineScope {
         if (DirectSiteScrapers.isCustomScrapedId(id)) {
             val t0 = System.currentTimeMillis()
             onAddonStatus(AddonScanStatus(id = "cs-direct", name = "Direct Site Extractor", status = "loading"))
             val res = runCatching { DirectSiteScrapers.getCustomStreams(id) }.getOrDefault(emptyList())
+            val playable = res.filter { StreamUrlResolver.isValidPlayableStream(it) }
             onAddonStatus(
                 AddonScanStatus(
                     id = "cs-direct",
                     name = "Direct Site Extractor",
-                    status = if (res.isNotEmpty()) "ok" else "empty",
-                    count = res.size,
+                    status = if (playable.isNotEmpty()) "ok" else "empty",
+                    count = playable.size,
                     latencyMs = System.currentTimeMillis() - t0,
                 )
             )
-            return@coroutineScope res.filter { StreamUrlResolver.isValidPlayableStream(it) }
+            if (playable.isNotEmpty()) {
+                onStreamsBatch?.invoke(playable)
+            }
+            return@coroutineScope playable
         }
 
         val isSeries = type == "series" || type == "tv"
@@ -466,7 +488,7 @@ class HomeRepository {
 
         val stremioDeferred = async {
             runCatching {
-                StremioAddonManager.fetchRawStreamsWithStatus(type, stremioTargetId, onAddonStatus)
+                StremioAddonManager.fetchRawStreamsWithStatus(type, stremioTargetId, onAddonStatus, onStreamsBatch)
             }.getOrDefault(emptyList())
         }
 
@@ -485,15 +507,19 @@ class HomeRepository {
                         explicitId = id.takeIf { it.startsWith("mb:") },
                     )
                 }.getOrDefault(emptyList())
+                val playable = res.filter { StreamUrlResolver.isValidPlayableStream(it) }
                 onAddonStatus(
                     AddonScanStatus(
                         id = "moviebox-tui",
                         name = "MovieBox Sources",
-                        status = if (res.isNotEmpty()) "ok" else "empty",
-                        count = res.size,
+                        status = if (playable.isNotEmpty()) "ok" else "empty",
+                        count = playable.size,
                         latencyMs = System.currentTimeMillis() - t0,
                     )
                 )
+                if (playable.isNotEmpty()) {
+                    onStreamsBatch?.invoke(playable)
+                }
                 res
             }
         }
@@ -512,15 +538,19 @@ class HomeRepository {
                         explicitId = id.takeIf { it.startsWith("dr:") },
                     )
                 }.getOrDefault(emptyList())
+                val playable = res.filter { StreamUrlResolver.isValidPlayableStream(it) }
                 onAddonStatus(
                     AddonScanStatus(
                         id = "dramachi",
                         name = "Dramachi",
-                        status = if (res.isNotEmpty()) "ok" else "empty",
-                        count = res.size,
+                        status = if (playable.isNotEmpty()) "ok" else "empty",
+                        count = playable.size,
                         latencyMs = System.currentTimeMillis() - t0,
                     )
                 )
+                if (playable.isNotEmpty()) {
+                    onStreamsBatch?.invoke(playable)
+                }
                 res
             }
         }
@@ -557,15 +587,19 @@ class HomeRepository {
                         )
                     }
                 }.getOrDefault(emptyList())
+                val playable = res.filter { StreamUrlResolver.isValidPlayableStream(it) }
                 onAddonStatus(
                     AddonScanStatus(
                         id = "custom-ftp",
                         name = "Custom FTP Servers",
-                        status = if (res.isNotEmpty()) "ok" else "empty",
-                        count = res.size,
+                        status = if (playable.isNotEmpty()) "ok" else "empty",
+                        count = playable.size,
                         latencyMs = System.currentTimeMillis() - t0,
                     )
                 )
+                if (playable.isNotEmpty()) {
+                    onStreamsBatch?.invoke(playable)
+                }
                 res
             }
         }
@@ -599,15 +633,19 @@ class HomeRepository {
                         ).filter { StreamUrlResolver.isEmbySource(it) }
                     }
                 }.getOrDefault(emptyList())
+                val playable = res.filter { StreamUrlResolver.isValidPlayableStream(it) }
                 onAddonStatus(
                     AddonScanStatus(
                         id = "bdix-emby",
                         name = "Emby & BDIX FTP",
-                        status = if (res.isNotEmpty()) "ok" else "empty",
-                        count = res.size,
+                        status = if (playable.isNotEmpty()) "ok" else "empty",
+                        count = playable.size,
                         latencyMs = System.currentTimeMillis() - t0,
                     )
                 )
+                if (playable.isNotEmpty()) {
+                    onStreamsBatch?.invoke(playable)
+                }
                 res
             }
         }
@@ -626,15 +664,19 @@ class HomeRepository {
                         episode = episode.coerceAtLeast(1),
                     )
                 }.getOrDefault(emptyList())
+                val playable = res.filter { StreamUrlResolver.isValidPlayableStream(it) }
                 onAddonStatus(
                     AddonScanStatus(
                         id = "cs3-dex",
                         name = "CloudStream (.cs3)",
-                        status = if (res.isNotEmpty()) "ok" else "empty",
-                        count = res.size,
+                        status = if (playable.isNotEmpty()) "ok" else "empty",
+                        count = playable.size,
                         latencyMs = System.currentTimeMillis() - t0,
                     )
                 )
+                if (playable.isNotEmpty()) {
+                    onStreamsBatch?.invoke(playable)
+                }
                 res
             }
         }

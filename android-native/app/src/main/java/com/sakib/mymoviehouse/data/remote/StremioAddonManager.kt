@@ -105,8 +105,31 @@ object StremioAddonManager {
         catalogId: String,
         extra: Map<String, String> = emptyMap(),
     ): List<Meta> {
-        val addon = LocalSourcesStore.getAddons().firstOrNull { it.id == addonId } ?: return emptyList()
+        val addons = LocalSourcesStore.getAddons()
+        var addon = addons.firstOrNull { it.id.equals(addonId, ignoreCase = true) || it.manifestUrl.contains(addonId, ignoreCase = true) }
+        if (addon == null && (addonId.equals("cinemeta", ignoreCase = true) || addonId.contains("cinemeta", ignoreCase = true))) {
+            addon = AddonConfig(id = "cinemeta", name = "Cinemeta", manifestUrl = "https://v3-cinemeta.strem.io/manifest.json")
+        }
+        if (addon == null) {
+            for (a in addons) {
+                val m = client.fetchManifest(a)
+                if (m?.id.equals(addonId, ignoreCase = true)) {
+                    addon = a
+                    break
+                }
+            }
+        }
+        if (addon == null) return emptyList()
         return client.fetchCatalogItems(addon, type, catalogId, extra)
+    }
+
+    suspend fun fetchMetaFromAddons(type: String, id: String): Meta? {
+        val addons = LocalSourcesStore.getAddons().filter { it.enabled && it.id != "cinemeta" }
+        for (addon in addons) {
+            val res = client.fetchMetaFromAddon(addon, type, id)
+            if (res != null) return res
+        }
+        return null
     }
 
     suspend fun fetchCinemetaCatalogs(): List<Catalog> =
@@ -125,7 +148,8 @@ object StremioAddonManager {
         type: String,
         streamId: String,
         onStatus: suspend (AddonScanStatus) -> Unit,
-    ): List<Stream> = client.fetchRawStreamsWithStatus(LocalSourcesStore.getAddons(), type, streamId, onStatus)
+        onStreamsBatch: (suspend (List<Stream>) -> Unit)? = null,
+    ): List<Stream> = client.fetchRawStreamsWithStatus(LocalSourcesStore.getAddons(), type, streamId, onStatus, onStreamsBatch)
 
     suspend fun fetchPlayableStreams(type: String, streamId: String): List<PlayableStream> =
         client.fetchStreamsFromAddons(LocalSourcesStore.getAddons(), type, streamId)

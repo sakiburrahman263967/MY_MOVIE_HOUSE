@@ -15,8 +15,11 @@ import com.sakib.mymoviehouse.data.model.SubtitleTrack
 import com.sakib.mymoviehouse.data.remote.ApiErrorParser
 import com.sakib.mymoviehouse.data.remote.ResolvedStream
 import com.sakib.mymoviehouse.data.remote.StreamUrlResolver
+import com.sakib.mymoviehouse.data.remote.YouTubioClient
 import com.sakib.mymoviehouse.data.repository.HomeRepository
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,6 +36,8 @@ data class DetailUiState(
     val selectedEpisodeId: String? = null,
     val selectedEpisodeLabel: String? = null,
     val streams: List<ResolvedStream> = emptyList(),
+    val selectedStreamUrl: String? = null,
+    val isResourcesBoxExpanded: Boolean = true,
     val addonStatuses: List<AddonScanStatus> = emptyList(),
     val selectedAddonFilterId: String? = null,
     val showAddonFilterModal: Boolean = false,
@@ -49,6 +54,13 @@ data class DetailUiState(
     val isAzNudeLoading: Boolean = false,
     val resolvingClipId: String? = null,
     val azClipError: String? = null,
+    // YouTubio Auto Trailer State
+    val trailerYtId: String? = null,
+    val trailerTitle: String? = null,
+    val trailerDirectUrl: String? = null,
+    val isTrailerLoading: Boolean = false,
+    val isTrailerMuted: Boolean = PrefsStore.isTrailerSoundMuted(),
+    val isTrailerPlaying: Boolean = false,
 ) {
     val filteredStreams: List<ResolvedStream>
         get() {
@@ -81,11 +93,13 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
 
     private var currentType: String = "movie"
     private var currentId: String = ""
+    private var trailerJob: Job? = null
 
     fun load(type: String, id: String, initialPreview: Meta? = null) {
         if (currentType == type && currentId == id && _uiState.value.meta != null) return
         currentType = type
         currentId = id
+        trailerJob?.cancel()
 
         val isAzNude = id.startsWith("cs:aznude:")
         _uiState.value = DetailUiState(
@@ -94,7 +108,13 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
             isSavedInWatchlist = PrefsStore.isInWatchlist(id),
             isStreamsLoading = type != "series",
             isAzNudeLoading = isAzNude,
+            isTrailerMuted = PrefsStore.isTrailerSoundMuted(),
         )
+
+        // Schedule trailer after ~800ms debounce if preview available
+        if (!isAzNude && initialPreview != null) {
+            scheduleTrailerFetch(initialPreview.displayTitle, initialPreview.displayYear, seasonNumber = null)
+        }
 
         viewModelScope.launch {
             val similarDeferred = async {
@@ -138,6 +158,12 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
                 azNudeDetail = azDetail,
                 isAzNudeLoading = false,
             )
+
+            // Trigger trailer with official loaded title & year
+            if (!isAzNude) {
+                val sNum = if (resolvedType == "series" || resolvedType == "tv") 1 else null
+                scheduleTrailerFetch(loadedMeta.displayTitle, loadedMeta.displayYear, seasonNumber = sNum)
+            }
 
             if (resolvedType == "series" || resolvedType == "tv") {
                 val firstSeason = loadedMeta.seasons.firstOrNull { it.seasonNumber > 0 }?.seasonNumber
