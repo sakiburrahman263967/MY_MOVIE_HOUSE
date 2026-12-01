@@ -185,7 +185,7 @@ class StremioAddonClient {
         addons: List<AddonConfig>,
         type: String,
         streamId: String,
-    ): List<Stream> = fetchRawStreamsWithStatus(addons, type, streamId) {}
+    ): List<Stream> = fetchRawStreamsWithStatus(addons, type, streamId, onStatus = {}) {}
 
     suspend fun fetchRawStreamsWithStatus(
         addons: List<AddonConfig>,

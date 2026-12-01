@@ -102,7 +102,8 @@ class HomeRepository {
                 val defs = StremioAddonManager.fetchCatalogDefinitions()
                 defs.filter { it.addonId != "cinemeta" && !it.extraRequired.contains("search") }.take(10).map { cat ->
                     async {
-                        val items = StremioAddonManager.fetchCatalog(cat.addonId, cat.type, cat.id).take(20)
+                        val addonId = cat.addonId ?: return@async null
+                        val items = StremioAddonManager.fetchCatalog(addonId, cat.type, cat.id).take(20)
                         if (items.isNotEmpty()) cat.copy(items = items) else null
                     }
                 }.awaitAll().filterNotNull()

@@ -176,6 +176,21 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
         }
     }
 
+    private fun scheduleTrailerFetch(title: String, year: String?, seasonNumber: Int?) {
+        trailerJob?.cancel()
+        _uiState.value = _uiState.value.copy(isTrailerLoading = true)
+        trailerJob = viewModelScope.launch {
+            delay(800)
+            val resolved = runCatching { YouTubioClient.resolveTrailer(title, year, seasonNumber) }.getOrNull()
+            _uiState.value = _uiState.value.copy(
+                trailerYtId = resolved?.ytId,
+                trailerTitle = resolved?.title,
+                trailerDirectUrl = resolved?.streamUrl,
+                isTrailerLoading = false,
+            )
+        }
+    }
+
     fun resolveAndPlayAzNudeClip(
         clip: AzNudeVideoClip,
         onReady: (primary: ResolvedStream, all: List<ResolvedStream>, playTitle: String) -> Unit,
