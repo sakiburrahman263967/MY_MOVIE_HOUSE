@@ -16,7 +16,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -192,7 +192,7 @@ fun LiveTvScreen(
         // Category Filter Pills WITH Live Counts
         val categories = state.categories.ifEmpty { listOf("All") }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(categories, key = { "cat_$it" }) { cat ->
+            itemsIndexed(categories, key = { idx, cat -> "cat_${idx}_$cat" }) { _, cat ->
                 val selected = state.selectedCategory.equals(cat, ignoreCase = true)
                 val count = state.categoryCounts[cat] ?: 0
                 val label = "$cat ($count)"
@@ -233,7 +233,7 @@ fun LiveTvScreen(
                     fontWeight = FontWeight.ExtraBold,
                 )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(state.playlistNames, key = { "pl_$it" }) { pl ->
+                    itemsIndexed(state.playlistNames, key = { idx, pl -> "pl_${idx}_$pl" }) { _, pl ->
                         val selected = state.selectedPlaylist.equals(pl, ignoreCase = true)
                         val count = state.playlistCounts[pl] ?: 0
                         val label = "$pl ($count)"
@@ -355,9 +355,11 @@ private fun LiveChannelCard(
                     AsyncImage(
                         model = ImageRequest.Builder(context)
                             .data(channel.logo)
+                            .size(220, 120)
+                            .allowRgb565(true)
                             .memoryCachePolicy(CachePolicy.ENABLED)
                             .diskCachePolicy(CachePolicy.ENABLED)
-                            .crossfade(true)
+                            .crossfade(false)
                             .build(),
                         contentDescription = channel.name,
                         modifier = Modifier

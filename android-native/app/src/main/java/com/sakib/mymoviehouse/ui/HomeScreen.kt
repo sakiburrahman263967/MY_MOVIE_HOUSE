@@ -21,8 +21,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -360,7 +361,7 @@ fun HomeScreen(
                                     contentPadding = PaddingValues(horizontal = 20.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    items(watchlist, key = { "wl_${it.id}" }) { meta ->
+                                    itemsIndexed(watchlist, key = { idx, it -> "wl_${idx}_${it.id}" }) { _, meta ->
                                         PosterGlassCard(meta = meta, onClick = { onMovieClick(meta) })
                                     }
                                 }
@@ -369,10 +370,10 @@ fun HomeScreen(
                     }
 
                     // Catalog Rows
-                    items(
+                    itemsIndexed(
                         items = s.rows,
-                        key = { "${it.addonId}_${it.type}_${it.id}" },
-                    ) { catalog ->
+                        key = { idx, it -> "row_${idx}_${it.addonId}_${it.type}_${it.id}" },
+                    ) { _, catalog ->
                         CatalogRowSection(
                             catalog = catalog,
                             onMovieClick = onMovieClick,
@@ -447,7 +448,7 @@ fun HomeScreen(
                     contentPadding = PaddingValues(bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(groupData.second, key = { it.catalogKey }) { cat ->
+                    itemsIndexed(groupData.second, key = { idx, it -> "grp_${idx}_${it.catalogKey}" }) { _, cat ->
                         GlassCard(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(16.dp),
@@ -623,9 +624,11 @@ private fun HeroSlideCard(
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(imageUrl)
+                        .size(720, 405)
+                        .allowRgb565(true)
                         .memoryCachePolicy(CachePolicy.ENABLED)
                         .diskCachePolicy(CachePolicy.ENABLED)
-                        .crossfade(true)
+                        .crossfade(false)
                         .build(),
                     contentDescription = meta.displayTitle,
                     modifier = Modifier.fillMaxSize(),
@@ -824,7 +827,7 @@ private fun ContinueWatchingRow(
             contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(items, key = { "cw_${it.id}" }) { entry ->
+            itemsIndexed(items, key = { idx, it -> "cw_${idx}_${it.id}" }) { _, entry ->
                 GlassCard(
                     modifier = Modifier.width(210.dp),
                     shape = RoundedCornerShape(20.dp),
@@ -1002,7 +1005,7 @@ private fun StreamingPlatformsSection(
             contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(visiblePlatforms, key = { it.id }) { platform ->
+            itemsIndexed(visiblePlatforms, key = { idx, it -> "pl_${idx}_${it.id}" }) { _, platform ->
                 val active = state.selectedPlatform.id == platform.id
                 val accent = Color(platform.accentHex)
                 GlassCard(
@@ -1108,7 +1111,7 @@ private fun StreamingPlatformsSection(
                 contentPadding = PaddingValues(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(state.items, key = { "plat_${state.selectedPlatform.id}_${it.id}" }) { item ->
+                itemsIndexed(state.items, key = { idx, it -> "plat_${state.selectedPlatform.id}_${idx}_${it.id}" }) { _, item ->
                     LandscapePlatformCard(meta = item, onClick = { onMovieClick(item) })
                 }
             }
@@ -1185,10 +1188,10 @@ private fun CatalogRowSection(
             contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(
+            itemsIndexed(
                 items = catalog.items,
-                key = { "${catalog.id}_${it.id.ifBlank { it.displayTitle }}" },
-            ) { movie ->
+                key = { idx, it -> "${catalog.catalogKey}_${idx}_${it.id.ifBlank { it.displayTitle }}" },
+            ) { _, movie ->
                 PosterGlassCard(meta = movie, onClick = { onMovieClick(movie) })
             }
         }
@@ -1275,7 +1278,7 @@ private fun PlatformFullModalSheet(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 contentPadding = PaddingValues(bottom = 28.dp),
             ) {
-                items(filtered, key = { "pm_${it.id}_${it.displayTitle}" }) { item ->
+                itemsIndexed(filtered, key = { idx, it -> "pm_${idx}_${it.id}_${it.displayTitle}" }) { _, item ->
                     LandscapePlatformCard(
                         meta = item,
                         cardWidth = null,
@@ -1497,7 +1500,7 @@ private fun CatalogExplorerModalSheet(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 contentPadding = PaddingValues(bottom = 28.dp),
             ) {
-                items(state.items, key = { "exp_${it.id}_${it.displayTitle}" }) { item ->
+                itemsIndexed(state.items, key = { idx, it -> "exp_${idx}_${it.id}_${it.displayTitle}" }) { _, item ->
                     PosterGlassCard(
                         meta = item,
                         cardWidth = null,

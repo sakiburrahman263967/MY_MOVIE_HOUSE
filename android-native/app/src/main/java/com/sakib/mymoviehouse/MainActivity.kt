@@ -27,6 +27,7 @@ import com.sakib.mymoviehouse.data.local.PrefsStore
 import com.sakib.mymoviehouse.data.model.IptvChannel
 import com.sakib.mymoviehouse.data.model.Meta
 import com.sakib.mymoviehouse.data.model.SubtitleTrack
+import com.sakib.mymoviehouse.data.remote.ResolvedStream
 import com.sakib.mymoviehouse.ui.AddonsScreen
 import com.sakib.mymoviehouse.ui.DUMMY_VIDEO_URL
 import com.sakib.mymoviehouse.ui.DetailScreen
@@ -38,6 +39,8 @@ import com.sakib.mymoviehouse.ui.SettingsScreen
 import com.sakib.mymoviehouse.ui.VideoPlayerScreen
 import com.sakib.mymoviehouse.ui.components.AppNavTab
 import com.sakib.mymoviehouse.ui.components.LiquidGlassBottomBar
+import com.sakib.mymoviehouse.ui.components.LivePipSession
+import com.sakib.mymoviehouse.ui.components.LiveTvPipOverlay
 import com.sakib.mymoviehouse.ui.theme.LiquidGlassBackground
 import com.sakib.mymoviehouse.ui.theme.LiquidGlassTheme
 import com.sakib.mymoviehouse.viewmodel.AddonsTab
@@ -58,8 +61,10 @@ class MainActivity : ComponentActivity() {
                 val previewCache = remember { mutableMapOf<String, Meta>() }
                 var liveChannelQueue by remember { mutableStateOf<List<IptvChannel>>(emptyList()) }
                 var liveChannelIndex by remember { mutableIntStateOf(0) }
+                var livePipSession by remember { mutableStateOf<LivePipSession?>(null) }
                 var requestedAddonsTab by remember { mutableStateOf<AddonsTab?>(null) }
                 var currentPlayerSubtitles by remember { mutableStateOf<List<SubtitleTrack>>(emptyList()) }
+                var currentPlayerStreams by remember { mutableStateOf<List<ResolvedStream>>(emptyList()) }
 
                 val navigateToDetail: (Meta) -> Unit = { movie ->
                     val type = movie.type.ifBlank { "movie" }
@@ -99,7 +104,9 @@ class MainActivity : ComponentActivity() {
                                     viewModel = homeViewModel,
                                     onMovieClick = navigateToDetail,
                                     onResumeProgress = { prog ->
+                                        livePipSession = null
                                         currentPlayerSubtitles = emptyList()
+                                        currentPlayerStreams = emptyList()
                                         val route = buildString {
                                             append("player?url=").append(Uri.encode(prog.streamUrl))
                                             append("&rawUrl=").append(Uri.encode(prog.rawUrl))
@@ -131,20 +138,16 @@ class MainActivity : ComponentActivity() {
 
                             composable(AppNavTab.LIVE_TV.route) {
                                 LiveTvScreen(
-                                    onPlayChannel = { channel, queue, index ->
-                                        currentPlayerSubtitles = emptyList()
+                                    onPlayChannel = { _, queue, index ->
                                         liveChannelQueue = queue
                                         liveChannelIndex = index
-                                        val route = buildString {
-                                            append("player?url=").append(Uri.encode(channel.url))
-                                            append("&rawUrl=").append(Uri.encode(channel.url))
-                                            append("&headers=")
-                                            append("&title=").append(Uri.encode(channel.name))
-                                            append("&preferLibVlc=false")
-                                            append("&live=true")
-                                            append("&mediaId=").append(Uri.encode(channel.id))
-                                        }
-                                        navController.navigate(route)
+                                        val preservedMute = livePipSession?.isMuted ?: false
+                                        livePipSession = LivePipSession(
+                                            channels = queue,
+                                            currentIndex = index.coerceIn(0, (queue.size - 1).coerceAtLeast(0)),
+                                            isExpanded = false,
+                                            isMuted = preservedMute,
+                                        )
                                     },
                                     onManagePlaylists = {
                                         requestedAddonsTab = AddonsTab.IPTV
@@ -194,8 +197,10 @@ class MainActivity : ComponentActivity() {
                                         navController.popBackStack()
                                         navigateToTab(AppNavTab.SETTINGS)
                                     },
-                                    onPlayStream = { resolved, playTitle, metaObj, episodeLabel, subtitles ->
+                                    onPlayStream = { resolved, playTitle, metaObj, episodeLabel, subtitles, allStreams ->
+                                        livePipSession = null
                                         currentPlayerSubtitles = subtitles
+                                        currentPlayerStreams = allStreams
                                         if (resolved.isEmbed) {
                                             val route = "embed?url=${Uri.encode(resolved.playableUrl)}&title=${Uri.encode(playTitle)}"
                                             navController.navigate(route)
@@ -272,6 +277,7 @@ class MainActivity : ComponentActivity() {
                                     rawUrl = rawUrl,
                                     headersJson = headersJson,
                                     subtitlesJson = encodedSubsJson,
+                                    allStreams = if (isLive) emptyList() else currentPlayerStreams,
                                     title = title,
                                     preferLibVlcInitially = preferLibVlc,
                                     isLiveTv = isLive,
@@ -316,11 +322,67 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        if (showBottomBar) {
+                        if (showBottomBar && livePipSession?.isExpanded != true) {
                             LiquidGlassBottomBar(
                                 currentRoute = currentRoute,
                                 onSelectTab = navigateToTab,
                                 modifier = Modifier.align(Alignment.BottomCenter),
+                            )
+                        }
+
+                        val isPlayerRoute = currentRoute?.startsWith("player") == true || currentRoute?.startsWith("embed") == true
+                        val activePip = livePipSession
+                        if (activePip != null && !isPlayerRoute) {
+                            LiveTvPipOverlay(
+                                session = activePip,
+                                onPrevChannel = {
+                                    val size = activePip.channels.size
+                                    if (size > 1) {
+                                        val nextIdx = (activePip.currentIndex - 1 + size) % size
+                                        liveChannelIndex = nextIdx
+                                        livePipSession = activePip.copy(currentIndex = nextIdx)
+                                    }
+                                },
+                                onNextChannel = {
+                                    val size = activePip.channels.size
+                                    if (size > 1) {
+                                        val nextIdx = (activePip.currentIndex + 1) % size
+                                        liveChannelIndex = nextIdx
+                                        livePipSession = activePip.copy(currentIndex = nextIdx)
+                                    }
+                                },
+                                onSelectChannel = { idx ->
+                                    if (idx in activePip.channels.indices) {
+                                        liveChannelIndex = idx
+                                        livePipSession = activePip.copy(currentIndex = idx)
+                                    }
+                                },
+                                onToggleExpand = { expand ->
+                                    livePipSession = activePip.copy(isExpanded = expand)
+                                },
+                                onToggleMute = {
+                                    livePipSession = activePip.copy(isMuted = !activePip.isMuted)
+                                },
+                                onOpenFullscreenLandscape = { ch ->
+                                    liveChannelQueue = activePip.channels
+                                    liveChannelIndex = activePip.currentIndex
+                                    livePipSession = null
+                                    currentPlayerSubtitles = emptyList()
+                                    currentPlayerStreams = emptyList()
+                                    val route = buildString {
+                                        append("player?url=").append(Uri.encode(ch.url))
+                                        append("&rawUrl=").append(Uri.encode(ch.url))
+                                        append("&headers=")
+                                        append("&title=").append(Uri.encode(ch.name))
+                                        append("&preferLibVlc=false")
+                                        append("&live=true")
+                                        append("&mediaId=").append(Uri.encode(ch.id))
+                                    }
+                                    navController.navigate(route)
+                                },
+                                onClose = {
+                                    livePipSession = null
+                                },
                             )
                         }
                     }

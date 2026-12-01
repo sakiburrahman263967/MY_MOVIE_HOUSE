@@ -28,7 +28,7 @@ class MyMovieHouseApplication : Application(), ImageLoaderFactory {
         return ImageLoader.Builder(this)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.25)
+                    .maxSizePercent(0.22)
                     .build()
             }
             .diskCache {
@@ -37,7 +37,8 @@ class MyMovieHouseApplication : Application(), ImageLoaderFactory {
                     .maxSizeBytes(120L * 1024L * 1024L)
                     .build()
             }
-            .crossfade(true)
+            .allowRgb565(true)
+            .crossfade(false)
             .build()
     }
 }

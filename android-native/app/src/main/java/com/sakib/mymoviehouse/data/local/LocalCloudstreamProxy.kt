@@ -70,6 +70,14 @@ object LocalCloudstreamProxy {
 
         private val gson = Gson()
         private val embyAndBdixClient = EmbyAndBdixClient()
+        private val streamingClient: okhttp3.OkHttpClient by lazy {
+            okhttp3.OkHttpClient.Builder()
+                .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(0, java.util.concurrent.TimeUnit.SECONDS)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
+        }
 
         override fun serve(session: IHTTPSession): Response {
             val uri = session.uri ?: "/"
@@ -153,14 +161,17 @@ object LocalCloudstreamProxy {
                 val reqBuilder = Request.Builder().url(targetUrl)
                 session.headers["range"]?.let { reqBuilder.header("Range", it) }
                 params["referer"]?.takeIf { it.isNotBlank() }?.let { reqBuilder.header("Referer", it) }
-                params["embyToken"]?.takeIf { it.isNotBlank() }?.let { reqBuilder.header("X-Emby-Token", it) }
+                params["embyToken"]?.takeIf { it.isNotBlank() }?.let { tok ->
+                    reqBuilder.header("X-Emby-Token", tok)
+                    reqBuilder.header("X-Emby-Authorization", "MediaBrowser Token=\"$tok\"")
+                }
                 reqBuilder.header(
                     "User-Agent",
                     params["ua"]?.takeIf { it.isNotBlank() }
                         ?: "Mozilla/5.0 (Linux; Android 14) MyMovieHouse/2.0",
                 )
 
-                val upstream = HttpClients.standardClient.newCall(reqBuilder.build()).execute()
+                val upstream = streamingClient.newCall(reqBuilder.build()).execute()
                 val status = statusForCode(upstream.code)
                 val body = upstream.body
                 val contentType = body?.contentType()?.toString() ?: "application/octet-stream"

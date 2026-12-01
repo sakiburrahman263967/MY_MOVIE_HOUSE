@@ -11,7 +11,6 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -35,7 +34,7 @@ fun LiquidGlassTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = scheme, typography = Typography, content = content)
 }
 
-/** Deep spatial gradient backdrop with blurred ambient light orbs behind glass layers. */
+/** Deep spatial gradient backdrop with soft radial ambient light orbs behind glass layers. */
 @Composable
 fun LiquidGlassBackground(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Box(
@@ -51,15 +50,14 @@ fun LiquidGlassBackground(modifier: Modifier = Modifier, content: @Composable ()
                 )
             )
     ) {
-        // Blurred VisionOS ambient glow orbs behind all UI cards
+        // Radial gradients naturally feather to transparent without heavy blur passes
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .offset(x = (-80).dp, y = (-60).dp)
                 .size(320.dp)
-                .blur(90.dp)
                 .background(
-                    Brush.radialGradient(listOf(GlassColors.OrbBlue, Color.Transparent)),
+                    Brush.radialGradient(listOf(GlassColors.OrbBlue.copy(alpha = 0.55f), Color.Transparent)),
                     shape = CircleShape
                 )
         )
@@ -68,9 +66,8 @@ fun LiquidGlassBackground(modifier: Modifier = Modifier, content: @Composable ()
                 .align(Alignment.TopEnd)
                 .offset(x = 90.dp, y = 140.dp)
                 .size(280.dp)
-                .blur(90.dp)
                 .background(
-                    Brush.radialGradient(listOf(GlassColors.OrbCyan, Color.Transparent)),
+                    Brush.radialGradient(listOf(GlassColors.OrbCyan.copy(alpha = 0.45f), Color.Transparent)),
                     shape = CircleShape
                 )
         )
@@ -79,9 +76,8 @@ fun LiquidGlassBackground(modifier: Modifier = Modifier, content: @Composable ()
                 .align(Alignment.BottomCenter)
                 .offset(y = 120.dp)
                 .size(340.dp)
-                .blur(100.dp)
                 .background(
-                    Brush.radialGradient(listOf(GlassColors.OrbIndigo, Color.Transparent)),
+                    Brush.radialGradient(listOf(GlassColors.OrbIndigo.copy(alpha = 0.50f), Color.Transparent)),
                     shape = CircleShape
                 )
         )

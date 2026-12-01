@@ -21,6 +21,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
@@ -32,26 +33,38 @@ import java.security.MessageDigest
 import java.util.Random
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /**
  * Pure on-device ports of backend/providers/moviebox.js and backend/providers/dramachi.js.
  * - MovieBox: 30-byte HMAC-MD5 request signing, x-client-token, visitor JWT login,
- *   resourceDetectors[].resolutionList[] signed CDN extraction, multi-audio dubs, and external captions.
+ *   resourceDetectors[].resolutionList[] signed CDN extraction, multi-audio dubs,
+ *   play-info/resource fallbacks, and external captions.
  * - Dramachi: api.nodeobjects.com JSON search, title_v2 details, eplist, and getFile CDN URL resolution.
  */
 object MovieBoxDramachiClient {
 
     private val HOST_POOL = listOf(
-        "https://api6.aoneroom.com",
+        "https://api4sg.aoneroom.com",
+        "https://api.inmoviebox.com",
         "https://api5.aoneroom.com",
         "https://api4.aoneroom.com",
-        "https://api4sg.aoneroom.com",
         "https://api3.aoneroom.com",
-        "https://api6sg.aoneroom.com",
-        "https://api.inmoviebox.com",
+        "https://api6.aoneroom.com",
     )
+
+    private val mbHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(3500, TimeUnit.MILLISECONDS)
+            .readTimeout(5000, TimeUnit.MILLISECONDS)
+            .callTimeout(6000, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
 
     private val SIGNATURE_SECRET = byteArrayOf(
         0xef.toByte(), 0xa8.toByte(), 0x91.toByte(), 0x97.toByte(), 0x4e.toByte(),
@@ -64,7 +77,6 @@ object MovieBoxDramachiClient {
 
     private val RETRY_CODES = setOf(403, 406, 407, 429, 500, 502, 503, 504)
     private const val SIGNATURE_BODY_MAX_BYTES = 102400
-    private const val STREAM_REFERER = "https://sportslive.wine"
     private const val DRAMACHI_BASE = "https://api.nodeobjects.com/"
     private const val DRAMACHI_THUMB_BASE = "https://static.nodeobjects.com/thumbnail/"
     private const val DRAMACHI_UA =
@@ -256,7 +268,7 @@ object MovieBoxDramachiClient {
                 val dId = it.str("subjectId")
                 !dId.isNullOrBlank() && dId != subjectId
             }
-            .take(6)
+            .take(8)
 
         if (otherDubs.isNotEmpty()) {
             val dubResults = otherDubs.map { dub ->
@@ -268,6 +280,13 @@ object MovieBoxDramachiClient {
                 }
             }.awaitAll().flatten()
             allStreams.addAll(dubResults)
+        }
+
+        if (allStreams.isEmpty()) {
+            val playInfoJob = async { runCatching { fetchMbPlayInfo(subjectId, season, episode) }.getOrNull() }
+            val resourcesJob = async { runCatching { fetchMbResources(subjectId, season, episode) }.getOrNull() }
+            playInfoJob.await()?.let { allStreams.addAll(playInfoToStreams(it)) }
+            resourcesJob.await()?.let { allStreams.addAll(resourceToStreams(it)) }
         }
 
         allStreams.distinctBy { it.url }.take(40)
@@ -305,6 +324,14 @@ object MovieBoxDramachiClient {
                     if (!match) continue
                 }
                 val rId = e.str("resourceId") ?: e.str("id")
+                if (!rId.isNullOrBlank()) resourceIds.add(rId)
+            }
+        }
+        if (resourceIds.isEmpty()) {
+            val playInfo = runCatching { fetchMbPlayInfo(subjectId, season, episode) }.getOrNull()
+            val streams = playInfo?.getAsJsonArray("streams") ?: playInfo?.obj("data")?.getAsJsonArray("streams") ?: JsonArray()
+            for (el in streams) {
+                val rId = el.takeIf { it.isJsonObject }?.asJsonObject?.str("id")
                 if (!rId.isNullOrBlank()) resourceIds.add(rId)
             }
         }
@@ -505,12 +532,110 @@ object MovieBoxDramachiClient {
         val items = searchMovieBox(title)
         if (items.isEmpty()) return null
         val wantedType = if (type == "series" || type == "tv") "series" else "movie"
-        val norm = title.trim().lowercase()
-        val exact = items.filter { it.displayTitle.lowercase() == norm }
+        val norm = normalizeMbTitle(title)
+        val exact = items.filter { normalizeMbTitle(it.displayTitle) == norm }
         val pool = (if (exact.isNotEmpty()) exact else items).filter { it.type == wantedType }
             .ifEmpty { items }
         val byYear = if (!year.isNullOrBlank()) pool.firstOrNull { it.displayYear == year } else null
         return (byYear ?: pool.firstOrNull())?.id?.removePrefix("mb:")
+    }
+
+    private fun normalizeMbTitle(raw: String): String =
+        raw.lowercase()
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+    private suspend fun fetchMbPlayInfo(subjectId: String, season: Int, episode: Int): JsonObject? {
+        val se = season.coerceAtLeast(0)
+        val ep = episode.coerceAtLeast(0)
+        return mbRequest(
+            "GET",
+            "/wefeed-mobile-bff/subject-api/play-info/v2?subjectId=${enc(subjectId)}&se=$se&ep=$ep",
+            null,
+        )
+    }
+
+    private suspend fun fetchMbResources(subjectId: String, season: Int, episode: Int): JsonObject? {
+        val se = season.coerceAtLeast(0)
+        val ep = episode.coerceAtLeast(0)
+        return mbRequest(
+            "GET",
+            "/wefeed-mobile-bff/subject-api/get-ext-resources?subjectId=${enc(subjectId)}&se=$se&ep=$ep&page=1&perPage=20",
+            null,
+        )
+    }
+
+    private fun playInfoToStreams(payload: JsonObject): List<Stream> {
+        val data = payload.obj("data") ?: payload
+        val streams = data.getAsJsonArray("streams") ?: return emptyList()
+        val cdnHeaders = ProxyHeaders(request = mapOf("User-Agent" to movieBoxUserAgent))
+        val out = mutableListOf<Stream>()
+        for (el in streams) {
+            if (!el.isJsonObject) continue
+            val s = el.asJsonObject
+            val url = s.str("url") ?: continue
+            if (!url.startsWith("http", true) || isDeprecationNoticeUrl(url)) continue
+            val res = s.str("resolutions") ?: s.int("resolution")?.let { "${it}p" } ?: "HD"
+            val codec = s.str("codecName") ?: "H264"
+            val sizeStr = formatBytes(s.longVal("size"))
+            out.add(
+                Stream(
+                    url = url,
+                    rawUrl = url,
+                    name = "MovieBox PlayInfo $res",
+                    title = "MovieBox • $res • $codec",
+                    quality = res.uppercase(),
+                    size = sizeStr,
+                    language = codec,
+                    codec = codec,
+                    addonId = "moviebox-tui",
+                    addonName = "MovieBox Sources",
+                    serverName = "MovieBox",
+                    behaviorHints = BehaviorHints(
+                        notWebReady = url.contains(".mkv", true) || codec.contains("hevc", true),
+                        filename = "MovieBox_$res",
+                        proxyHeaders = cdnHeaders,
+                    ),
+                )
+            )
+        }
+        return out
+    }
+
+    private fun resourceToStreams(payload: JsonObject): List<Stream> {
+        val data = payload.obj("data") ?: payload
+        val list = data.getAsJsonArray("list") ?: return emptyList()
+        val cdnHeaders = ProxyHeaders(request = mapOf("User-Agent" to movieBoxUserAgent))
+        val out = mutableListOf<Stream>()
+        for (el in list) {
+            if (!el.isJsonObject) continue
+            val item = el.asJsonObject
+            val link = item.str("resourceLink") ?: item.str("url") ?: continue
+            if (!link.startsWith("http", true) || isDeprecationNoticeUrl(link)) continue
+            val res = item.int("resolution")?.let { "${it}p" } ?: item.str("resolution") ?: "HD"
+            val title = item.str("title") ?: "MovieBox $res"
+            val sizeStr = formatBytes(item.longVal("size"))
+            out.add(
+                Stream(
+                    url = link,
+                    rawUrl = link,
+                    name = title,
+                    title = "$title • MovieBox",
+                    quality = res.uppercase(),
+                    size = sizeStr,
+                    addonId = "moviebox-tui",
+                    addonName = "MovieBox Sources",
+                    serverName = "MovieBox",
+                    behaviorHints = BehaviorHints(
+                        notWebReady = link.contains(".mkv", true),
+                        filename = title,
+                        proxyHeaders = cdnHeaders,
+                    ),
+                )
+            )
+        }
+        return out
     }
 
     private suspend fun fetchMbDetails(subjectId: String): JsonObject? {
@@ -657,7 +782,7 @@ object MovieBoxDramachiClient {
         body: String?,
         authToken: String?,
     ): JsonObject? = withContext(Dispatchers.IO) {
-        val deadline = System.currentTimeMillis() + 14_000L
+        val deadline = System.currentTimeMillis() + 18_000L
         for (i in HOST_POOL.indices) {
             if (System.currentTimeMillis() > deadline) break
             val idx = (activeHostIdx + i) % HOST_POOL.size
@@ -687,7 +812,7 @@ object MovieBoxDramachiClient {
             }
 
             try {
-                HttpClients.standardClient.newCall(reqBuilder.build()).execute().use { resp ->
+                mbHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
                     resp.header("x-user")?.let { rawUser ->
                         runCatching { JsonParser.parseString(rawUser).asJsonObject }.getOrNull()?.str("token")?.let { tok ->
                             sessionToken = tok
@@ -700,7 +825,15 @@ object MovieBoxDramachiClient {
                         return@use
                     }
                     val txt = resp.body?.string().orEmpty()
-                    val parsed = runCatching { JsonParser.parseString(txt).asJsonObject }.getOrNull() ?: return@use
+                    val parsed = runCatching { JsonParser.parseString(txt).asJsonObject }.getOrNull() ?: run {
+                        activeHostIdx = (idx + 1) % HOST_POOL.size
+                        return@use
+                    }
+                    val apiCode = parsed.int("code")
+                    if (apiCode != null && apiCode != 0 && apiCode != 200) {
+                        activeHostIdx = (idx + 1) % HOST_POOL.size
+                        return@use
+                    }
                     activeHostIdx = idx
                     val data = parsed.obj("data") ?: parsed
                     return@withContext data

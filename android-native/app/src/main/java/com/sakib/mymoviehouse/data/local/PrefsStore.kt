@@ -198,7 +198,7 @@ object PrefsStore {
         prefs?.edit()?.remove(KEY_HOME_SECTIONS)?.apply()
     }
 
-    // ─── Playback Defaults ───
+    // ─── Playback Defaults & PotPlayer EQ / Subtitle Preferences ───
     fun setPreferredQuality(quality: String) {
         _preferredQuality.value = quality
         prefs?.edit()?.putString(KEY_PREF_QUALITY, quality)?.apply()
@@ -207,6 +207,41 @@ object PrefsStore {
     fun setPreferredAudio(lang: String) {
         _preferredAudio.value = lang
         prefs?.edit()?.putString(KEY_PREF_AUDIO, lang)?.apply()
+    }
+
+    fun getEqPreset(): String = prefs?.getString("mmh_eq_preset", "normal") ?: "normal"
+    fun getEqIntensity(): Int = prefs?.getInt("mmh_eq_intensity", 60) ?: 60
+    fun getEqBrightness(): Int = prefs?.getInt("mmh_eq_brightness", 100) ?: 100
+    fun getEqContrast(): Int = prefs?.getInt("mmh_eq_contrast", 100) ?: 100
+    fun getEqSaturation(): Int = prefs?.getInt("mmh_eq_saturation", 100) ?: 100
+    fun getEqSharpness(): Int = prefs?.getInt("mmh_eq_sharpness", 0) ?: 0
+
+    fun saveEqSettings(
+        preset: String,
+        intensity: Int,
+        brightness: Int,
+        contrast: Int,
+        saturation: Int,
+        sharpness: Int,
+    ) {
+        prefs?.edit()
+            ?.putString("mmh_eq_preset", preset)
+            ?.putInt("mmh_eq_intensity", intensity)
+            ?.putInt("mmh_eq_brightness", brightness)
+            ?.putInt("mmh_eq_contrast", contrast)
+            ?.putInt("mmh_eq_saturation", saturation)
+            ?.putInt("mmh_eq_sharpness", sharpness)
+            ?.apply()
+    }
+
+    fun getSubtitleSize(): String = prefs?.getString("mmh_sub_size", "normal") ?: "normal"
+    fun setSubtitleSize(size: String) {
+        prefs?.edit()?.putString("mmh_sub_size", size)?.apply()
+    }
+
+    fun getAudioMode(): String = prefs?.getString("mmh_audio_mode", "normal") ?: "normal"
+    fun setAudioMode(mode: String) {
+        prefs?.edit()?.putString("mmh_audio_mode", mode)?.apply()
     }
 
     private fun loadWatchlist(sp: SharedPreferences): List<Meta> {

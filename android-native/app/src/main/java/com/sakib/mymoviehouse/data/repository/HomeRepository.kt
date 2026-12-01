@@ -7,6 +7,7 @@ import com.sakib.mymoviehouse.data.model.AddonHealthItem
 import com.sakib.mymoviehouse.data.model.AddonInfo
 import com.sakib.mymoviehouse.data.model.AddonScanStatus
 import com.sakib.mymoviehouse.data.model.AppConfig
+import com.sakib.mymoviehouse.data.model.AzNudePageDetail
 import com.sakib.mymoviehouse.data.model.BehaviorHints
 import com.sakib.mymoviehouse.data.model.Catalog
 import com.sakib.mymoviehouse.data.model.CloudStreamActionResponse
@@ -313,6 +314,13 @@ class HomeRepository {
         }
         return tmdbClient.fetchSimilar(type, id)
     }
+
+    suspend fun fetchAzNudeDetail(id: String): AzNudePageDetail? =
+        DirectSiteScrapers.scrapeAzNudeDetail(id)
+
+    suspend fun resolveAzNudeClipStreams(clipPageUrl: String): List<Stream> =
+        DirectSiteScrapers.getCustomStreams(DirectSiteScrapers.encodeAzNudeId(clipPageUrl))
+            .filter { StreamUrlResolver.isValidPlayableStream(it) }
 
     suspend fun fetchPersonCredits(nameOrId: String): PersonCreditsResponse =
         tmdbClient.fetchPersonCredits(nameOrId)

@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.sakib.mymoviehouse.data.local.PrefsStore
 import com.sakib.mymoviehouse.data.model.AddonScanStatus
+import com.sakib.mymoviehouse.data.model.AzNudePageDetail
+import com.sakib.mymoviehouse.data.model.AzNudeVideoClip
 import com.sakib.mymoviehouse.data.model.CastMember
 import com.sakib.mymoviehouse.data.model.Episode
 import com.sakib.mymoviehouse.data.model.Meta
@@ -43,6 +45,10 @@ data class DetailUiState(
     val selectedActor: CastMember? = null,
     val actorCredits: PersonCreditsResponse? = null,
     val isActorLoading: Boolean = false,
+    val azNudeDetail: AzNudePageDetail? = null,
+    val isAzNudeLoading: Boolean = false,
+    val resolvingClipId: String? = null,
+    val azClipError: String? = null,
 ) {
     val filteredStreams: List<ResolvedStream>
         get() {
@@ -81,16 +87,21 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
         currentType = type
         currentId = id
 
+        val isAzNude = id.startsWith("cs:aznude:")
         _uiState.value = DetailUiState(
             meta = initialPreview,
             isMetaLoading = true,
             isSavedInWatchlist = PrefsStore.isInWatchlist(id),
             isStreamsLoading = type != "series",
+            isAzNudeLoading = isAzNude,
         )
 
         viewModelScope.launch {
             val similarDeferred = async {
                 runCatching { repository.fetchSimilar(type, id) }.getOrDefault(emptyList())
+            }
+            val azNudeDeferred = async {
+                if (isAzNude) runCatching { repository.fetchAzNudeDetail(id) }.getOrNull() else null
             }
 
             var fetchError: String? = null
@@ -102,12 +113,15 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
             }
 
             val similarItems = similarDeferred.await()
+            val azDetail = azNudeDeferred.await()
 
             if (loadedMeta == null) {
                 _uiState.value = _uiState.value.copy(
                     isMetaLoading = false,
                     metaError = fetchError ?: "Details not found for this title.",
                     similar = similarItems,
+                    azNudeDetail = azDetail,
+                    isAzNudeLoading = false,
                 )
                 return@launch
             }
@@ -121,6 +135,8 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
                 metaError = null,
                 isSavedInWatchlist = PrefsStore.isInWatchlist(loadedMeta.id.ifBlank { id }),
                 similar = similarItems,
+                azNudeDetail = azDetail,
+                isAzNudeLoading = false,
             )
 
             if (resolvedType == "series" || resolvedType == "tv") {
@@ -130,6 +146,31 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
                 selectSeason(firstSeason)
             } else {
                 loadStreams(resolvedType, loadedMeta.id.ifBlank { id }, label = null)
+            }
+        }
+    }
+
+    fun resolveAndPlayAzNudeClip(
+        clip: AzNudeVideoClip,
+        onReady: (primary: ResolvedStream, all: List<ResolvedStream>, playTitle: String) -> Unit,
+    ) {
+        if (clip.pageUrl.isBlank()) return
+        val clipKey = clip.id.ifBlank { clip.pageUrl }
+        _uiState.value = _uiState.value.copy(resolvingClipId = clipKey, azClipError = null)
+        viewModelScope.launch {
+            val raw = runCatching { repository.resolveAzNudeClipStreams(clip.pageUrl) }.getOrDefault(emptyList())
+            val resolved = StreamUrlResolver.sortStreams(raw.mapNotNull { StreamUrlResolver.resolve(it) })
+            _uiState.value = _uiState.value.copy(
+                resolvingClipId = null,
+                azClipError = if (resolved.isEmpty()) "No playable video stream found on clip page." else null,
+            )
+            val first = resolved.firstOrNull()
+            if (first != null) {
+                val titleStr = listOfNotNull(
+                    clip.celebName?.takeIf { it.isNotBlank() },
+                    clip.movieTitle?.takeIf { it.isNotBlank() && it != clip.celebName },
+                ).joinToString(" • ").ifBlank { clip.title }
+                onReady(first, resolved, titleStr)
             }
         }
     }

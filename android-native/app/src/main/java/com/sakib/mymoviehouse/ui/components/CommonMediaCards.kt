@@ -79,9 +79,11 @@ fun PosterGlassCard(
                     AsyncImage(
                         model = ImageRequest.Builder(context)
                             .data(img)
+                            .size(280, 420)
+                            .allowRgb565(true)
                             .memoryCachePolicy(CachePolicy.ENABLED)
                             .diskCachePolicy(CachePolicy.ENABLED)
-                            .crossfade(true)
+                            .crossfade(false)
                             .build(),
                         contentDescription = meta.displayTitle,
                         modifier = Modifier.fillMaxSize(),
@@ -272,7 +274,7 @@ fun LandscapePlatformCard(
     val baseMod = if (cardWidth != null) modifier.width(cardWidth) else modifier.fillMaxWidth()
 
     GlassCard(
-        modifier = baseMod.clickable(onClick = onClick),
+        modifier = baseMod,
         shape = RoundedCornerShape(18.dp),
         contentPadding = 0.dp,
         borderColor = GlassColors.GlassBorder,
@@ -292,9 +294,11 @@ fun LandscapePlatformCard(
                     AsyncImage(
                         model = ImageRequest.Builder(context)
                             .data(img)
+                            .size(480, 270)
+                            .allowRgb565(true)
                             .memoryCachePolicy(CachePolicy.ENABLED)
                             .diskCachePolicy(CachePolicy.ENABLED)
-                            .crossfade(true)
+                            .crossfade(false)
                             .build(),
                         contentDescription = meta.displayTitle,
                         modifier = Modifier.fillMaxSize(),

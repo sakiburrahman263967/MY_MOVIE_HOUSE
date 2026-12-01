@@ -21,8 +21,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -52,6 +52,10 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,16 +73,20 @@ import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.sakib.mymoviehouse.data.model.AddonScanStatus
+import com.sakib.mymoviehouse.data.model.AzNudeImageItem
 import com.sakib.mymoviehouse.data.model.CastMember
 import com.sakib.mymoviehouse.data.model.Episode
 import com.sakib.mymoviehouse.data.model.Meta
 import com.sakib.mymoviehouse.data.model.Season
 import com.sakib.mymoviehouse.data.model.SubtitleTrack
 import com.sakib.mymoviehouse.data.remote.ResolvedStream
+import com.sakib.mymoviehouse.ui.components.AzNudeHubTab
+import com.sakib.mymoviehouse.ui.components.AzNudePhotoLightboxDialog
 import com.sakib.mymoviehouse.ui.components.BackendErrorCard
 import com.sakib.mymoviehouse.ui.components.PosterGlassCard
 import com.sakib.mymoviehouse.ui.components.ServerWakeLoadingCard
 import com.sakib.mymoviehouse.ui.components.SpatialBrandingFooter
+import com.sakib.mymoviehouse.ui.components.azNudeHubItems
 import com.sakib.mymoviehouse.ui.theme.AccentPillButton
 import com.sakib.mymoviehouse.ui.theme.GlassCard
 import com.sakib.mymoviehouse.ui.theme.GlassColors
@@ -102,10 +110,15 @@ fun DetailScreen(
         meta: Meta?,
         episodeLabel: String?,
         subtitles: List<SubtitleTrack>,
+        allStreams: List<ResolvedStream>,
     ) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val isAzNudeItem = id.startsWith("cs:aznude:")
+    var azTab by remember(id) { mutableStateOf(AzNudeHubTab.PRIMARY) }
+    var lightboxImages by remember { mutableStateOf<List<AzNudeImageItem>>(emptyList()) }
+    var lightboxStartIndex by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(type, id) {
         viewModel.load(type = type, id = id, initialPreview = initialPreview)
@@ -128,14 +141,16 @@ fun DetailScreen(
                         .fillMaxWidth()
                         .height(334.dp),
                 ) {
-                    val backdropUrl = meta?.bestBackdrop
+                    val backdropUrl = state.azNudeDetail?.posterUrl ?: meta?.bestBackdrop
                     if (!backdropUrl.isNullOrBlank()) {
                         AsyncImage(
                             model = ImageRequest.Builder(context)
                                 .data(backdropUrl)
+                                .size(720, 480)
+                                .allowRgb565(true)
                                 .memoryCachePolicy(CachePolicy.ENABLED)
                                 .diskCachePolicy(CachePolicy.ENABLED)
-                                .crossfade(true)
+                                .crossfade(false)
                                 .build(),
                             contentDescription = meta?.displayTitle,
                             modifier = Modifier.fillMaxSize(),
@@ -225,13 +240,16 @@ fun DetailScreen(
                             contentPadding = 0.dp,
                             borderColor = GlassColors.GlassBorderBright,
                         ) {
-                            if (!meta?.poster.isNullOrBlank()) {
+                            val posterToShow = state.azNudeDetail?.posterUrl ?: meta?.poster
+                            if (!posterToShow.isNullOrBlank()) {
                                 AsyncImage(
                                     model = ImageRequest.Builder(context)
-                                        .data(meta?.poster)
+                                        .data(posterToShow)
+                                        .size(260, 390)
+                                        .allowRgb565(true)
                                         .memoryCachePolicy(CachePolicy.ENABLED)
                                         .diskCachePolicy(CachePolicy.ENABLED)
-                                        .crossfade(true)
+                                        .crossfade(false)
                                         .build(),
                                     contentDescription = meta?.displayTitle,
                                     modifier = Modifier.fillMaxSize(),
@@ -295,7 +313,7 @@ fun DetailScreen(
                                     AccentPillButton(
                                         onClick = {
                                             val titleText = buildPlayTitle(meta?.displayTitle, state.selectedEpisodeLabel)
-                                            onPlayStream(quickPlayStream, titleText, meta, state.selectedEpisodeLabel, state.subtitles)
+                                            onPlayStream(quickPlayStream, titleText, meta, state.selectedEpisodeLabel, state.subtitles, state.streams)
                                         }
                                     ) {
                                         Row(
@@ -342,7 +360,7 @@ fun DetailScreen(
                             AccentPillButton(
                                 onClick = {
                                     val titleText = buildPlayTitle(meta?.displayTitle, state.selectedEpisodeLabel)
-                                    onPlayStream(directStream, titleText, meta, state.selectedEpisodeLabel, state.subtitles)
+                                    onPlayStream(directStream, titleText, meta, state.selectedEpisodeLabel, state.subtitles, state.streams)
                                 }
                             ) {
                                 Row(
@@ -401,6 +419,28 @@ fun DetailScreen(
                 }
             }
 
+            // AZNude Full Movie & Actress Filmography Hub (Movie-Wise Categories + Separated Videos & Images)
+            if (isAzNudeItem) {
+                azNudeHubItems(
+                    detail = state.azNudeDetail,
+                    isLoading = state.isAzNudeLoading,
+                    selectedTab = azTab,
+                    resolvingClipId = state.resolvingClipId,
+                    azClipError = state.azClipError,
+                    onSelectTab = { azTab = it },
+                    onNavigateMeta = onMovieClick,
+                    onPlayClip = { clip ->
+                        viewModel.resolveAndPlayAzNudeClip(clip) { primary, all, playTitle ->
+                            onPlayStream(primary, playTitle, meta, clip.movieTitle, emptyList(), all)
+                        }
+                    },
+                    onOpenLightbox = { imgs, startIdx ->
+                        lightboxImages = imgs
+                        lightboxStartIndex = startIdx
+                    },
+                )
+            }
+
             // Cast Row (tap an actor to see their filmography & bio)
             if (meta != null && meta.cast.isNotEmpty()) {
                 item(key = "cast_section") {
@@ -416,7 +456,10 @@ fun DetailScreen(
                             contentPadding = PaddingValues(horizontal = 20.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            items(meta.cast.take(15), key = { "${it.name}_${it.character.orEmpty()}" }) { actor ->
+                            itemsIndexed(
+                                items = meta.cast.take(15),
+                                key = { idx, actor -> "cast_${idx}_${actor.name}_${actor.character.orEmpty()}" },
+                            ) { _, actor ->
                                 CastChipCard(
                                     actor = actor,
                                     onClick = { viewModel.openActorCredits(actor) },
@@ -449,7 +492,7 @@ fun DetailScreen(
                             contentPadding = PaddingValues(horizontal = 20.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            items(seasons, key = { it.seasonNumber }) { season ->
+                            itemsIndexed(seasons, key = { idx, s -> "sea_${idx}_${s.seasonNumber}" }) { _, season ->
                                 val selected = state.selectedSeason == season.seasonNumber
                                 val label = buildString {
                                     append(season.name?.takeIf { it.isNotBlank() } ?: "Season ${season.seasonNumber}")
@@ -493,7 +536,10 @@ fun DetailScreen(
                                 contentPadding = PaddingValues(horizontal = 20.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                items(state.episodes, key = { "${it.seasonNumber}_${it.episodeNumber}_${it.id}" }) { ep ->
+                                itemsIndexed(
+                                    items = state.episodes,
+                                    key = { idx, ep -> "ep_${idx}_${ep.seasonNumber}_${ep.episodeNumber}_${ep.id}" },
+                                ) { _, ep ->
                                     EpisodeGlassCard(
                                         episode = ep,
                                         selected = state.selectedEpisodeId == ep.id ||
@@ -527,7 +573,7 @@ fun DetailScreen(
                             )
                         }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(state.subtitles, key = { "${it.id}_${it.url}" }) { sub ->
+                            itemsIndexed(state.subtitles, key = { idx, sub -> "sub_${idx}_${sub.id}_${sub.url}" }) { _, sub ->
                                 val isSel = state.selectedSubtitle?.url == sub.url
                                 GlassPillButton(
                                     onClick = { viewModel.selectSubtitle(sub) },
@@ -627,7 +673,7 @@ fun DetailScreen(
                     // Live Per-Addon Status Chips Row
                     if (state.addonStatuses.isNotEmpty()) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(state.addonStatuses, key = { it.id }) { status ->
+                            itemsIndexed(state.addonStatuses, key = { idx, st -> "st_${idx}_${st.id}" }) { _, status ->
                                 AddonScanChip(
                                     status = status,
                                     isSelected = state.selectedAddonFilterId == status.id,
@@ -680,7 +726,7 @@ fun DetailScreen(
                             AccentPillButton(
                                 onClick = {
                                     val titleText = buildPlayTitle(meta?.displayTitle, state.selectedEpisodeLabel)
-                                    onPlayStream(directStream, titleText, meta, state.selectedEpisodeLabel, state.subtitles)
+                                    onPlayStream(directStream, titleText, meta, state.selectedEpisodeLabel, state.subtitles, state.streams)
                                 }
                             ) {
                                 Row(
@@ -727,15 +773,15 @@ fun DetailScreen(
                     }
                 }
             } else {
-                items(
+                itemsIndexed(
                     items = state.filteredStreams,
-                    key = { "${it.addonId}_${it.serverLabel}_${it.playableUrl}_${it.qualityBadge}" },
-                ) { stream ->
+                    key = { idx, it -> "strm_${idx}_${it.addonId}_${it.playableUrl}_${it.qualityBadge}" },
+                ) { _, stream ->
                     StreamSourceCard(
                         stream = stream,
                         onPlay = {
                             val titleText = buildPlayTitle(meta?.displayTitle, state.selectedEpisodeLabel)
-                            onPlayStream(stream, titleText, meta, state.selectedEpisodeLabel, state.subtitles)
+                            onPlayStream(stream, titleText, meta, state.selectedEpisodeLabel, state.subtitles, state.streams)
                         },
                     )
                 }
@@ -782,7 +828,7 @@ fun DetailScreen(
                             contentPadding = PaddingValues(horizontal = 20.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            items(state.similar, key = { "sim_${it.id}_${it.displayTitle}" }) { sim ->
+                            itemsIndexed(state.similar, key = { idx, sim -> "sim_${idx}_${sim.id}" }) { _, sim ->
                                 PosterGlassCard(meta = sim, onClick = { onMovieClick(sim) })
                             }
                         }
@@ -865,7 +911,7 @@ fun DetailScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 24.dp),
                 ) {
-                    items(uniqueAddons, key = { "modal_${it.id}" }) { status ->
+                    itemsIndexed(uniqueAddons, key = { idx, st -> "modal_${idx}_${st.id}" }) { _, status ->
                         val isSel = state.selectedAddonFilterId == status.id
                         GlassCard(
                             modifier = Modifier.fillMaxWidth(),
@@ -1009,7 +1055,7 @@ fun DetailScreen(
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                             contentPadding = PaddingValues(bottom = 24.dp),
                         ) {
-                            items(castItems, key = { "ac_${it.id}_${it.displayTitle}" }) { creditItem ->
+                            gridItemsIndexed(castItems, key = { idx, it -> "ac_${idx}_${it.id}" }) { _, creditItem ->
                                 PosterGlassCard(
                                     meta = creditItem,
                                     cardWidth = null,
@@ -1024,6 +1070,14 @@ fun DetailScreen(
                 }
             }
         }
+    }
+
+    if (lightboxImages.isNotEmpty()) {
+        AzNudePhotoLightboxDialog(
+            images = lightboxImages,
+            initialIndex = lightboxStartIndex,
+            onDismiss = { lightboxImages = emptyList() },
+        )
     }
 }
 
@@ -1114,8 +1168,11 @@ private fun CastChipCard(
                     AsyncImage(
                         model = ImageRequest.Builder(context)
                             .data(actor.photo)
+                            .size(160, 160)
+                            .allowRgb565(true)
                             .memoryCachePolicy(CachePolicy.ENABLED)
                             .diskCachePolicy(CachePolicy.ENABLED)
+                            .crossfade(false)
                             .build(),
                         contentDescription = actor.name,
                         modifier = Modifier.fillMaxSize(),
@@ -1173,9 +1230,11 @@ private fun EpisodeGlassCard(
                     AsyncImage(
                         model = ImageRequest.Builder(context)
                             .data(episode.stillPath)
+                            .size(464, 216)
+                            .allowRgb565(true)
                             .memoryCachePolicy(CachePolicy.ENABLED)
                             .diskCachePolicy(CachePolicy.ENABLED)
-                            .crossfade(true)
+                            .crossfade(false)
                             .build(),
                         contentDescription = episode.name,
                         modifier = Modifier.fillMaxSize(),

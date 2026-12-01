@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -111,6 +112,25 @@ fun SettingsScreen(
     var embyToken by remember { mutableStateOf("") }
     var embyUser by remember { mutableStateOf("") }
     var embyPass by remember { mutableStateOf("") }
+
+    val groupedHomeCatalogs = remember(state.allCatalogs, state.catalogSourceFilter, state.sectionSearch) {
+        val q = state.sectionSearch.trim().lowercase()
+        state.allCatalogs.filter { cat ->
+            val matchesSource = when (state.catalogSourceFilter) {
+                "tmdb" -> (cat.sourceType == "tmdb" || cat.addonId.orEmpty().startsWith("tmdb"))
+                "stremio" -> (cat.sourceType == "stremio" || (!cat.addonId.orEmpty().startsWith("tmdb") && !cat.addonId.orEmpty().startsWith("cloudstream") && !cat.addonId.orEmpty().startsWith("cs_")))
+                "cloudstream" -> (cat.sourceType == "cloudstream" || cat.addonId.orEmpty().startsWith("cloudstream") || cat.addonId.orEmpty().startsWith("cs_"))
+                "adult" -> SettingsViewModel.isAdultCatalogDef(cat)
+                else -> true
+            }
+            val matchesSearch = q.isEmpty() ||
+                cat.name.lowercase().contains(q) ||
+                (cat.addonName?.lowercase()?.contains(q) == true) ||
+                SettingsViewModel.catalogGroupName(cat).lowercase().contains(q) ||
+                cat.type.lowercase().contains(q)
+            matchesSource && matchesSearch
+        }.groupBy { SettingsViewModel.catalogGroupName(it) }.entries.toList()
+    }
 
     val context = LocalContext.current
     val m3uFilePicker = rememberLauncherForActivityResult(
@@ -394,6 +414,7 @@ fun SettingsScreen(
             AdminTab.HOME_CATALOG -> {
                 homeCatalogTabItems(
                     state = state,
+                    groupedCatalogs = groupedHomeCatalogs,
                     viewModel = viewModel,
                 )
             }
@@ -707,7 +728,7 @@ private fun LazyListScope.providersTabItems(
         }
     }
 
-    items(state.filteredProviders, key = { "prov_${it.id}" }) { item ->
+    itemsIndexed(state.filteredProviders, key = { idx, it -> "prov_${idx}_${it.id}" }) { _, item ->
         ProviderResourceCard(
             item = item,
             onToggle = { viewModel.toggleProviderResource(item) },
@@ -816,7 +837,7 @@ private fun LazyListScope.installedAddonsTabItems(
         }
     }
 
-    items(state.addons, key = { "inst_${it.id}" }) { addon ->
+    itemsIndexed(state.addons, key = { idx, it -> "inst_${idx}_${it.id}" }) { _, addon ->
         val health = state.addonHealthMap[addon.id]
         GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
             Row(
@@ -1095,7 +1116,7 @@ private fun LazyListScope.liveTvTabItems(
         )
     }
 
-    items(state.iptvPlaylists, key = { "pl_cfg_${it.id}" }) { pl ->
+    itemsIndexed(state.iptvPlaylists, key = { idx, it -> "pl_cfg_${idx}_${it.id}" }) { _, pl ->
         GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1279,7 +1300,7 @@ private fun LazyListScope.cloudStreamTabItems(
     }
 
     // Repo Accordions
-    items(state.csRepos, key = { "csrepo_${it.id}" }) { repo ->
+    itemsIndexed(state.csRepos, key = { idx, it -> "csrepo_${idx}_${it.id}" }) { _, repo ->
         SettingsCloudStreamRepoAccordion(
             repo = repo,
             isExpanded = state.expandedRepoId == repo.id,
@@ -1331,7 +1352,7 @@ private fun LazyListScope.cloudStreamTabItems(
         }
     }
 
-    items(state.ftpServers, key = { "cs_ftp_$it" }) { serverUrl ->
+    itemsIndexed(state.ftpServers, key = { idx, it -> "cs_ftp_${idx}_$it" }) { _, serverUrl ->
         GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 12.dp) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1383,7 +1404,7 @@ private fun LazyListScope.cloudStreamTabItems(
         }
     }
 
-    items(state.embyServers, key = { "cs_emby_${it.id}" }) { srv ->
+    itemsIndexed(state.embyServers, key = { idx, it -> "cs_emby_${idx}_${it.id}" }) { _, srv ->
         GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 12.dp) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1480,8 +1501,16 @@ private fun SettingsCloudStreamRepoAccordion(
                     }
                 }
 
-                val filteredPlugins = repo.plugins.filter {
+                val allMatchedPlugins = repo.plugins.filter {
                     pluginSearch.isBlank() || it.name.contains(pluginSearch.trim(), ignoreCase = true)
+                }
+                val filteredPlugins = allMatchedPlugins.take(60)
+                if (allMatchedPlugins.size > 60) {
+                    Text(
+                        text = "Showing 60 of ${allMatchedPlugins.size} extensions — type above to filter",
+                        color = GlassColors.TextTertiary,
+                        fontSize = 10.sp,
+                    )
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1537,26 +1566,10 @@ private fun SettingsCloudStreamRepoAccordion(
 @OptIn(ExperimentalLayoutApi::class)
 private fun LazyListScope.homeCatalogTabItems(
     state: SettingsUiState,
+    groupedCatalogs: List<Map.Entry<String, List<Catalog>>>,
     viewModel: SettingsViewModel,
 ) {
     val q = state.sectionSearch.trim().lowercase()
-    val filtered = state.allCatalogs.filter { cat ->
-        val matchesSource = when (state.catalogSourceFilter) {
-            "tmdb" -> (cat.sourceType == "tmdb" || cat.addonId.orEmpty().startsWith("tmdb"))
-            "stremio" -> (cat.sourceType == "stremio" || (!cat.addonId.orEmpty().startsWith("tmdb") && !cat.addonId.orEmpty().startsWith("cloudstream") && !cat.addonId.orEmpty().startsWith("cs_")))
-            "cloudstream" -> (cat.sourceType == "cloudstream" || cat.addonId.orEmpty().startsWith("cloudstream") || cat.addonId.orEmpty().startsWith("cs_"))
-            "adult" -> SettingsViewModel.isAdultCatalogDef(cat)
-            else -> true
-        }
-        val matchesSearch = q.isEmpty() ||
-            cat.name.lowercase().contains(q) ||
-            (cat.addonName?.lowercase()?.contains(q) == true) ||
-            SettingsViewModel.catalogGroupName(cat).lowercase().contains(q) ||
-            cat.type.lowercase().contains(q)
-        matchesSource && matchesSearch
-    }
-
-    val grouped = filtered.groupBy { SettingsViewModel.catalogGroupName(it) }
 
     item(key = "home_catalog_controls") {
         GlassCard(modifier = Modifier.fillMaxWidth()) {
@@ -1638,11 +1651,11 @@ private fun LazyListScope.homeCatalogTabItems(
             )
         }
     } else {
-        grouped.forEach { (groupName, groupCatalogs) ->
+        groupedCatalogs.forEachIndexed { gIdx, (groupName, groupCatalogs) ->
             val isExpanded = state.expandedCatalogGroups.contains(groupName) || q.isNotEmpty()
             val activeInGroup = groupCatalogs.count { state.enabledSectionKeys.contains(it.catalogKey) }
 
-            item(key = "cat_grp_header_$groupName") {
+            item(key = "cat_grp_header_${gIdx}_$groupName") {
                 GlassCard(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(18.dp),
@@ -1684,7 +1697,7 @@ private fun LazyListScope.homeCatalogTabItems(
             }
 
             if (isExpanded) {
-                items(groupCatalogs, key = { "cat_item_${groupName}_${it.catalogKey}" }) { cat: Catalog ->
+                itemsIndexed(groupCatalogs, key = { cIdx, cat -> "cat_item_${gIdx}_${cIdx}_${cat.catalogKey}" }) { _, cat ->
                     val enabled = state.enabledSectionKeys.contains(cat.catalogKey)
                     GlassCard(
                         modifier = Modifier

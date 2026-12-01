@@ -15,12 +15,14 @@ import com.sakib.mymoviehouse.data.model.IptvPlaylist
 import com.sakib.mymoviehouse.data.model.ProviderResourceItem
 import com.sakib.mymoviehouse.data.remote.ApiErrorParser
 import com.sakib.mymoviehouse.data.repository.HomeRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class AdminTab(val label: String) {
     ADD_IMPORT("Add & Import"),
@@ -118,41 +120,66 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoadingCatalogs = true)
             try {
-                val (config, catalogs, cs, providers, iptvRes) = coroutineScope {
-                    val cfg = async { repository.fetchConfig() }
-                    val cats = async { runCatching { repository.fetchAllCatalogDefinitions() }.getOrDefault(emptyList()) }
-                    val cRes = async { runCatching { repository.fetchCloudStreamRepos() }.getOrNull() }
-                    val pList = async { runCatching { repository.fetchUnifiedProviderResources() }.getOrDefault(emptyList()) }
-                    val iptv = async { runCatching { repository.fetchIptvChannels() }.getOrNull() }
-                    FiveTuple(cfg.await(), cats.await(), cRes.await(), pList.await(), iptv.await())
+                val loaded = withContext(Dispatchers.IO) {
+                    val (config, catalogs, cs, providers, iptvRes) = coroutineScope {
+                        val cfg = async { repository.fetchConfig() }
+                        val cats = async { runCatching { repository.fetchAllCatalogDefinitions() }.getOrDefault(emptyList()) }
+                        val cRes = async { runCatching { repository.fetchCloudStreamRepos() }.getOrNull() }
+                        val pList = async { runCatching { repository.fetchUnifiedProviderResources() }.getOrDefault(emptyList()) }
+                        val iptv = async { runCatching { repository.fetchIptvChannels() }.getOrNull() }
+                        FiveTuple(cfg.await(), cats.await(), cRes.await(), pList.await(), iptv.await())
+                    }
+                    val hasSaved = PrefsStore.hasSavedHomeSections()
+                    val savedSections = PrefsStore.getEnabledHomeSections()
+                    val browseable = catalogs
+                        .filterNot { it.extraRequired.contains("search") }
+                        .distinctBy { it.catalogKey }
+                    val effectiveKeys = if (hasSaved) {
+                        savedSections.toSet()
+                    } else {
+                        browseable.filterNot { isAdultCatalogDef(it) }.take(12).map { it.catalogKey }.toSet()
+                    }
+                    val defaultExpanded = browseable.map { catalogGroupName(it) }.distinct().take(1).toSet()
+                    val addons = runCatching { repository.fetchAddons() }.getOrDefault(emptyList())
+                    val playlists = runCatching { repository.fetchIptvPlaylists() }.getOrDefault(emptyList())
+                    val loadedCs3 = runCatching { repository.getLoadedCs3Keys() }.getOrDefault(emptySet())
+                    val ftps = runCatching { repository.fetchFtpServers() }.getOrDefault(emptyList())
+                    val embys = runCatching { repository.fetchEmbyServers() }.getOrDefault(emptyList())
+
+                    SettingsLoadedSnapshot(
+                        config = config,
+                        addons = addons,
+                        providers = providers,
+                        playlists = playlists,
+                        iptvTotal = iptvRes?.total ?: 0,
+                        csRepos = cs?.repos ?: emptyList(),
+                        csMasterEnabled = cs?.masterEnabled ?: true,
+                        loadedCs3Keys = loadedCs3,
+                        ftpServers = ftps,
+                        embyServers = embys,
+                        browseable = browseable,
+                        effectiveKeys = effectiveKeys,
+                        defaultExpanded = defaultExpanded,
+                    )
                 }
-                val hasSaved = PrefsStore.hasSavedHomeSections()
-                val savedSections = PrefsStore.getEnabledHomeSections()
-                val browseable = catalogs.filterNot { it.extraRequired.contains("search") }
-                val effectiveKeys = if (hasSaved) {
-                    savedSections.toSet()
-                } else {
-                    browseable.filterNot { isAdultCatalogDef(it) }.take(12).map { it.catalogKey }.toSet()
-                }
-                val defaultExpanded = browseable.map { catalogGroupName(it) }.distinct().take(2).toSet()
 
                 _uiState.value = _uiState.value.copy(
-                    savedTmdbKey = config.tmdbApiKey.orEmpty(),
-                    tmdbKeyInput = config.tmdbApiKey.orEmpty(),
-                    addons = repository.fetchAddons(),
-                    providerResources = providers,
-                    iptvPlaylists = repository.fetchIptvPlaylists(),
-                    iptvChannelCount = iptvRes?.total ?: 0,
-                    csRepos = cs?.repos ?: emptyList(),
-                    csMasterEnabled = cs?.masterEnabled ?: true,
-                    loadedCs3Keys = repository.getLoadedCs3Keys(),
-                    ftpServers = repository.fetchFtpServers(),
-                    embyServers = repository.fetchEmbyServers(),
+                    savedTmdbKey = loaded.config.tmdbApiKey.orEmpty(),
+                    tmdbKeyInput = loaded.config.tmdbApiKey.orEmpty(),
+                    addons = loaded.addons,
+                    providerResources = loaded.providers,
+                    iptvPlaylists = loaded.playlists,
+                    iptvChannelCount = loaded.iptvTotal,
+                    csRepos = loaded.csRepos,
+                    csMasterEnabled = loaded.csMasterEnabled,
+                    loadedCs3Keys = loaded.loadedCs3Keys,
+                    ftpServers = loaded.ftpServers,
+                    embyServers = loaded.embyServers,
                     localProxyUrl = LocalCloudstreamProxy.baseUrl,
                     isLocalProxyRunning = LocalCloudstreamProxy.isRunning,
-                    allCatalogs = browseable,
-                    enabledSectionKeys = effectiveKeys,
-                    expandedCatalogGroups = defaultExpanded,
+                    allCatalogs = loaded.browseable,
+                    enabledSectionKeys = loaded.effectiveKeys,
+                    expandedCatalogGroups = loaded.defaultExpanded,
                     isLoadingCatalogs = false,
                 )
             } catch (e: Exception) {
@@ -163,6 +190,22 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
             }
         }
     }
+
+    private data class SettingsLoadedSnapshot(
+        val config: com.sakib.mymoviehouse.data.model.AppConfig,
+        val addons: List<AddonInfo>,
+        val providers: List<ProviderResourceItem>,
+        val playlists: List<IptvPlaylist>,
+        val iptvTotal: Int,
+        val csRepos: List<CloudStreamRepo>,
+        val csMasterEnabled: Boolean,
+        val loadedCs3Keys: Set<String>,
+        val ftpServers: List<String>,
+        val embyServers: List<EmbyServerConfig>,
+        val browseable: List<Catalog>,
+        val effectiveKeys: Set<String>,
+        val defaultExpanded: Set<String>,
+    )
 
     private data class FiveTuple<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
 

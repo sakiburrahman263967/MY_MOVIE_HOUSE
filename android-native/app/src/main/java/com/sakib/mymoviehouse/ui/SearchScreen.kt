@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -253,10 +253,10 @@ fun SearchScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 contentPadding = PaddingValues(bottom = 110.dp),
             ) {
-                items(
+                itemsIndexed(
                     items = filteredResults,
-                    key = { "sr_${it.id}_${it.displayTitle}" },
-                ) { movie ->
+                    key = { idx, it -> "sr_${idx}_${it.id}_${it.displayTitle}" },
+                ) { _, movie ->
                     PosterGlassCard(
                         meta = movie,
                         cardWidth = null,

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -326,7 +327,7 @@ private fun StremioAddonsTab(
             }
         }
 
-        items(state.addons, key = { it.id }) { addon ->
+        itemsIndexed(state.addons, key = { idx, it -> "add_${idx}_${it.id}" }) { _, addon ->
             InstalledAddonCard(
                 addon = addon,
                 health = state.healthMap[addon.id],
@@ -553,7 +554,7 @@ private fun CloudStreamTab(
         }
 
         // Installed Repos & Plugins
-        items(state.csRepos, key = { it.id }) { repo ->
+        itemsIndexed(state.csRepos, key = { idx, it -> "csr_${idx}_${it.id}" }) { _, repo ->
             CloudStreamRepoCard(
                 repo = repo,
                 isExpanded = state.expandedRepoId == repo.id,
@@ -768,7 +769,7 @@ private fun FtpAndEmbyTab(
             }
         }
 
-        items(state.ftpServers, key = { "ftp_$it" }) { serverUrl ->
+        itemsIndexed(state.ftpServers, key = { idx, it -> "ftp_${idx}_$it" }) { _, serverUrl ->
             GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -829,7 +830,7 @@ private fun FtpAndEmbyTab(
             }
         }
 
-        items(state.embyServers, key = { it.id }) { srv ->
+        itemsIndexed(state.embyServers, key = { idx, it -> "emby_${idx}_${it.id}" }) { _, srv ->
             GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

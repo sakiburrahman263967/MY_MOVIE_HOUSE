@@ -149,87 +149,229 @@ class EmbyAndBdixClient {
                         }?.asJsonObject ?: epItems.getOrNullOrNull(episode - 1)?.asJsonObject ?: continue
 
                         val targetEpId = targetEp.str("Id") ?: continue
-                        val epPath = targetEp.str("Path").orEmpty()
                         val epTitle = targetEp.str("Name") ?: "Episode $episode"
-                        val streamUrl = "$cleanBase/emby/Videos/$targetEpId/stream.mkv?Static=true&api_key=${enc(session.token)}"
-                        if (!seenUrls.add(streamUrl)) continue
-
-                        val quality = detectQuality("$epTitle $epPath")
-                        results.add(
-                            Stream(
-                                url = streamUrl,
-                                rawUrl = streamUrl,
-                                name = "[Emby] ${server.name} - $quality",
-                                title = "$itemName S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')}: $epTitle",
-                                quality = quality,
-                                size = "Emby Direct",
-                                addonId = "emby-${server.id}",
-                                addonName = server.name,
-                                serverName = server.name,
-                                behaviorHints = BehaviorHints(
-                                    notWebReady = true,
-                                    filename = epPath.substringAfterLast('/').ifBlank { "$itemName.mkv" },
-                                    proxyHeaders = ProxyHeaders(request = embyHeaders),
-                                ),
-                            )
+                        val displayTitle = "$itemName S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')}: $epTitle"
+                        buildEmbyStreamsForItem(
+                            cleanBase = cleanBase,
+                            server = server,
+                            session = session,
+                            embyHeaders = embyHeaders,
+                            item = targetEp,
+                            itemId = targetEpId,
+                            fallbackName = displayTitle,
+                            displayTitle = displayTitle,
+                            seenUrls = seenUrls,
+                            out = results,
                         )
                     } else if (type.equals("Episode", ignoreCase = true)) {
                         val idx = item.int("IndexNumber")
                         val pIdx = item.int("ParentIndexNumber") ?: 1
                         if (idx == episode && pIdx == season) {
-                            val streamUrl = "$cleanBase/emby/Videos/$itemId/stream.mkv?Static=true&api_key=${enc(session.token)}"
-                            if (!seenUrls.add(streamUrl)) continue
-                            val itemPath = item.str("Path").orEmpty()
-                            val quality = detectQuality("$itemName $itemPath")
-                            results.add(
-                                Stream(
-                                    url = streamUrl,
-                                    rawUrl = streamUrl,
-                                    name = "[Emby] ${server.name} - $quality",
-                                    title = "$title S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')}: $itemName",
-                                    quality = quality,
-                                    size = "Emby Direct",
-                                    addonId = "emby-${server.id}",
-                                    addonName = server.name,
-                                    serverName = server.name,
-                                    behaviorHints = BehaviorHints(
-                                        notWebReady = true,
-                                        filename = itemPath.substringAfterLast('/').ifBlank { "$itemName.mkv" },
-                                        proxyHeaders = ProxyHeaders(request = embyHeaders),
-                                    ),
-                                )
+                            val displayTitle = "$title S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')}: $itemName"
+                            buildEmbyStreamsForItem(
+                                cleanBase = cleanBase,
+                                server = server,
+                                session = session,
+                                embyHeaders = embyHeaders,
+                                item = item,
+                                itemId = itemId,
+                                fallbackName = itemName,
+                                displayTitle = displayTitle,
+                                seenUrls = seenUrls,
+                                out = results,
                             )
                         }
                     }
                 } else {
                     if (!isTitleMatch(itemName, title, year)) continue
-                    val streamUrl = "$cleanBase/emby/Videos/$itemId/stream.mkv?Static=true&api_key=${enc(session.token)}"
-                    if (!seenUrls.add(streamUrl)) continue
-                    val itemPath = item.str("Path").orEmpty()
-                    val quality = detectQuality("$itemName $itemPath")
-                    results.add(
-                        Stream(
-                            url = streamUrl,
-                            rawUrl = streamUrl,
-                            name = "[Emby] ${server.name} - $quality",
-                            title = "$itemName (${server.name})",
-                            quality = quality,
-                            size = "Emby Direct",
-                            addonId = "emby-${server.id}",
-                            addonName = server.name,
-                            serverName = server.name,
-                            behaviorHints = BehaviorHints(
-                                notWebReady = true,
-                                filename = itemPath.substringAfterLast('/').ifBlank { "$itemName.mkv" },
-                                proxyHeaders = ProxyHeaders(request = embyHeaders),
-                            ),
-                        )
+                    buildEmbyStreamsForItem(
+                        cleanBase = cleanBase,
+                        server = server,
+                        session = session,
+                        embyHeaders = embyHeaders,
+                        item = item,
+                        itemId = itemId,
+                        fallbackName = itemName,
+                        displayTitle = "$itemName (${server.name})",
+                        seenUrls = seenUrls,
+                        out = results,
                     )
                 }
             }
             if (results.isNotEmpty()) break
         }
         return results
+    }
+
+    private suspend fun buildEmbyStreamsForItem(
+        cleanBase: String,
+        server: EmbyServerConfig,
+        session: EmbySession,
+        embyHeaders: Map<String, String>,
+        item: JsonObject,
+        itemId: String,
+        fallbackName: String,
+        displayTitle: String,
+        seenUrls: HashSet<String>,
+        out: MutableList<Stream>,
+    ) {
+        val itemPath = item.str("Path").orEmpty()
+        var mediaSources = item.getAsJsonArray("MediaSources")
+            ?.mapNotNull { it.takeIf { el -> el.isJsonObject }?.asJsonObject }
+            .orEmpty()
+
+        // Fallback to PlaybackInfo when item search response omits MediaSources
+        if (mediaSources.isEmpty()) {
+            val pbUrl = buildString {
+                append("$cleanBase/emby/Items/$itemId/PlaybackInfo")
+                if (!session.userId.isNullOrBlank()) append("?UserId=${session.userId}")
+            }
+            val pbBody = runCatching {
+                HttpClients.getString(pbUrl, useFastLan = true, headers = embyHeaders)
+            }.getOrNull()
+            val pbJson = pbBody?.let { runCatching { JsonParser.parseString(it).asJsonObject }.getOrNull() }
+            mediaSources = pbJson?.getAsJsonArray("MediaSources")
+                ?.mapNotNull { it.takeIf { el -> el.isJsonObject }?.asJsonObject }
+                .orEmpty()
+        }
+
+        if (mediaSources.isEmpty()) {
+            val fallbackMsId = "mediasource_$itemId"
+            val ext = itemPath.substringAfterLast('.', "").lowercase()
+                .takeIf { it in setOf("mkv", "mp4", "avi", "ts", "webm", "mov", "m4v") }
+                ?.let { ".$it" }
+                .orEmpty()
+            val streamUrl = "$cleanBase/emby/Videos/$itemId/stream$ext?Static=true&MediaSourceId=${enc(fallbackMsId)}&api_key=${enc(session.token)}"
+            if (!seenUrls.add(streamUrl)) return
+            val quality = detectQuality("$fallbackName $itemPath")
+            out.add(
+                Stream(
+                    url = streamUrl,
+                    rawUrl = streamUrl,
+                    name = "[Emby] ${server.name} - $quality",
+                    title = displayTitle,
+                    quality = quality,
+                    size = "Emby Direct",
+                    addonId = "emby-${server.id}",
+                    addonName = server.name,
+                    serverName = server.name,
+                    behaviorHints = BehaviorHints(
+                        notWebReady = true,
+                        filename = itemPath.substringAfterLast('/').ifBlank { "$fallbackName.mkv" },
+                        proxyHeaders = ProxyHeaders(request = embyHeaders),
+                    ),
+                )
+            )
+            return
+        }
+
+        for (ms in mediaSources) {
+            val msId = ms.str("Id") ?: "mediasource_$itemId"
+            val msPath = ms.str("Path").orEmpty().ifBlank { itemPath }
+            val msName = ms.str("Name").orEmpty()
+            val container = ms.str("Container")?.trim()?.trimStart('.')?.lowercase()
+                ?.takeIf { it.isNotBlank() && !it.contains(",") }
+                ?: msPath.substringAfterLast('.', "").lowercase()
+                    .takeIf { it in setOf("mkv", "mp4", "avi", "ts", "webm", "mov", "m4v") }
+            val ext = container?.let { ".$it" }.orEmpty()
+
+            val streamUrl = "$cleanBase/emby/Videos/$itemId/stream$ext?Static=true&MediaSourceId=${enc(msId)}&api_key=${enc(session.token)}"
+            if (!seenUrls.add(streamUrl)) continue
+
+            val mediaStreams = ms.getAsJsonArray("MediaStreams")
+                ?.mapNotNull { it.takeIf { el -> el.isJsonObject }?.asJsonObject }
+                .orEmpty()
+
+            val videoStream = mediaStreams.firstOrNull { it.str("Type").equals("Video", ignoreCase = true) }
+            val height = videoStream?.int("Height") ?: 0
+            val width = videoStream?.int("Width") ?: 0
+            val videoCodec = videoStream?.str("Codec")?.uppercase()
+            val quality = when {
+                width >= 3800 || height >= 2100 -> "4K"
+                height >= 1400 -> "1440p"
+                height >= 1000 -> "1080p"
+                height >= 700 -> "720p"
+                height >= 450 -> "480p"
+                else -> detectQuality("$fallbackName $msName $msPath")
+            }
+
+            val audioStreams = mediaStreams.filter { it.str("Type").equals("Audio", ignoreCase = true) }
+            val soundCodec = audioStreams.firstOrNull()?.str("Codec")?.uppercase()
+            val audioLangs = audioStreams.mapNotNull { st ->
+                val raw = st.str("Language") ?: st.str("DisplayTitle")
+                normalizeEmbyLang(raw)
+            }.distinct()
+
+            val sizeBytes = ms.get("Size")?.takeIf { !it.isJsonNull }?.let { runCatching { it.asLong }.getOrNull() }
+            val sizeLabel = formatEmbyBytes(sizeBytes) ?: "Emby Direct"
+            val langLabel = when {
+                audioLangs.size > 2 -> "Multi Audio (${audioLangs.take(3).joinToString(", ")})"
+                audioLangs.size == 2 -> "Dual Audio (${audioLangs.joinToString(", ")})"
+                audioLangs.size == 1 -> audioLangs.first()
+                else -> null
+            }
+
+            out.add(
+                Stream(
+                    url = streamUrl,
+                    rawUrl = streamUrl,
+                    name = "[Emby] ${server.name} - $quality",
+                    title = listOfNotNull(
+                        displayTitle,
+                        videoCodec,
+                        soundCodec,
+                        container?.uppercase(),
+                    ).joinToString(" • "),
+                    quality = quality,
+                    size = sizeLabel,
+                    codec = videoCodec,
+                    sound = soundCodec,
+                    language = langLabel,
+                    audioLangs = audioLangs,
+                    isDual = audioLangs.size == 2,
+                    isMulti = audioLangs.size > 2,
+                    addonId = "emby-${server.id}",
+                    addonName = server.name,
+                    serverName = server.name,
+                    behaviorHints = BehaviorHints(
+                        notWebReady = true,
+                        filename = msPath.substringAfterLast('/').ifBlank { "$fallbackName${ext.ifBlank { ".mkv" }}" },
+                        audioCodec = soundCodec,
+                        proxyHeaders = ProxyHeaders(request = embyHeaders),
+                    ),
+                )
+            )
+        }
+    }
+
+    private fun normalizeEmbyLang(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val lower = raw.lowercase()
+        return when {
+            lower.startsWith("eng") || lower == "en" -> "English"
+            lower.startsWith("hin") || lower == "hi" -> "Hindi"
+            lower.startsWith("ben") || lower == "bn" || lower.contains("bangla") -> "Bangla"
+            lower.startsWith("tam") || lower == "ta" -> "Tamil"
+            lower.startsWith("tel") || lower == "te" -> "Telugu"
+            lower.startsWith("mal") || lower == "ml" -> "Malayalam"
+            lower.startsWith("kan") || lower == "kn" -> "Kannada"
+            lower.startsWith("urd") || lower == "ur" -> "Urdu"
+            lower.startsWith("kor") || lower == "ko" -> "Korean"
+            lower.startsWith("jpn") || lower.startsWith("jap") || lower == "ja" -> "Japanese"
+            lower.startsWith("spa") || lower == "es" -> "Spanish"
+            lower.startsWith("fre") || lower.startsWith("fra") || lower == "fr" -> "French"
+            lower.startsWith("ger") || lower.startsWith("deu") || lower == "de" -> "German"
+            lower.startsWith("ara") || lower == "ar" -> "Arabic"
+            else -> null
+        }
+    }
+
+    private fun formatEmbyBytes(bytes: Long?): String? {
+        if (bytes == null || bytes <= 0L) return null
+        val gb = bytes / (1024.0 * 1024.0 * 1024.0)
+        if (gb >= 1.0) return String.format(java.util.Locale.US, "%.1f GB", gb)
+        val mb = bytes / (1024.0 * 1024.0)
+        return "${mb.toInt().coerceAtLeast(1)} MB"
     }
 
     // ─── CTGMovies Direct Scraper ───

@@ -2,6 +2,11 @@ package com.sakib.mymoviehouse.data.remote
 
 import android.util.Base64
 import com.google.gson.JsonParser
+import com.sakib.mymoviehouse.data.model.AzNudeCelebRef
+import com.sakib.mymoviehouse.data.model.AzNudeImageItem
+import com.sakib.mymoviehouse.data.model.AzNudeMovieGroup
+import com.sakib.mymoviehouse.data.model.AzNudePageDetail
+import com.sakib.mymoviehouse.data.model.AzNudeVideoClip
 import com.sakib.mymoviehouse.data.model.BehaviorHints
 import com.sakib.mymoviehouse.data.model.Catalog
 import com.sakib.mymoviehouse.data.model.CloudStreamPlugin
@@ -12,6 +17,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -32,6 +39,7 @@ import kotlin.math.abs
 object DirectSiteScrapers {
 
     private val customMetaCache = ConcurrentHashMap<String, Meta>()
+    private val azNudeDetailCache = ConcurrentHashMap<String, AzNudePageDetail>()
 
     private const val CHROME_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -222,7 +230,7 @@ object DirectSiteScrapers {
         searchQuery: String = "",
         section: String = "recent",
         letter: String = "",
-    ): List<Meta> {
+    ): List<Meta> = coroutineScope {
         val p = page.coerceAtLeast(1)
         val q = searchQuery.trim()
         val sec = section.trim().lowercase()
@@ -241,11 +249,83 @@ object DirectSiteScrapers {
         val html = HttpClients.getString(
             url = targetUrl,
             headers = mapOf("User-Agent" to CHROME_UA),
-        ) ?: return emptyList()
+        )
+        val items = if (!html.isNullOrBlank()) parseAzNudeListDocument(Jsoup.parse(html, targetUrl)) else mutableListOf()
 
-        val doc = Jsoup.parse(html, targetUrl)
+        // AZNude's /search.html renders results via client-side Google CSE; provide direct slug + letter browse fallback
+        if (q.isNotBlank() && items.isEmpty()) {
+            val slug = q.lowercase().replace(Regex("[^a-z0-9]"), "")
+            val firstChar = slug.firstOrNull()?.takeIf { it in 'a'..'z' }
+            if (firstChar != null && slug.length >= 2) {
+                val directCelebUrl = "https://www.aznude.com/view/celeb/$firstChar/$slug.html"
+                val directMovieUrl = "https://www.aznude.com/view/movie/$firstChar/$slug.html"
+                val browseCelebsUrl = "https://www.aznude.com/browse/celebs/$firstChar/1.html"
+                val browseMoviesUrl = "https://www.aznude.com/browse/movies/$firstChar/1.html"
+
+                val celebDirectDef = async {
+                    runCatching { scrapeAzNudeDetail(directCelebUrl) }.getOrNull()?.let { det ->
+                        val id = "cs:aznude:${enc(det.pageUrl)}"
+                        Meta(
+                            id = id,
+                            name = det.title,
+                            title = det.title,
+                            type = "movie",
+                            poster = det.posterUrl.orEmpty(),
+                            background = det.posterUrl.orEmpty(),
+                            character = "Actress • AZNude",
+                            description = "${det.groups.size} Movies • ${det.allVideos.size} Videos • ${det.allImages.size} Images",
+                            href = det.pageUrl,
+                            addonId = "cloudstream-AzNude",
+                            addonName = "AzNude",
+                            genres = listOf("Adult", "AzNude", "Actress"),
+                        ).also { customMetaCache[id] = it }
+                    }
+                }
+                val movieDirectDef = async {
+                    runCatching { scrapeAzNudeDetail(directMovieUrl) }.getOrNull()?.let { det ->
+                        val id = "cs:aznude:${enc(det.pageUrl)}"
+                        Meta(
+                            id = id,
+                            name = det.title,
+                            title = det.title,
+                            type = "movie",
+                            poster = det.posterUrl.orEmpty(),
+                            background = det.posterUrl.orEmpty(),
+                            character = "Movie • AZNude",
+                            description = "${det.allVideos.size} Videos • ${det.allImages.size} Images",
+                            href = det.pageUrl,
+                            addonId = "cloudstream-AzNude",
+                            addonName = "AzNude",
+                            genres = listOf("Adult", "AzNude", "Movie"),
+                        ).also { customMetaCache[id] = it }
+                    }
+                }
+                val celebBrowseDef = async {
+                    val h = HttpClients.getString(browseCelebsUrl, headers = mapOf("User-Agent" to CHROME_UA))
+                    if (!h.isNullOrBlank()) parseAzNudeListDocument(Jsoup.parse(h, browseCelebsUrl)) else emptyList()
+                }
+                val movieBrowseDef = async {
+                    val h = HttpClients.getString(browseMoviesUrl, headers = mapOf("User-Agent" to CHROME_UA))
+                    if (!h.isNullOrBlank()) parseAzNudeListDocument(Jsoup.parse(h, browseMoviesUrl)) else emptyList()
+                }
+
+                celebDirectDef.await()?.let { items.add(it) }
+                movieDirectDef.await()?.let { items.add(it) }
+                val words = q.lowercase().split(Regex("\\s+")).filter { it.length >= 2 }
+                val candidates = (celebBrowseDef.await() + movieBrowseDef.await()).filter { m ->
+                    val hay = m.displayTitle.lowercase()
+                    words.all { hay.contains(it) } || hay.contains(q.lowercase())
+                }
+                for (c in candidates) {
+                    if (items.none { it.id == c.id }) items.add(c)
+                }
+            }
+        }
+        items
+    }
+
+    private fun parseAzNudeListDocument(doc: Document): MutableList<Meta> {
         val items = mutableListOf<Meta>()
-
         val verticalItems = doc.select(".vertical-list__item")
         if (verticalItems.isNotEmpty()) {
             for (el in verticalItems) {
@@ -256,7 +336,14 @@ object DirectSiteScrapers {
                     ?: img?.attr("src").orEmpty()
                 val title = el.selectFirst(".vertical-list__title")?.text()?.trim()
                     ?: img?.attr("alt")?.trim()
-                    ?: "AZNude Movie"
+                    ?: "AZNude"
+                val isCeleb = link.contains("/view/celeb/", true)
+                val isMovie = link.contains("/view/movie/", true)
+                val kindTag = when {
+                    isCeleb -> "Actress • AZNude"
+                    isMovie -> "Movie • AZNude"
+                    else -> "Clip • AZNude"
+                }
                 val id = "cs:aznude:${enc(link)}"
                 val meta = Meta(
                     id = id,
@@ -265,11 +352,12 @@ object DirectSiteScrapers {
                     type = "movie",
                     poster = poster,
                     background = poster,
-                    description = title,
+                    character = kindTag,
+                    description = "$title ($kindTag)",
                     href = link,
                     addonId = "cloudstream-AzNude",
                     addonName = "AzNude",
-                    genres = listOf("Adult", "AzNude", "Celebrity"),
+                    genres = listOfNotNull("Adult", "AzNude", if (isCeleb) "Actress" else "Movie"),
                 )
                 customMetaCache[id] = meta
                 items.add(meta)
@@ -283,28 +371,311 @@ object DirectSiteScrapers {
                 val img = el.selectFirst("img")
                 val poster = img?.absUrl("src")?.takeIf { it.startsWith("http") }
                     ?: el.selectFirst("[data-thumb]")?.attr("data-thumb").orEmpty()
-                val title = img?.attr("alt")?.trim()?.takeIf { it.isNotBlank() }
+                val rawTitle = img?.attr("alt")?.trim()?.takeIf { it.isNotBlank() }
+                    ?: a.attr("lightbox")?.replace(Regex("<[^>]+>"), " ")?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotBlank() }
                     ?: a.attr("title").trim().takeIf { it.isNotBlank() }
                     ?: continue
+                val isCeleb = link.contains("/view/celeb/", true)
                 val id = "cs:aznude:${enc(link)}"
                 val meta = Meta(
                     id = id,
-                    name = title,
-                    title = title,
+                    name = rawTitle,
+                    title = rawTitle,
                     type = "movie",
                     poster = poster,
                     background = poster,
-                    description = title,
+                    character = if (isCeleb) "Actress • AZNude" else "AZNude Clip",
+                    description = rawTitle,
                     href = link,
                     addonId = "cloudstream-AzNude",
                     addonName = "AzNude",
-                    genres = listOf("Adult", "AzNude", "Celebrity"),
+                    genres = listOf("Adult", "AzNude", if (isCeleb) "Actress" else "Clip"),
                 )
                 customMetaCache[id] = meta
                 items.add(meta)
             }
         }
         return items
+    }
+
+    /**
+     * Full website-parity AZNude parser:
+     * - Celeb/Actress pages (`/view/celeb/...`): Movie-wise categories where each Movie has separated videos & images + clickable Movie URLs
+     * - Movie pages (`/view/movie/...`): Clickable Actresses starring in the movie + separated all videos & all images + per-actress breakdown
+     * - Clip pages (`/azncdn/...`): Direct video + related info
+     */
+    suspend fun scrapeAzNudeDetail(idOrUrl: String): AzNudePageDetail? {
+        val pageUrl = if (idOrUrl.startsWith("cs:aznude:")) {
+            resolveUrlFromCustomId(idOrUrl)
+        } else if (idOrUrl.startsWith("http", true)) {
+            idOrUrl
+        } else if (idOrUrl.startsWith("/")) {
+            "https://www.aznude.com$idOrUrl"
+        } else null
+        if (pageUrl.isNullOrBlank()) return null
+
+        azNudeDetailCache[pageUrl]?.let { return it }
+
+        val html = HttpClients.getString(
+            url = pageUrl,
+            headers = mapOf("User-Agent" to CHROME_UA, "Referer" to "https://www.aznude.com/"),
+        ) ?: return null
+
+        val doc = Jsoup.parse(html, pageUrl)
+        val kind = when {
+            pageUrl.contains("/view/celeb/", true) -> "celeb"
+            pageUrl.contains("/view/movie/", true) -> "movie"
+            else -> "video"
+        }
+
+        val pageTitle = doc.selectFirst("h1.single-page-banner__title")?.text()?.trim()
+            ?: doc.select("h1")
+                .map { it.text().trim() }
+                .firstOrNull { it.isNotBlank() && !it.startsWith("Country:", true) }
+            ?: doc.selectFirst("meta[property=og:title]")?.attr("content")?.trim()
+            ?: "AZNude"
+
+        if (pageTitle.contains("404", true) || pageTitle.contains("Page Not Found", true)) {
+            return null
+        }
+
+        val posterUrl = when (kind) {
+            "celeb" -> doc.selectFirst("img[src*='/biopic/']")?.absUrl("src")?.takeIf { it.isNotBlank() }
+            "movie" -> doc.selectFirst("img[src*='/boxpic/']")?.absUrl("src")?.takeIf { it.isNotBlank() }
+            else -> null
+        } ?: doc.selectFirst("meta[property=og:image]")?.attr("content")?.takeIf { it.startsWith("http") }
+            ?: doc.selectFirst(".media-list img")?.absUrl("src")?.takeIf { it.isNotBlank() }
+
+        val groups = mutableListOf<AzNudeMovieGroup>()
+        val allVideos = mutableListOf<AzNudeVideoClip>()
+        val allImages = mutableListOf<AzNudeImageItem>()
+        val actresses = mutableListOf<AzNudeCelebRef>()
+        var parentMovieUrl: String? = null
+        var parentMovieTitle: String? = null
+
+        val wrappers = doc.select("div.single-page-title-wrapper")
+        if (wrappers.isNotEmpty()) {
+            for (wrapper in wrappers) {
+                val titleAnchor = wrapper.selectFirst("a.single-page-title") ?: continue
+                val targetUrl = titleAnchor.absUrl("href").takeIf { it.startsWith("http") }
+                val h2 = titleAnchor.selectFirst("h2.single-page-title-text") ?: titleAnchor
+                val mainSpan = h2.selectFirst("span")?.text()?.trim()?.trimEnd(':')?.trim()
+                val fullSectionTitle = h2.text().replace(Regex("\\s+"), " ").trim()
+                val badgeText = titleAnchor.selectFirst(".single-page-title-movie-badge")?.text()?.trim()
+                val yearMatch = Regex("\\((\\d{4})\\)").find(fullSectionTitle)?.groupValues?.get(1)
+                val cleanHeading = if (!mainSpan.isNullOrBlank()) {
+                    mainSpan
+                } else {
+                    fullSectionTitle.replace(Regex("\\(\\d{4}\\)"), "").trim()
+                }
+
+                // Locate adjacent .media-list sibling right after this wrapper
+                var mediaListEl: Element? = wrapper.nextElementSibling()
+                while (mediaListEl != null && !mediaListEl.hasClass("media-list") && !mediaListEl.hasClass("single-page-title-wrapper")) {
+                    mediaListEl = mediaListEl.nextElementSibling()
+                }
+                if (mediaListEl == null || !mediaListEl.hasClass("media-list")) {
+                    mediaListEl = wrapper.parent()?.selectFirst(".media-list")
+                }
+
+                val secVideos = mutableListOf<AzNudeVideoClip>()
+                val secImages = mutableListOf<AzNudeImageItem>()
+
+                if (mediaListEl != null) {
+                    parseAzNudeMediaList(
+                        mediaListEl = mediaListEl,
+                        kind = kind,
+                        pageTitle = pageTitle,
+                        pageUrl = pageUrl,
+                        sectionTitle = cleanHeading.ifBlank { fullSectionTitle },
+                        sectionUrl = targetUrl,
+                        outVideos = secVideos,
+                        outImages = secImages,
+                    )
+                }
+
+                if (secVideos.isNotEmpty() || secImages.isNotEmpty()) {
+                    val subLbl = when {
+                        kind == "celeb" -> listOfNotNull(yearMatch, badgeText).joinToString(" • ").ifBlank { "Movie" }
+                        kind == "movie" -> fullSectionTitle.substringAfter(":", "").trim().takeIf { it.isNotBlank() }?.let { "as $it" }
+                        else -> badgeText
+                    }
+                    groups.add(
+                        AzNudeMovieGroup(
+                            title = cleanHeading.ifBlank { fullSectionTitle },
+                            year = yearMatch,
+                            targetUrl = targetUrl,
+                            subLabel = subLbl,
+                            videos = secVideos,
+                            images = secImages,
+                        )
+                    )
+                    allVideos.addAll(secVideos)
+                    allImages.addAll(secImages)
+
+                    if (kind == "movie" && targetUrl?.contains("/view/celeb/", true) == true) {
+                        val roleText = fullSectionTitle.substringAfter(":", "").trim().takeIf { it.isNotBlank() }
+                        val firstThumb = secImages.firstOrNull()?.thumbUrl ?: secVideos.firstOrNull()?.thumbUrl
+                        if (actresses.none { it.url == targetUrl }) {
+                            actresses.add(
+                                AzNudeCelebRef(
+                                    name = cleanHeading.ifBlank { fullSectionTitle },
+                                    role = roleText,
+                                    url = targetUrl,
+                                    photoUrl = firstThumb,
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Fallback if page has direct .media-list without single-page-title-wrapper
+        if (groups.isEmpty()) {
+            doc.select(".media-list").forEach { ml ->
+                val secVids = mutableListOf<AzNudeVideoClip>()
+                val secImgs = mutableListOf<AzNudeImageItem>()
+                parseAzNudeMediaList(
+                    mediaListEl = ml,
+                    kind = kind,
+                    pageTitle = pageTitle,
+                    pageUrl = pageUrl,
+                    sectionTitle = pageTitle,
+                    sectionUrl = pageUrl,
+                    outVideos = secVids,
+                    outImages = secImgs,
+                )
+                allVideos.addAll(secVids)
+                allImages.addAll(secImgs)
+            }
+        }
+
+        if (kind == "video") {
+            doc.selectFirst("a[href*='/view/movie/']")?.let { a ->
+                parentMovieUrl = a.absUrl("href").takeIf { it.startsWith("http") }
+                parentMovieTitle = a.text().trim().takeIf { it.isNotBlank() }
+            }
+            doc.select("a[href*='/view/celeb/']").forEach { a ->
+                val u = a.absUrl("href").takeIf { it.startsWith("http") } ?: return@forEach
+                val nm = a.text().trim().takeIf { it.isNotBlank() } ?: return@forEach
+                if (actresses.none { it.url == u }) {
+                    actresses.add(AzNudeCelebRef(name = nm, url = u))
+                }
+            }
+        }
+
+        val subtitle = when (kind) {
+            "celeb" -> "${groups.size} Movies • ${allVideos.size} Videos • ${allImages.size} Images"
+            "movie" -> listOfNotNull(
+                actresses.takeIf { it.isNotEmpty() }?.let { "${it.size} Actresses" },
+                "${allVideos.size} Videos",
+                "${allImages.size} Images",
+            ).joinToString(" • ")
+            else -> listOfNotNull(parentMovieTitle, "${allVideos.size} Related Clips").joinToString(" • ")
+        }
+
+        val detail = AzNudePageDetail(
+            kind = kind,
+            pageUrl = pageUrl,
+            title = pageTitle,
+            subtitle = subtitle,
+            posterUrl = posterUrl,
+            actresses = actresses,
+            parentMovieUrl = parentMovieUrl,
+            parentMovieTitle = parentMovieTitle,
+            groups = groups,
+            allVideos = allVideos.distinctBy { it.pageUrl.ifBlank { it.id } },
+            allImages = allImages.distinctBy { it.fullUrl },
+        )
+        azNudeDetailCache[pageUrl] = detail
+
+        // Keep customMetaCache warm for title / poster
+        val cacheId = "cs:aznude:${enc(pageUrl)}"
+        customMetaCache[cacheId] = Meta(
+            id = cacheId,
+            name = pageTitle,
+            title = pageTitle,
+            type = "movie",
+            poster = posterUrl,
+            background = posterUrl,
+            character = if (kind == "celeb") "Actress • AZNude" else "Movie • AZNude",
+            description = subtitle,
+            href = pageUrl,
+            addonId = "cloudstream-AzNude",
+            addonName = "AzNude",
+            genres = listOf("Adult", "AzNude", if (kind == "celeb") "Actress" else "Movie"),
+        )
+        return detail
+    }
+
+    private fun parseAzNudeMediaList(
+        mediaListEl: Element,
+        kind: String,
+        pageTitle: String,
+        pageUrl: String,
+        sectionTitle: String,
+        sectionUrl: String?,
+        outVideos: MutableList<AzNudeVideoClip>,
+        outImages: MutableList<AzNudeImageItem>,
+    ) {
+        val mTitle = if (kind == "celeb") sectionTitle else pageTitle
+        val mUrl = if (kind == "celeb") sectionUrl else pageUrl
+        val cName = if (kind == "movie") sectionTitle else pageTitle
+        val cUrl = if (kind == "movie") sectionUrl else pageUrl
+
+        mediaListEl.select("div.video-list-item").forEachIndexed { idx, vEl ->
+            val a = vEl.selectFirst("a[data-type='video']") ?: vEl.selectFirst("a[href]") ?: return@forEachIndexed
+            val clipHref = a.absUrl("href").takeIf { it.startsWith("http") } ?: return@forEachIndexed
+            val img = a.selectFirst("img")
+            val thumb = a.attr("data-thumb").takeIf { it.startsWith("http") }
+                ?: img?.absUrl("src")?.takeIf { it.startsWith("http") }
+                ?: ""
+            val duration = vEl.selectFirst(".video-timestamp")?.text()?.trim()?.takeIf { it.isNotBlank() }
+            val country = vEl.selectFirst(".video-country")?.text()?.trim()?.takeIf { it.isNotBlank() }
+            val isNew = vEl.selectFirst(".video-new-label") != null
+            val lightboxTitle = a.attr("lightbox").replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
+            val clipTitle = when {
+                kind == "movie" -> "$cName — Clip ${idx + 1}"
+                kind == "celeb" -> "$mTitle — Clip ${idx + 1}"
+                else -> lightboxTitle.ifBlank { "Clip ${idx + 1}" }
+            }
+            val vidId = vEl.attr("data-video-id").ifBlank { clipHref.substringAfterLast('/').substringBefore('.') }
+            outVideos.add(
+                AzNudeVideoClip(
+                    id = vidId,
+                    title = clipTitle,
+                    pageUrl = clipHref,
+                    thumbUrl = thumb,
+                    duration = duration,
+                    movieTitle = mTitle,
+                    movieUrl = mUrl,
+                    celebName = cName,
+                    celebUrl = cUrl,
+                    country = country,
+                    isNew = isNew,
+                )
+            )
+        }
+
+        mediaListEl.select("a.picture.show-pic, a[data-type='pic']").forEach { pEl ->
+            val fullUrl = pEl.absUrl("href").takeIf { it.startsWith("http") } ?: return@forEach
+            val img = pEl.selectFirst("img")
+            val thumb = img?.absUrl("src")?.takeIf { it.startsWith("http") } ?: fullUrl
+            val caption = pEl.attr("lightbox").replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
+                .ifBlank { "$mTitle • $cName" }
+            outImages.add(
+                AzNudeImageItem(
+                    fullUrl = fullUrl,
+                    thumbUrl = thumb,
+                    title = caption,
+                    movieTitle = mTitle,
+                    movieUrl = mUrl,
+                    celebName = cName,
+                    celebUrl = cUrl,
+                )
+            )
+        }
     }
 
     suspend fun scrapeXnxxCatalog(page: Int = 1, searchQuery: String = ""): List<Meta> {
@@ -466,8 +837,34 @@ object DirectSiteScrapers {
         return items
     }
 
+    fun encodeAzNudeId(url: String): String = "cs:aznude:${enc(url)}"
+
     suspend fun getCustomMeta(id: String): Meta {
-        customMetaCache[id]?.let { return it }
+        customMetaCache[id]?.let { existing ->
+            if (!id.startsWith("cs:aznude:") || !existing.poster.isNullOrBlank()) return existing
+        }
+        if (id.startsWith("cs:aznude:")) {
+            runCatching { scrapeAzNudeDetail(id) }.getOrNull()?.let { det ->
+                val resolvedId = encodeAzNudeId(det.pageUrl)
+                val meta = Meta(
+                    id = resolvedId,
+                    name = det.title,
+                    title = det.title,
+                    type = "movie",
+                    poster = det.posterUrl,
+                    background = det.posterUrl,
+                    character = if (det.kind == "celeb") "Actress • AZNude" else "Movie • AZNude",
+                    description = det.subtitle ?: det.title,
+                    href = det.pageUrl,
+                    addonId = "cloudstream-AzNude",
+                    addonName = "AzNude",
+                    genres = listOf("Adult", "AzNude", if (det.kind == "celeb") "Actress" else "Movie"),
+                )
+                customMetaCache[id] = meta
+                customMetaCache[resolvedId] = meta
+                return meta
+            }
+        }
         val url = resolveUrlFromCustomId(id)
         val slugTitle = url?.trimEnd('/')?.substringAfterLast('/')
             ?.replace(Regex("[-_]"), " ")
@@ -606,37 +1003,69 @@ object DirectSiteScrapers {
                     pageUrl,
                     headers = mapOf("User-Agent" to CHROME_UA, "Referer" to "https://www.aznude.com/"),
                 ) ?: return emptyList()
-                Regex("https?://[^\"'\\s<>]+\\.m3u8", RegexOption.IGNORE_CASE).find(html)?.value?.let { m3u8 ->
-                    streams.add(
-                        Stream(
-                            url = m3u8,
-                            rawUrl = m3u8,
-                            name = "[AzNude] Direct HLS ⚡",
-                            title = "${cached?.displayTitle ?: "AzNude"} • Direct HLS",
-                            quality = "HD",
-                            addonId = "cloudstream-AzNude",
-                            addonName = "[CloudStream] AzNude",
-                            serverName = "AzNude",
-                            behaviorHints = BehaviorHints(proxyHeaders = ProxyHeaders(mapOf("Referer" to "https://www.aznude.com/"))),
+                val azHeaders = mapOf("Referer" to "https://www.aznude.com/", "User-Agent" to CHROME_UA)
+
+                fun collectAzStreams(sourceHtml: String, labelPrefix: String) {
+                    Regex("https?://[^\"'\\s<>]+\\.m3u8", RegexOption.IGNORE_CASE)
+                        .findAll(sourceHtml).map { it.value }.distinct().take(2).forEachIndexed { idx, m3u8 ->
+                            streams.add(
+                                Stream(
+                                    url = m3u8,
+                                    rawUrl = m3u8,
+                                    name = if (idx == 0) "[AzNude] Direct HLS ⚡" else "[AzNude] HLS Mirror ${idx + 1}",
+                                    title = "$labelPrefix • Direct HLS",
+                                    quality = "HD",
+                                    addonId = "cloudstream-AzNude",
+                                    addonName = "[CloudStream] AzNude",
+                                    serverName = "AzNude",
+                                    behaviorHints = BehaviorHints(proxyHeaders = ProxyHeaders(azHeaders)),
+                                )
+                            )
+                        }
+                    val mp4s = Regex("https?://[^\"'\\s<>]+\\.mp4", RegexOption.IGNORE_CASE)
+                        .findAll(sourceHtml).map { it.value }.distinct().toList()
+                    val orderedMp4 = listOfNotNull(
+                        mp4s.firstOrNull { it.contains("_hd.mp4", true) }?.let { "1080P" to it },
+                        mp4s.firstOrNull { it.contains("_hi.mp4", true) }?.let { "720P" to it },
+                        mp4s.firstOrNull { it.contains("_lo.mp4", true) }?.let { "360P" to it },
+                    ).ifEmpty {
+                        mp4s.take(2).map { "HD" to it }
+                    }
+                    orderedMp4.forEach { (qual, mp4Url) ->
+                        streams.add(
+                            Stream(
+                                url = mp4Url,
+                                rawUrl = mp4Url,
+                                name = "[AzNude] $qual MP4",
+                                title = "$labelPrefix • $qual MP4",
+                                quality = qual,
+                                addonId = "cloudstream-AzNude",
+                                addonName = "[CloudStream] AzNude",
+                                serverName = "AzNude",
+                                behaviorHints = BehaviorHints(proxyHeaders = ProxyHeaders(azHeaders)),
+                            )
                         )
-                    )
+                    }
                 }
-                val mp4s = Regex("https?://[^\"'\\s<>]+\\.mp4", RegexOption.IGNORE_CASE).findAll(html).map { it.value }.toList()
-                val hdMp4 = mp4s.firstOrNull { it.contains("_hd.mp4", true) } ?: mp4s.firstOrNull()
-                if (!hdMp4.isNullOrBlank()) {
-                    streams.add(
-                        Stream(
-                            url = hdMp4,
-                            rawUrl = hdMp4,
-                            name = "[AzNude] 1080p HD MP4",
-                            title = "${cached?.displayTitle ?: "AzNude"} • MP4 HD",
-                            quality = "1080P",
-                            addonId = "cloudstream-AzNude",
-                            addonName = "[CloudStream] AzNude",
-                            serverName = "AzNude",
-                            behaviorHints = BehaviorHints(proxyHeaders = ProxyHeaders(mapOf("Referer" to "https://www.aznude.com/"))),
+
+                val labelPrefix = cached?.displayTitle ?: "AzNude"
+                collectAzStreams(html, labelPrefix)
+
+                // If movie/celeb page didn't embed direct MP4 qualities, follow first clip page cleanly
+                if (streams.none { it.url?.contains(".mp4", true) == true } && !pageUrl.contains("/azncdn/", true)) {
+                    val doc = Jsoup.parse(html, pageUrl)
+                    val firstClipUrl = doc.selectFirst("div.video-list-item a[data-type='video'], div.video-list-item a[href]")
+                        ?.absUrl("href")
+                        ?.takeIf { it.startsWith("http") }
+                    if (!firstClipUrl.isNullOrBlank()) {
+                        val clipHtml = HttpClients.getString(
+                            firstClipUrl,
+                            headers = mapOf("User-Agent" to CHROME_UA, "Referer" to pageUrl),
                         )
-                    )
+                        if (!clipHtml.isNullOrBlank()) {
+                            collectAzStreams(clipHtml, labelPrefix)
+                        }
+                    }
                 }
             }
 

@@ -443,6 +443,61 @@ data class WatchProgress(
     val updatedAt: Long = System.currentTimeMillis(),
 )
 
+// ─── AZNude Full Movie & Actress Hub Models ───
+data class AzNudeVideoClip(
+    val id: String = "",
+    val title: String = "",
+    val pageUrl: String = "",
+    val thumbUrl: String = "",
+    val duration: String? = null,
+    val movieTitle: String? = null,
+    val movieUrl: String? = null,
+    val celebName: String? = null,
+    val celebUrl: String? = null,
+    val country: String? = null,
+    val isNew: Boolean = false,
+)
+
+data class AzNudeImageItem(
+    val fullUrl: String = "",
+    val thumbUrl: String = "",
+    val title: String = "",
+    val movieTitle: String? = null,
+    val movieUrl: String? = null,
+    val celebName: String? = null,
+    val celebUrl: String? = null,
+)
+
+data class AzNudeCelebRef(
+    val name: String = "",
+    val role: String? = null,
+    val url: String = "",
+    val photoUrl: String? = null,
+)
+
+data class AzNudeMovieGroup(
+    val title: String = "",
+    val year: String? = null,
+    val targetUrl: String? = null,
+    val subLabel: String? = null,
+    val videos: List<AzNudeVideoClip> = emptyList(),
+    val images: List<AzNudeImageItem> = emptyList(),
+)
+
+data class AzNudePageDetail(
+    val kind: String = "movie", // "movie" | "celeb" | "video"
+    val pageUrl: String = "",
+    val title: String = "",
+    val subtitle: String? = null,
+    val posterUrl: String? = null,
+    val actresses: List<AzNudeCelebRef> = emptyList(),
+    val parentMovieUrl: String? = null,
+    val parentMovieTitle: String? = null,
+    val groups: List<AzNudeMovieGroup> = emptyList(),
+    val allVideos: List<AzNudeVideoClip> = emptyList(),
+    val allImages: List<AzNudeImageItem> = emptyList(),
+)
+
 // ─── Presets (1:1 parity with React frontend — 48 platforms + custom) ───
 data class PlatformPreset(
     val id: String,
