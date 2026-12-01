@@ -168,7 +168,7 @@ fun LiveTvPipOverlay(
         }
     }
 
-    val togglePlayPause = {
+    val togglePlayPause: () -> Unit = {
         if (exoPlayer.isPlaying) {
             exoPlayer.pause()
         } else {
