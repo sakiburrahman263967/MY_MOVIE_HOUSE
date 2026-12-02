@@ -46,12 +46,12 @@ class DownloadEngineUnitTest {
 
     @Test
     fun testWorkStealingSplitProduction() {
-        val segs = mutableListOf(DownloadSegment(0, 0L, 9999L, 0L))
+        val segs = mutableListOf(DownloadSegment(0, 0L, 10_000_000L, 0L))
         val newSeg = DownloadEngine.workStealingSplit(segs)
         assertTrue(newSeg != null)
         assertEquals(2, segs.size)
-        assertEquals(4999L, segs[0].endByte)
-        assertEquals(5000L, segs[1].startByte)
+        assertEquals(5_000_000L, segs[0].endByte)
+        assertEquals(5_000_001L, segs[1].startByte)
     }
 
     @Test
