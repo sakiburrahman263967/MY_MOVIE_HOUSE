@@ -61,6 +61,7 @@ data class DetailUiState(
     val isTrailerLoading: Boolean = false,
     val isTrailerMuted: Boolean = PrefsStore.isTrailerSoundMuted(),
     val isTrailerPlaying: Boolean = false,
+    val hasTrailerEnded: Boolean = false,
 ) {
     val filteredStreams: List<ResolvedStream>
         get() {
@@ -94,12 +95,21 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
     private var currentType: String = "movie"
     private var currentId: String = ""
     private var trailerJob: Job? = null
+    private var streamsJob: Job? = null
+    private var allowTrailerAutoplay: Boolean = true
 
-    fun load(type: String, id: String, initialPreview: Meta? = null) {
+    fun load(
+        type: String,
+        id: String,
+        initialPreview: Meta? = null,
+        isDataSaver: Boolean = false,
+    ) {
         if (currentType == type && currentId == id && _uiState.value.meta != null) return
         currentType = type
         currentId = id
         trailerJob?.cancel()
+        streamsJob?.cancel()
+        allowTrailerAutoplay = !isDataSaver && PrefsStore.isAutoplayTrailers()
 
         val isAzNude = id.startsWith("cs:aznude:")
         _uiState.value = DetailUiState(
@@ -109,10 +119,11 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
             isStreamsLoading = type != "series",
             isAzNudeLoading = isAzNude,
             isTrailerMuted = PrefsStore.isTrailerSoundMuted(),
+            isResourcesBoxExpanded = true,
         )
 
         // Schedule trailer after ~800ms debounce if preview available
-        if (!isAzNude && initialPreview != null) {
+        if (!isAzNude && initialPreview != null && allowTrailerAutoplay) {
             scheduleTrailerFetch(initialPreview.displayTitle, initialPreview.displayYear, seasonNumber = null)
         }
 
@@ -160,7 +171,7 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
             )
 
             // Trigger trailer with official loaded title & year
-            if (!isAzNude) {
+            if (!isAzNude && allowTrailerAutoplay && !_uiState.value.hasTrailerEnded) {
                 val sNum = if (resolvedType == "series" || resolvedType == "tv") 1 else null
                 scheduleTrailerFetch(loadedMeta.displayTitle, loadedMeta.displayYear, seasonNumber = sNum)
             }
@@ -177,6 +188,11 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
     }
 
     private fun scheduleTrailerFetch(title: String, year: String?, seasonNumber: Int?) {
+        if (!allowTrailerAutoplay || !PrefsStore.isAutoplayTrailers()) {
+            _uiState.value = _uiState.value.copy(isTrailerLoading = false, isTrailerPlaying = false)
+            return
+        }
+        if (title.isBlank() || title.equals("Untitled", ignoreCase = true)) return
         trailerJob?.cancel()
         _uiState.value = _uiState.value.copy(isTrailerLoading = true)
         trailerJob = viewModelScope.launch {
@@ -187,6 +203,103 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
                 trailerTitle = resolved?.title,
                 trailerDirectUrl = resolved?.streamUrl,
                 isTrailerLoading = false,
+                isTrailerPlaying = resolved != null,
+                hasTrailerEnded = false,
+            )
+        }
+    }
+
+    fun toggleTrailerMute() {
+        val nextMuted = !_uiState.value.isTrailerMuted
+        PrefsStore.setTrailerSoundMuted(nextMuted)
+        _uiState.value = _uiState.value.copy(isTrailerMuted = nextMuted)
+    }
+
+    fun pauseTrailer() {
+        trailerJob?.cancel()
+        if (_uiState.value.isTrailerPlaying) {
+            _uiState.value = _uiState.value.copy(isTrailerPlaying = false)
+        }
+    }
+
+    fun resumeTrailerIfReady() {
+        if (!allowTrailerAutoplay || !PrefsStore.isAutoplayTrailers() || _uiState.value.hasTrailerEnded) return
+        val hasSource = !_uiState.value.trailerYtId.isNullOrBlank() || !_uiState.value.trailerDirectUrl.isNullOrBlank()
+        if (hasSource) {
+            _uiState.value = _uiState.value.copy(isTrailerPlaying = true)
+        }
+    }
+
+    fun stopTrailer() {
+        trailerJob?.cancel()
+        _uiState.value = _uiState.value.copy(
+            isTrailerLoading = false,
+            isTrailerPlaying = false,
+        )
+    }
+
+    fun onTrailerEnded() {
+        _uiState.value = _uiState.value.copy(
+            isTrailerPlaying = false,
+            hasTrailerEnded = true,
+        )
+    }
+
+    fun onTrailerError() {
+        _uiState.value = _uiState.value.copy(
+            trailerYtId = null,
+            trailerDirectUrl = null,
+            isTrailerLoading = false,
+            isTrailerPlaying = false,
+        )
+    }
+
+    fun toggleResourcesBoxExpanded() {
+        _uiState.value = _uiState.value.copy(
+            isResourcesBoxExpanded = !_uiState.value.isResourcesBoxExpanded
+        )
+    }
+
+    fun selectStream(stream: ResolvedStream) {
+        val sorted = StreamUrlResolver.sortStreamsForResourceBox(
+            list = _uiState.value.streams,
+            selectedUrl = stream.playableUrl,
+        )
+        _uiState.value = _uiState.value.copy(
+            selectedStreamUrl = stream.playableUrl,
+            streams = sorted,
+        )
+    }
+
+    fun retryFailedSource(sourceId: String) {
+        val targetId = _uiState.value.selectedEpisodeId
+            ?: _uiState.value.meta?.id?.ifBlank { currentId }
+            ?: currentId
+        viewModelScope.launch {
+            repository.retrySingleStreamSource(
+                sourceId = sourceId,
+                type = currentType,
+                id = targetId,
+                meta = _uiState.value.meta,
+                onStreamsBatch = { batch ->
+                    val resolvedBatch = batch.mapNotNull { StreamUrlResolver.resolve(it) }
+                    if (resolvedBatch.isNotEmpty()) {
+                        val merged = (_uiState.value.streams + resolvedBatch)
+                        val autoPick = _uiState.value.selectedStreamUrl
+                            ?: StreamUrlResolver.sortStreamsForResourceBox(merged, null).firstOrNull()?.playableUrl
+                        val sorted = StreamUrlResolver.sortStreamsForResourceBox(merged, autoPick)
+                        _uiState.value = _uiState.value.copy(
+                            streams = sorted,
+                            selectedStreamUrl = autoPick,
+                        )
+                    }
+                },
+                onAddonStatus = { status ->
+                    val currentList = _uiState.value.addonStatuses.toMutableList()
+                    val idx = currentList.indexOfFirst { it.id == status.id }
+                    if (idx >= 0) currentList[idx] = status else currentList.add(status)
+                    _uiState.value = _uiState.value.copy(addonStatuses = currentList)
+                },
             )
         }
     }
@@ -338,12 +451,14 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
     }
 
     private fun loadStreams(type: String, streamId: String, label: String?) {
+        streamsJob?.cancel()
         _uiState.value = _uiState.value.copy(
             selectedEpisodeId = streamId,
             selectedEpisodeLabel = label,
             isStreamsLoading = true,
             streamsError = null,
             streams = emptyList(),
+            selectedStreamUrl = null,
             addonStatuses = emptyList(),
             selectedAddonFilterId = null,
             showAllStreams = false,
@@ -351,7 +466,7 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
             selectedSubtitle = null,
         )
 
-        viewModelScope.launch {
+        streamsJob = viewModelScope.launch {
             val subsDeferred = async {
                 runCatching {
                     repository.fetchSubtitles(type, streamId, meta = _uiState.value.meta)
@@ -362,19 +477,35 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
                     type = type,
                     id = streamId,
                     meta = _uiState.value.meta,
-                ) { status ->
-                    val currentList = _uiState.value.addonStatuses.toMutableList()
-                    val idx = currentList.indexOfFirst { it.id == status.id }
-                    if (idx >= 0) currentList[idx] = status else currentList.add(status)
-                    _uiState.value = _uiState.value.copy(addonStatuses = currentList)
-                }
-
-                val resolved = StreamUrlResolver.sortStreams(
-                    rawStreams.mapNotNull { StreamUrlResolver.resolve(it) }
+                    onStreamsBatch = { batch ->
+                        val resolvedBatch = batch.mapNotNull { StreamUrlResolver.resolve(it) }
+                        if (resolvedBatch.isNotEmpty()) {
+                            val merged = (_uiState.value.streams + resolvedBatch)
+                            val autoPick = _uiState.value.selectedStreamUrl
+                                ?: StreamUrlResolver.sortStreamsForResourceBox(merged, null).firstOrNull()?.playableUrl
+                            val sorted = StreamUrlResolver.sortStreamsForResourceBox(merged, autoPick)
+                            _uiState.value = _uiState.value.copy(
+                                streams = sorted,
+                                selectedStreamUrl = autoPick,
+                            )
+                        }
+                    },
+                    onAddonStatus = { status ->
+                        val currentList = _uiState.value.addonStatuses.toMutableList()
+                        val idx = currentList.indexOfFirst { it.id == status.id }
+                        if (idx >= 0) currentList[idx] = status else currentList.add(status)
+                        _uiState.value = _uiState.value.copy(addonStatuses = currentList)
+                    },
                 )
+
+                val allResolved = (_uiState.value.streams + rawStreams.mapNotNull { StreamUrlResolver.resolve(it) })
+                val finalSelected = _uiState.value.selectedStreamUrl
+                    ?: StreamUrlResolver.sortStreamsForResourceBox(allResolved, null).firstOrNull()?.playableUrl
+                val sortedFinal = StreamUrlResolver.sortStreamsForResourceBox(allResolved, finalSelected)
                 val subs = subsDeferred.await()
                 _uiState.value = _uiState.value.copy(
-                    streams = resolved,
+                    streams = sortedFinal,
+                    selectedStreamUrl = finalSelected,
                     subtitles = subs,
                     selectedSubtitle = subs.firstOrNull { it.name.contains("english", true) } ?: subs.firstOrNull(),
                     isStreamsLoading = false,

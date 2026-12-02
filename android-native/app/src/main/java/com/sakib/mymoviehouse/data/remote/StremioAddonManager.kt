@@ -151,6 +151,18 @@ object StremioAddonManager {
         onStreamsBatch: (suspend (List<Stream>) -> Unit)? = null,
     ): List<Stream> = client.fetchRawStreamsWithStatus(LocalSourcesStore.getAddons(), type, streamId, onStatus, onStreamsBatch)
 
+    suspend fun fetchStreamsFromSingleAddon(
+        addonId: String,
+        type: String,
+        streamId: String,
+        onStatus: suspend (AddonScanStatus) -> Unit,
+        onStreamsBatch: (suspend (List<Stream>) -> Unit)? = null,
+    ): List<Stream> {
+        val target = LocalSourcesStore.getAddons().filter { it.id == addonId && it.enabled }
+        if (target.isEmpty()) return emptyList()
+        return client.fetchRawStreamsWithStatus(target, type, streamId, onStatus, onStreamsBatch)
+    }
+
     suspend fun fetchPlayableStreams(type: String, streamId: String): List<PlayableStream> =
         client.fetchStreamsFromAddons(LocalSourcesStore.getAddons(), type, streamId)
 }

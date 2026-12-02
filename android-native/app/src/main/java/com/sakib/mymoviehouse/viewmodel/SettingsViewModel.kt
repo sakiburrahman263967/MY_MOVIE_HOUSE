@@ -34,8 +34,59 @@ enum class AdminTab(val label: String) {
     HOME_CATALOG("Home Catalog"),
 }
 
+enum class SettingsGroup(
+    val id: String,
+    val label: String,
+    val subtitle: String,
+    val sectionIds: List<String>,
+) {
+    PLAYBACK_TRAILERS(
+        id = "grp_playback_trailers",
+        label = "Playback, Trailers & Local Data",
+        subtitle = "Quality & Audio • Autoplay Trailers & Sound • History & Watchlist",
+        sectionIds = listOf("sec_playback_quality", "sec_trailer_settings", "sec_local_storage"),
+    ),
+    ADDONS_PROVIDERS(
+        id = "grp_addons_providers",
+        label = "Addons & Stream Sources",
+        subtitle = "Install Custom Addon • Presets • Installed Addons • Providers",
+        sectionIds = listOf("sec_install_addon", "sec_quick_presets", "sec_installed_addons", "sec_unified_providers"),
+    ),
+    CLOUDSTREAM_SERVERS(
+        id = "grp_cloudstream_servers",
+        label = "CloudStream, FTP & Emby Servers",
+        subtitle = "CloudStream Engine • BDIX Repos • FTP Scanners • Emby Servers",
+        sectionIds = listOf("sec_cs_engine", "sec_cs_repos", "sec_ftp_servers", "sec_emby_servers"),
+    ),
+    LIVE_TV_HOME(
+        id = "grp_livetv_home",
+        label = "Live TV, TMDB & Home Catalog",
+        subtitle = "IPTV Playlists • TMDB API Key • Home Catalog Sections",
+        sectionIds = listOf("sec_iptv_manager", "sec_tmdb_config", "sec_home_catalogs"),
+    );
+
+    companion object {
+        fun buildInitialExpandedMap(): Map<String, Boolean> {
+            val map = LinkedHashMap<String, Boolean>()
+            entries.forEach { group ->
+                group.sectionIds.forEachIndexed { index, secId ->
+                    val defaultExpanded = index == 0
+                    map[secId] = PrefsStore.isSectionExpanded(secId, default = defaultExpanded)
+                }
+            }
+            return map
+        }
+
+        val allSectionIds: List<String> by lazy { entries.flatMap { it.sectionIds } }
+    }
+}
+
 data class SettingsUiState(
     val activeTab: AdminTab = AdminTab.ADD_IMPORT,
+    val activeGroup: SettingsGroup? = null,
+    val sectionExpandedMap: Map<String, Boolean> = SettingsGroup.buildInitialExpandedMap(),
+    val autoplayTrailers: Boolean = PrefsStore.isAutoplayTrailers(),
+    val trailerSoundMuted: Boolean = PrefsStore.isTrailerSoundMuted(),
     val statusMessage: String? = null,
     val isStatusError: Boolean = false,
     val isSubmitting: Boolean = false,
@@ -114,6 +165,42 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
 
     fun selectAdminTab(tab: AdminTab) {
         _uiState.value = _uiState.value.copy(activeTab = tab, statusMessage = null, isStatusError = false)
+    }
+
+    fun openGroup(group: SettingsGroup?) {
+        _uiState.value = _uiState.value.copy(activeGroup = group, statusMessage = null, isStatusError = false)
+    }
+
+    fun toggleSectionExpanded(sectionId: String, defaultExpanded: Boolean = false) {
+        val current = _uiState.value.sectionExpandedMap[sectionId]
+            ?: PrefsStore.isSectionExpanded(sectionId, defaultExpanded)
+        val next = !current
+        PrefsStore.setSectionExpanded(sectionId, next)
+        _uiState.value = _uiState.value.copy(
+            sectionExpandedMap = _uiState.value.sectionExpandedMap + (sectionId to next),
+        )
+    }
+
+    fun toggleAllSections(targetIds: List<String>) {
+        if (targetIds.isEmpty()) return
+        val map = _uiState.value.sectionExpandedMap.toMutableMap()
+        val anyExpanded = targetIds.any { id -> map[id] == true }
+        val targetState = !anyExpanded
+        targetIds.forEach { id ->
+            PrefsStore.setSectionExpanded(id, targetState)
+            map[id] = targetState
+        }
+        _uiState.value = _uiState.value.copy(sectionExpandedMap = map)
+    }
+
+    fun setAutoplayTrailers(enabled: Boolean) {
+        PrefsStore.setAutoplayTrailers(enabled)
+        _uiState.value = _uiState.value.copy(autoplayTrailers = enabled)
+    }
+
+    fun setTrailerSoundMuted(muted: Boolean) {
+        PrefsStore.setTrailerSoundMuted(muted)
+        _uiState.value = _uiState.value.copy(trailerSoundMuted = muted)
     }
 
     fun loadLocalConfig() {

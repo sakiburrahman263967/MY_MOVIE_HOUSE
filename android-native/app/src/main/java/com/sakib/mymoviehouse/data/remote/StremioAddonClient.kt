@@ -12,9 +12,11 @@ import com.sakib.mymoviehouse.data.model.PlayableStream
 import com.sakib.mymoviehouse.data.model.Stream
 import com.sakib.mymoviehouse.data.model.StreamSourceType
 import com.sakib.mymoviehouse.data.model.StreamsResponse
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeout
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
@@ -202,42 +204,57 @@ class StremioAddonClient {
                 val start = System.currentTimeMillis()
                 onStatus(AddonScanStatus(id = addon.id, name = addon.name, status = "loading"))
                 try {
-                    val manifest = fetchManifest(addon)
-                    val displayName = manifest?.name?.takeIf { it.isNotBlank() } ?: addon.name
-                    val base = baseUrlOf(addon.manifestUrl)
-                    val supportsType = manifest?.types.isNullOrEmpty() || manifest?.types?.contains(type) == true
-                    val prefixes = manifest?.idPrefixes.orEmpty()
-                    val supportsPrefix = prefixes.isEmpty() || prefixes.any { streamId.startsWith(it) }
+                    withTimeout(9_000L) {
+                        val manifest = fetchManifest(addon)
+                        val displayName = manifest?.name?.takeIf { it.isNotBlank() } ?: addon.name
+                        val base = baseUrlOf(addon.manifestUrl)
+                        val supportsType = manifest?.types.isNullOrEmpty() || manifest?.types?.contains(type) == true
+                        val prefixes = manifest?.idPrefixes.orEmpty()
+                        val supportsPrefix = prefixes.isEmpty() || prefixes.any { streamId.startsWith(it) }
 
-                    if (!supportsType || !supportsPrefix) {
-                        val ms = System.currentTimeMillis() - start
-                        onStatus(AddonScanStatus(id = addon.id, name = displayName, status = "empty", count = 0, latencyMs = ms))
-                        emptyList()
-                    } else {
-                        val url = "$base/stream/$type/$encodedId.json"
-                        val resp = HttpClients.getJson<StreamsResponse>(url)
-                        val ms = System.currentTimeMillis() - start
-                        val mapped = resp?.streams.orEmpty().map { st ->
-                            st.copy(
-                                addonId = st.addonId ?: addon.id,
-                                addonName = st.addonName ?: displayName,
-                                latencyMs = ms,
+                        if (!supportsType || !supportsPrefix) {
+                            val ms = System.currentTimeMillis() - start
+                            onStatus(AddonScanStatus(id = addon.id, name = displayName, status = "empty", count = 0, latencyMs = ms))
+                            emptyList()
+                        } else {
+                            val url = "$base/stream/$type/$encodedId.json"
+                            val resp = HttpClients.getJson<StreamsResponse>(url)
+                            val ms = System.currentTimeMillis() - start
+                            val mapped = resp?.streams.orEmpty().map { st ->
+                                st.copy(
+                                    addonId = st.addonId ?: addon.id,
+                                    addonName = st.addonName ?: displayName,
+                                    latencyMs = ms,
+                                )
+                            }
+                            onStatus(
+                                AddonScanStatus(
+                                    id = addon.id,
+                                    name = displayName,
+                                    status = if (mapped.isNotEmpty()) "ok" else "empty",
+                                    count = mapped.size,
+                                    latencyMs = ms,
+                                )
                             )
+                            if (mapped.isNotEmpty()) {
+                                onStreamsBatch?.invoke(mapped)
+                            }
+                            mapped
                         }
-                        onStatus(
-                            AddonScanStatus(
-                                id = addon.id,
-                                name = displayName,
-                                status = if (mapped.isNotEmpty()) "ok" else "empty",
-                                count = mapped.size,
-                                latencyMs = ms,
-                            )
-                        )
-                        if (mapped.isNotEmpty()) {
-                            onStreamsBatch?.invoke(mapped)
-                        }
-                        mapped
                     }
+                } catch (_: TimeoutCancellationException) {
+                    val ms = System.currentTimeMillis() - start
+                    onStatus(
+                        AddonScanStatus(
+                            id = addon.id,
+                            name = addon.name,
+                            status = "error",
+                            count = 0,
+                            latencyMs = ms,
+                            error = "Timed out (9s)",
+                        )
+                    )
+                    emptyList()
                 } catch (e: Exception) {
                     val ms = System.currentTimeMillis() - start
                     onStatus(
@@ -247,7 +264,7 @@ class StremioAddonClient {
                             status = "error",
                             count = 0,
                             latencyMs = ms,
-                            error = e.localizedMessage ?: "Timeout",
+                            error = e.localizedMessage ?: "Failed",
                         )
                     )
                     emptyList()

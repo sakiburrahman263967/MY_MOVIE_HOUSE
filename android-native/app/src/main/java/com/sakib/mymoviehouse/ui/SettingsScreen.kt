@@ -2,13 +2,18 @@ package com.sakib.mymoviehouse.ui
 
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,13 +25,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
@@ -35,6 +42,7 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UploadFile
@@ -53,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,7 +83,7 @@ import com.sakib.mymoviehouse.ui.theme.GlassCard
 import com.sakib.mymoviehouse.ui.theme.GlassColors
 import com.sakib.mymoviehouse.ui.theme.GlassPillButton
 import com.sakib.mymoviehouse.ui.theme.PillShape
-import com.sakib.mymoviehouse.viewmodel.AdminTab
+import com.sakib.mymoviehouse.viewmodel.SettingsGroup
 import com.sakib.mymoviehouse.viewmodel.SettingsUiState
 import com.sakib.mymoviehouse.viewmodel.SettingsViewModel
 
@@ -156,6 +165,13 @@ fun SettingsScreen(
         }
     }
 
+    BackHandler(enabled = state.activeGroup != null) {
+        viewModel.openGroup(null)
+    }
+
+    val scopeSectionIds = state.activeGroup?.sectionIds ?: SettingsGroup.allSectionIds
+    val anyExpandedInScope = scopeSectionIds.any { state.sectionExpandedMap[it] == true }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -164,7 +180,7 @@ fun SettingsScreen(
         contentPadding = PaddingValues(top = 12.dp, bottom = 110.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Header
+        // Header + Collapse All / Expand All + Reload
         item(key = "settings_header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -172,75 +188,92 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Settings & Admin Hub", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Black)
                     Text(
-                        "100% On-Device Control Center • Zero Backend Needed",
+                        text = state.activeGroup?.label ?: "Settings & Admin Hub",
+                        color = Color.White,
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "100% On-Device Control Center",
                         color = GlassColors.TextTertiary,
                         fontSize = 11.sp,
                     )
                 }
-                GlassPillButton(onClick = { viewModel.loadLocalConfig() }) {
-                    Icon(
-                        imageVector = Icons.Filled.Refresh,
-                        contentDescription = "Reload Config",
-                        tint = GlassColors.TextSecondary,
-                        modifier = Modifier.padding(9.dp).size(18.dp),
-                    )
-                }
-            }
-        }
-
-        // On-Device Engine Status Pill
-        item(key = "on_device_engine_pill") {
-            GlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = 12.dp,
-                borderColor = GlassColors.Emerald.copy(alpha = 0.45f),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(Icons.Filled.Memory, null, tint = GlassColors.Emerald, modifier = Modifier.size(20.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Standalone On-Device Engine Active", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    GlassPillButton(onClick = { viewModel.toggleAllSections(scopeSectionIds) }) {
                         Text(
-                            text = if (state.isLocalProxyRunning) {
-                                "Proxy ${state.localProxyUrl} • ${state.loadedCs3Keys.size} .cs3 loaded • Auto Backup ON"
-                            } else {
-                                "Direct OkHttp / Jsoup / DexClassLoader / LibVLC • Auto Backup ON"
-                            },
+                            text = if (anyExpandedInScope) "Collapse All" else "Expand All",
                             color = GlassColors.AccentCyan,
-                            fontSize = 10.sp,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                        )
+                    }
+                    GlassPillButton(onClick = { viewModel.loadLocalConfig() }) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "Reload Config",
+                            tint = GlassColors.TextSecondary,
+                            modifier = Modifier.padding(9.dp).size(18.dp),
                         )
                     }
                 }
             }
         }
 
-        // 7-Tab Admin Bar
-        item(key = "admin_tabs_bar") {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(AdminTab.entries) { tab ->
-                    val selected = state.activeTab == tab
-                    if (selected) {
-                        AccentPillButton(onClick = { viewModel.selectAdminTab(tab) }) {
+        // Back bar when inside a parent Settings Group
+        if (state.activeGroup != null) {
+            item(key = "group_back_bar") {
+                GlassPillButton(
+                    onClick = { viewModel.openGroup(null) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "All Settings Groups",
+                            tint = GlassColors.AccentCyan,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "All Setting Groups",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+        } else {
+            // On-Device Engine Status Pill on Root Settings View
+            item(key = "on_device_engine_pill") {
+                GlassCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = 12.dp,
+                    borderColor = GlassColors.Emerald.copy(alpha = 0.45f),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(Icons.Filled.Memory, null, tint = GlassColors.Emerald, modifier = Modifier.size(20.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Standalone On-Device Engine Active", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             Text(
-                                text = tab.label,
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            )
-                        }
-                    } else {
-                        GlassPillButton(onClick = { viewModel.selectAdminTab(tab) }) {
-                            Text(
-                                text = tab.label,
-                                color = GlassColors.TextSecondary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                text = if (state.isLocalProxyRunning) {
+                                    "Proxy ${state.localProxyUrl} • ${state.loadedCs3Keys.size} .cs3 loaded • Auto Backup ON"
+                                } else {
+                                    "Direct OkHttp / Jsoup / DexClassLoader / LibVLC • Auto Backup ON"
+                                },
+                                color = GlassColors.AccentCyan,
+                                fontSize = 10.sp,
                             )
                         }
                     }
@@ -268,11 +301,181 @@ fun SettingsScreen(
             }
         }
 
-        // Active Tab Body
-        when (state.activeTab) {
-            AdminTab.ADD_IMPORT -> {
+        when (state.activeGroup) {
+            null -> {
+                items(SettingsGroup.entries, key = { it.id }) { group ->
+                    val icon = when (group) {
+                        SettingsGroup.PLAYBACK_TRAILERS -> Icons.Filled.Tune
+                        SettingsGroup.ADDONS_PROVIDERS -> Icons.Filled.Extension
+                        SettingsGroup.CLOUDSTREAM_SERVERS -> Icons.Filled.Cloud
+                        SettingsGroup.LIVE_TV_HOME -> Icons.Filled.LiveTv
+                    }
+                    val openCount = group.sectionIds.count { state.sectionExpandedMap[it] == true }
+                    ParentGroupEntryCard(
+                        icon = icon,
+                        title = group.label,
+                        subtitle = group.subtitle,
+                        badge = "$openCount/${group.sectionIds.size} open",
+                        onClick = { viewModel.openGroup(group) },
+                    )
+                }
+            }
+
+            SettingsGroup.PLAYBACK_TRAILERS -> {
+                item(key = "sec_playback_quality") {
+                    val isExp = state.sectionExpandedMap["sec_playback_quality"] ?: true
+                    SettingsAccordionCard(
+                        title = "Playback Quality & Audio Defaults",
+                        subtitle = "Quality: ${preferredQuality.uppercase()} • Audio: ${preferredAudio.uppercase()}",
+                        isExpanded = isExp,
+                        onToggle = { viewModel.toggleSectionExpanded("sec_playback_quality", defaultExpanded = true) },
+                    ) {
+                        Text("Preferred Stream Quality", color = GlassColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("auto" to "Auto", "4k" to "4K UHD", "1080p" to "1080p FHD", "720p" to "720p HD").forEach { (key, label) ->
+                                val selected = preferredQuality == key
+                                GlassPillButton(
+                                    onClick = { viewModel.setPreferredQuality(key) },
+                                    containerColor = if (selected) GlassColors.Accent.copy(alpha = 0.3f) else GlassColors.GlassFill,
+                                    borderColor = if (selected) GlassColors.Accent else GlassColors.GlassBorder,
+                                ) {
+                                    Text(
+                                        label,
+                                        color = if (selected) Color.White else GlassColors.TextSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        Text("Preferred Audio Language", color = GlassColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("auto" to "Auto", "bn" to "Bangla", "hi" to "Hindi", "en" to "English", "multi" to "Dual Audio").forEach { (key, label) ->
+                                val selected = preferredAudio == key
+                                GlassPillButton(
+                                    onClick = { viewModel.setPreferredAudio(key) },
+                                    containerColor = if (selected) GlassColors.Accent.copy(alpha = 0.3f) else GlassColors.GlassFill,
+                                    borderColor = if (selected) GlassColors.Accent else GlassColors.GlassBorder,
+                                ) {
+                                    Text(
+                                        label,
+                                        color = if (selected) Color.White else GlassColors.TextSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item(key = "sec_trailer_settings") {
+                    val isExp = state.sectionExpandedMap["sec_trailer_settings"] ?: false
+                    SettingsAccordionCard(
+                        title = "Autoplay Trailers & Trailer Sound",
+                        subtitle = (if (state.autoplayTrailers) "Autoplay ON" else "Autoplay OFF") +
+                            " • " + (if (state.trailerSoundMuted) "Muted by default" else "Unmuted"),
+                        isExpanded = isExp,
+                        onToggle = { viewModel.toggleSectionExpanded("sec_trailer_settings", defaultExpanded = false) },
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(Icons.Filled.Movie, null, tint = GlassColors.AccentCyan, modifier = Modifier.size(18.dp))
+                                Column {
+                                    Text("Autoplay trailers", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "Automatically play trailers via YouTubio on details page",
+                                        color = GlassColors.TextTertiary,
+                                        fontSize = 10.sp,
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = state.autoplayTrailers,
+                                onCheckedChange = { viewModel.setAutoplayTrailers(it) },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = GlassColors.Accent),
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Trailer sound", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = if (state.trailerSoundMuted) "Muted by default (tap speaker icon to unmute)" else "Start trailers unmuted",
+                                    color = GlassColors.TextTertiary,
+                                    fontSize = 10.sp,
+                                )
+                            }
+                            GlassPillButton(
+                                onClick = { viewModel.setTrailerSoundMuted(!state.trailerSoundMuted) },
+                                containerColor = if (!state.trailerSoundMuted) GlassColors.AccentCyan.copy(alpha = 0.25f) else GlassColors.GlassFill,
+                                borderColor = if (!state.trailerSoundMuted) GlassColors.AccentCyan else GlassColors.GlassBorder,
+                            ) {
+                                Text(
+                                    text = if (state.trailerSoundMuted) "Muted" else "Unmuted",
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                item(key = "sec_local_storage") {
+                    val isExp = state.sectionExpandedMap["sec_local_storage"] ?: false
+                    SettingsAccordionCard(
+                        title = "Local History & Watchlist",
+                        subtitle = "${continueWatching.size} history • ${watchlist.size} saved",
+                        isExpanded = isExp,
+                        onToggle = { viewModel.toggleSectionExpanded("sec_local_storage", defaultExpanded = false) },
+                    ) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            GlassPillButton(onClick = { viewModel.clearContinueWatching() }) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(Icons.Filled.DeleteOutline, null, tint = GlassColors.Rose, modifier = Modifier.size(14.dp))
+                                    Text("Clear History (${continueWatching.size})", color = GlassColors.Rose, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            GlassPillButton(onClick = { viewModel.clearWatchlist() }) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(Icons.Filled.DeleteOutline, null, tint = GlassColors.Rose, modifier = Modifier.size(14.dp))
+                                    Text("Clear Watchlist (${watchlist.size})", color = GlassColors.Rose, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            SettingsGroup.ADDONS_PROVIDERS -> {
                 addImportTabItems(
                     state = state,
+                    viewModel = viewModel,
                     customAddonUrl = customAddonUrl,
                     onUrlChange = { customAddonUrl = it },
                     customAddonName = customAddonName,
@@ -284,23 +487,41 @@ fun SettingsScreen(
                     },
                     onInstallPreset = { url, name -> viewModel.installAddon(url, name) },
                 )
+                installedAddonsTabItems(state = state, viewModel = viewModel)
+                providersTabItems(state = state, viewModel = viewModel)
             }
 
-            AdminTab.PROVIDERS -> {
-                providersTabItems(
+            SettingsGroup.CLOUDSTREAM_SERVERS -> {
+                cloudStreamTabItems(
                     state = state,
                     viewModel = viewModel,
+                    csRepoUrl = csRepoUrl,
+                    onCsRepoUrlChange = { csRepoUrl = it },
+                    ftpUrl = ftpUrl,
+                    onFtpUrlChange = { ftpUrl = it },
+                    embyName = embyName,
+                    onEmbyNameChange = { embyName = it },
+                    embyUrl = embyUrl,
+                    onEmbyUrlChange = { embyUrl = it },
+                    embyToken = embyToken,
+                    onEmbyTokenChange = { embyToken = it },
+                    embyUser = embyUser,
+                    onEmbyUserChange = { embyUser = it },
+                    embyPass = embyPass,
+                    onEmbyPassChange = { embyPass = it },
+                    onClearCsRepoUrl = { csRepoUrl = "" },
+                    onClearFtp = { ftpUrl = "" },
+                    onClearEmby = {
+                        embyName = ""
+                        embyUrl = ""
+                        embyToken = ""
+                        embyUser = ""
+                        embyPass = ""
+                    },
                 )
             }
 
-            AdminTab.INSTALLED_ADDONS -> {
-                installedAddonsTabItems(
-                    state = state,
-                    viewModel = viewModel,
-                )
-            }
-
-            AdminTab.LIVE_TV -> {
+            SettingsGroup.LIVE_TV_HOME -> {
                 liveTvTabItems(
                     state = state,
                     viewModel = viewModel,
@@ -333,168 +554,59 @@ fun SettingsScreen(
                         xtreamPass = ""
                     },
                 )
-            }
 
-            AdminTab.CLOUDSTREAM -> {
-                cloudStreamTabItems(
-                    state = state,
-                    viewModel = viewModel,
-                    csRepoUrl = csRepoUrl,
-                    onCsRepoUrlChange = { csRepoUrl = it },
-                    ftpUrl = ftpUrl,
-                    onFtpUrlChange = { ftpUrl = it },
-                    embyName = embyName,
-                    onEmbyNameChange = { embyName = it },
-                    embyUrl = embyUrl,
-                    onEmbyUrlChange = { embyUrl = it },
-                    embyToken = embyToken,
-                    onEmbyTokenChange = { embyToken = it },
-                    embyUser = embyUser,
-                    onEmbyUserChange = { embyUser = it },
-                    embyPass = embyPass,
-                    onEmbyPassChange = { embyPass = it },
-                    onClearCsRepoUrl = { csRepoUrl = "" },
-                    onClearFtp = { ftpUrl = "" },
-                    onClearEmby = {
-                        embyName = ""
-                        embyUrl = ""
-                        embyToken = ""
-                        embyUser = ""
-                        embyPass = ""
-                    },
-                )
-            }
-
-            AdminTab.TMDB -> {
-                item(key = "tmdb_key_card") {
-                    GlassCard(modifier = Modifier.fillMaxWidth()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(Icons.Filled.Key, null, tint = GlassColors.Gold, modifier = Modifier.size(20.dp))
-                                Text("TMDB API Configuration", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            }
+                item(key = "sec_tmdb_config") {
+                    val isExp = state.sectionExpandedMap["sec_tmdb_config"] ?: false
+                    SettingsAccordionCard(
+                        title = "TMDB API Configuration",
+                        subtitle = if (state.savedTmdbKey.isNotBlank()) "API Key saved locally" else "No TMDB key set (addons only)",
+                        isExpanded = isExp,
+                        onToggle = { viewModel.toggleSectionExpanded("sec_tmdb_config", defaultExpanded = false) },
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Filled.Key, null, tint = GlassColors.Gold, modifier = Modifier.size(18.dp))
                             Text(
-                                "Powers movie/series catalogs, high-res posters, cast bio & filmography, and streaming platform shelves.",
+                                "Powers movie/series catalogs, high-res posters, cast bio & filmography.",
                                 color = GlassColors.TextTertiary,
                                 fontSize = 11.sp,
                             )
-                            GlassInputField(
-                                value = state.tmdbKeyInput,
-                                onValueChange = { viewModel.onTmdbKeyChanged(it) },
-                                placeholder = "TMDB v3 API Key (32-char hex)",
+                        }
+                        GlassInputField(
+                            value = state.tmdbKeyInput,
+                            onValueChange = { viewModel.onTmdbKeyChanged(it) },
+                            placeholder = "TMDB v3 API Key (32-char hex)",
+                        )
+                        AccentPillButton(
+                            onClick = { viewModel.saveAndVerifyTmdbKey() },
+                            enabled = !state.isSavingTmdb,
+                        ) {
+                            Text(
+                                text = if (state.isSavingTmdb) "Verifying..." else if (state.tmdbKeyInput.isBlank()) "Clear Key" else "Save & Verify TMDB Key",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
                             )
-                            AccentPillButton(
-                                onClick = { viewModel.saveAndVerifyTmdbKey() },
-                                enabled = !state.isSavingTmdb,
-                            ) {
-                                Text(
-                                    text = if (state.isSavingTmdb) "Verifying..." else if (state.tmdbKeyInput.isBlank()) "Clear Key" else "Save & Verify TMDB Key",
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-                                )
-                            }
-                            if (!state.tmdbMessage.isNullOrBlank()) {
-                                Text(
-                                    text = state.tmdbMessage.orEmpty(),
-                                    color = if (state.isTmdbError) GlassColors.Rose else GlassColors.AccentCyan,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
+                        }
+                        if (!state.tmdbMessage.isNullOrBlank()) {
+                            Text(
+                                text = state.tmdbMessage.orEmpty(),
+                                color = if (state.isTmdbError) GlassColors.Rose else GlassColors.AccentCyan,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                     }
                 }
-            }
 
-            AdminTab.HOME_CATALOG -> {
                 homeCatalogTabItems(
                     state = state,
                     groupedCatalogs = groupedHomeCatalogs,
                     viewModel = viewModel,
                 )
-            }
-        }
-
-        // Playback Quality, Audio Language & Storage Clear (Always Accessible)
-        item(key = "playback_prefs_card") {
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(Icons.Filled.Tune, null, tint = GlassColors.AccentCyan, modifier = Modifier.size(20.dp))
-                        Text("Playback Preferences & Local Data", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    }
-
-                    Text("Preferred Stream Quality", color = GlassColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("auto" to "Auto", "4k" to "4K UHD", "1080p" to "1080p FHD", "720p" to "720p HD").forEach { (key, label) ->
-                            val selected = preferredQuality == key
-                            GlassPillButton(
-                                onClick = { viewModel.setPreferredQuality(key) },
-                                containerColor = if (selected) GlassColors.Accent.copy(alpha = 0.3f) else GlassColors.GlassFill,
-                                borderColor = if (selected) GlassColors.Accent else GlassColors.GlassBorder,
-                            ) {
-                                Text(
-                                    label,
-                                    color = if (selected) Color.White else GlassColors.TextSecondary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    Text("Preferred Audio Language", color = GlassColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("auto" to "Auto", "bn" to "Bangla", "hi" to "Hindi", "en" to "English", "multi" to "Dual Audio").forEach { (key, label) ->
-                            val selected = preferredAudio == key
-                            GlassPillButton(
-                                onClick = { viewModel.setPreferredAudio(key) },
-                                containerColor = if (selected) GlassColors.Accent.copy(alpha = 0.3f) else GlassColors.GlassFill,
-                                borderColor = if (selected) GlassColors.Accent else GlassColors.GlassBorder,
-                            ) {
-                                Text(
-                                    label,
-                                    color = if (selected) Color.White else GlassColors.TextSecondary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        GlassPillButton(onClick = { viewModel.clearContinueWatching() }) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Icon(Icons.Filled.DeleteOutline, null, tint = GlassColors.Rose, modifier = Modifier.size(14.dp))
-                                Text("Clear History (${continueWatching.size})", color = GlassColors.Rose, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        GlassPillButton(onClick = { viewModel.clearWatchlist() }) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Icon(Icons.Filled.DeleteOutline, null, tint = GlassColors.Rose, modifier = Modifier.size(14.dp))
-                                Text("Clear Watchlist (${watchlist.size})", color = GlassColors.Rose, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
             }
         }
 
@@ -504,8 +616,129 @@ fun SettingsScreen(
     }
 }
 
+@Composable
+private fun ParentGroupEntryCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    badge: String,
+    onClick: () -> Unit,
+) {
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        contentPadding = 15.dp,
+        borderColor = GlassColors.GlassBorderBright,
+        onClick = onClick,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(GlassColors.Accent.copy(alpha = 0.22f))
+                    .padding(10.dp),
+            ) {
+                Icon(icon, null, tint = GlassColors.AccentCyan, modifier = Modifier.size(20.dp))
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text(subtitle, color = GlassColors.TextTertiary, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(badge, color = GlassColors.AccentCyan, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                Icon(Icons.Filled.ChevronRight, null, tint = GlassColors.TextSecondary, modifier = Modifier.size(20.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsAccordionCard(
+    title: String,
+    subtitle: String? = null,
+    isExpanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        contentPadding = 14.dp,
+        borderColor = if (isExpanded) GlassColors.Accent.copy(alpha = 0.42f) else GlassColors.GlassBorder,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggle() },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    if (!subtitle.isNullOrBlank() && !isExpanded) {
+                        Text(subtitle, color = GlassColors.TextTertiary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                Icon(
+                    imageVector = if (isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = if (isExpanded) "Collapse" else "Expand",
+                    tint = GlassColors.AccentCyan,
+                )
+            }
+
+            AnimatedVisibility(
+                visible = isExpanded,
+                enter = expandVertically(),
+                exit = shrinkVertically(),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccordionListSectionHeader(
+    title: String,
+    subtitle: String? = null,
+    isExpanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        contentPadding = 14.dp,
+        borderColor = if (isExpanded) GlassColors.Accent.copy(alpha = 0.45f) else GlassColors.GlassBorder,
+        onClick = onToggle,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                if (!subtitle.isNullOrBlank()) {
+                    Text(subtitle, color = GlassColors.TextTertiary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Icon(
+                imageVector = if (isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                contentDescription = if (isExpanded) "Collapse" else "Expand",
+                tint = GlassColors.AccentCyan,
+            )
+        }
+    }
+}
+
 private fun LazyListScope.addImportTabItems(
     state: SettingsUiState,
+    viewModel: SettingsViewModel,
     customAddonUrl: String,
     onUrlChange: (String) -> Unit,
     customAddonName: String,
@@ -513,119 +746,125 @@ private fun LazyListScope.addImportTabItems(
     onInstallCustom: () -> Unit,
     onInstallPreset: (url: String, name: String) -> Unit,
 ) {
-    // 3 Summary Metric Cards
-    item(key = "summary_metrics_row") {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+    val installExp = state.sectionExpandedMap["sec_install_addon"] ?: true
+    item(key = "sec_install_addon") {
+        SettingsAccordionCard(
+            title = "Install Custom Addon",
+            subtitle = "${state.addons.count { it.enabled }}/${state.addons.size} addons • ${state.providerResources.count { it.enabled }} providers",
+            isExpanded = installExp,
+            onToggle = { viewModel.toggleSectionExpanded("sec_install_addon", defaultExpanded = true) },
         ) {
-            MetricSummaryCard(
-                label = "Active Addons",
-                value = "${state.addons.count { it.enabled }} / ${state.addons.size}",
-                accent = GlassColors.AccentCyan,
-                modifier = Modifier.weight(1f),
-            )
-            MetricSummaryCard(
-                label = "Providers",
-                value = "${state.providerResources.count { it.enabled }} / ${state.providerResources.size}",
-                accent = GlassColors.Emerald,
-                modifier = Modifier.weight(1f),
-            )
-            MetricSummaryCard(
-                label = "Live TV",
-                value = "${state.iptvPlaylists.count { it.enabled }} PL (${state.iptvChannelCount})",
-                accent = GlassColors.Gold,
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                MetricSummaryCard(
+                    label = "Active Addons",
+                    value = "${state.addons.count { it.enabled }} / ${state.addons.size}",
+                    accent = GlassColors.AccentCyan,
+                    modifier = Modifier.weight(1f),
+                )
+                MetricSummaryCard(
+                    label = "Providers",
+                    value = "${state.providerResources.count { it.enabled }} / ${state.providerResources.size}",
+                    accent = GlassColors.Emerald,
+                    modifier = Modifier.weight(1f),
+                )
+                MetricSummaryCard(
+                    label = "Live TV",
+                    value = "${state.iptvPlaylists.count { it.enabled }} PL (${state.iptvChannelCount})",
+                    accent = GlassColors.Gold,
+                    modifier = Modifier.weight(1f),
+                )
+            }
 
-    // Custom Stremio/Nuvio Manifest URL Installer
-    item(key = "add_custom_addon_card") {
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Install Custom Stremio / Nuvio Addon", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                Text(
-                    "Paste any Stremio or Nuvio manifest.json URL (Torrentio, MediaFusion, WebStreamr, Sootio, CyberFlix).",
-                    color = GlassColors.TextTertiary,
-                    fontSize = 11.sp,
-                )
-                GlassInputField(
-                    value = customAddonUrl,
-                    onValueChange = onUrlChange,
-                    placeholder = "https://example.com/manifest.json",
-                )
-                GlassInputField(
-                    value = customAddonName,
-                    onValueChange = onNameChange,
-                    placeholder = "Optional display name",
-                )
-                AccentPillButton(
-                    onClick = onInstallCustom,
-                    enabled = !state.isSubmitting && customAddonUrl.isNotBlank(),
+            Text(
+                "Paste any Stremio or Nuvio manifest.json URL (Torrentio, MediaFusion, WebStreamr, Sootio, CyberFlix).",
+                color = GlassColors.TextTertiary,
+                fontSize = 11.sp,
+            )
+            GlassInputField(
+                value = customAddonUrl,
+                onValueChange = onUrlChange,
+                placeholder = "https://example.com/manifest.json",
+            )
+            GlassInputField(
+                value = customAddonName,
+                onValueChange = onNameChange,
+                placeholder = "Optional display name",
+            )
+            AccentPillButton(
+                onClick = onInstallCustom,
+                enabled = !state.isSubmitting && customAddonUrl.isNotBlank(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(Icons.Filled.Add, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                        Text(
-                            text = if (state.isSubmitting) "Installing..." else "Install Addon",
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
+                    Icon(Icons.Filled.Add, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = if (state.isSubmitting) "Installing..." else "Install Addon",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
             }
         }
     }
 
-    // Quick Install Presets
-    item(key = "quick_presets_header") {
-        Text("Quick Install Addon Presets", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+    val presetsExp = state.sectionExpandedMap["sec_quick_presets"] ?: false
+    item(key = "hdr_quick_presets") {
+        AccordionListSectionHeader(
+            title = "Quick Install Addon Presets (${PRESET_ADDONS.size})",
+            subtitle = "One-tap popular Stremio/Nuvio catalog & stream addons",
+            isExpanded = presetsExp,
+            onToggle = { viewModel.toggleSectionExpanded("sec_quick_presets", defaultExpanded = false) },
+        )
     }
 
-    items(PRESET_ADDONS, key = { "preset_${it.id}" }) { preset ->
-        val alreadyInstalled = state.addons.any {
-            it.url.equals(preset.url, ignoreCase = true) ||
-                it.name.contains(preset.name.substringBefore(" "), ignoreCase = true)
-        }
-        GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(preset.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Box(
-                            modifier = Modifier
-                                .clip(PillShape)
-                                .background(GlassColors.Accent.copy(alpha = 0.2f))
-                                .padding(horizontal = 7.dp, vertical = 2.dp)
-                        ) {
-                            Text(preset.badge, color = GlassColors.AccentHover, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+    if (presetsExp) {
+        items(PRESET_ADDONS, key = { "preset_${it.id}" }) { preset ->
+            val alreadyInstalled = state.addons.any {
+                it.url.equals(preset.url, ignoreCase = true) ||
+                    it.name.contains(preset.name.substringBefore(" "), ignoreCase = true)
+            }
+            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(preset.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Box(
+                                modifier = Modifier
+                                    .clip(PillShape)
+                                    .background(GlassColors.Accent.copy(alpha = 0.2f))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(preset.badge, color = GlassColors.AccentHover, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
+                        Text(preset.description, color = GlassColors.TextTertiary, fontSize = 11.sp, maxLines = 2)
                     }
-                    Text(preset.description, color = GlassColors.TextTertiary, fontSize = 11.sp, maxLines = 2)
-                }
-                if (alreadyInstalled) {
-                    Icon(Icons.Filled.CheckCircle, "Installed", tint = GlassColors.Emerald, modifier = Modifier.size(22.dp))
-                } else {
-                    GlassPillButton(
-                        onClick = { onInstallPreset(preset.url, preset.name) },
-                        enabled = !state.isSubmitting,
-                    ) {
-                        Text(
-                            "Install",
-                            color = GlassColors.AccentHover,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        )
+                    if (alreadyInstalled) {
+                        Icon(Icons.Filled.CheckCircle, "Installed", tint = GlassColors.Emerald, modifier = Modifier.size(22.dp))
+                    } else {
+                        GlassPillButton(
+                            onClick = { onInstallPreset(preset.url, preset.name) },
+                            enabled = !state.isSubmitting,
+                        ) {
+                            Text(
+                                "Install",
+                                color = GlassColors.AccentHover,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -657,82 +896,88 @@ private fun LazyListScope.providersTabItems(
     state: SettingsUiState,
     viewModel: SettingsViewModel,
 ) {
-    item(key = "providers_controls") {
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "Unified Providers & Resources (${state.providerResources.size})",
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                )
-                GlassInputField(
-                    value = state.providerSearch,
-                    onValueChange = { viewModel.onProviderSearchChanged(it) },
-                    placeholder = "Search all Stremio, Direct, BDIX & CloudStream sources...",
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(
-                        "all" to "All",
-                        "active" to "Active",
-                        "disabled" to "Disabled",
-                        "stremio" to "Stremio",
-                        "bdix" to "BDIX",
-                        "cloudstream" to "CloudStream",
-                    ).forEach { (key, label) ->
-                        val selected = state.providerFilter == key
+    val isExp = state.sectionExpandedMap["sec_unified_providers"] ?: false
+    item(key = "hdr_unified_providers") {
+        AccordionListSectionHeader(
+            title = "Unified Providers & Resources (${state.providerResources.size})",
+            subtitle = "Toggle & filter Stremio, Direct, BDIX & CloudStream sources",
+            isExpanded = isExp,
+            onToggle = { viewModel.toggleSectionExpanded("sec_unified_providers", defaultExpanded = false) },
+        )
+    }
+
+    if (isExp) {
+        item(key = "providers_controls") {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GlassInputField(
+                        value = state.providerSearch,
+                        onValueChange = { viewModel.onProviderSearchChanged(it) },
+                        placeholder = "Search all Stremio, Direct, BDIX & CloudStream sources...",
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            "all" to "All",
+                            "active" to "Active",
+                            "disabled" to "Disabled",
+                            "stremio" to "Stremio",
+                            "bdix" to "BDIX",
+                            "cloudstream" to "CloudStream",
+                        ).forEach { (key, label) ->
+                            val selected = state.providerFilter == key
+                            GlassPillButton(
+                                onClick = { viewModel.setProviderFilter(key) },
+                                containerColor = if (selected) GlassColors.Accent.copy(alpha = 0.3f) else GlassColors.GlassFill,
+                                borderColor = if (selected) GlassColors.Accent else GlassColors.GlassBorder,
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) Color.White else GlassColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         GlassPillButton(
-                            onClick = { viewModel.setProviderFilter(key) },
-                            containerColor = if (selected) GlassColors.Accent.copy(alpha = 0.3f) else GlassColors.GlassFill,
-                            borderColor = if (selected) GlassColors.Accent else GlassColors.GlassBorder,
+                            onClick = { viewModel.turnOnAllShownProviders() },
+                            containerColor = GlassColors.Emerald.copy(alpha = 0.18f),
+                            borderColor = GlassColors.Emerald.copy(alpha = 0.5f),
                         ) {
                             Text(
-                                text = label,
-                                color = if (selected) Color.White else GlassColors.TextSecondary,
+                                "Turn ON All Shown (${state.filteredProviders.size})",
+                                color = GlassColors.Emerald,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            )
+                        }
+                        GlassPillButton(
+                            onClick = { viewModel.turnOffAllShownProviders() },
+                            containerColor = GlassColors.Rose.copy(alpha = 0.18f),
+                            borderColor = GlassColors.Rose.copy(alpha = 0.5f),
+                        ) {
+                            Text(
+                                "Turn OFF All Shown",
+                                color = GlassColors.Rose,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                             )
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GlassPillButton(
-                        onClick = { viewModel.turnOnAllShownProviders() },
-                        containerColor = GlassColors.Emerald.copy(alpha = 0.18f),
-                        borderColor = GlassColors.Emerald.copy(alpha = 0.5f),
-                    ) {
-                        Text(
-                            "Turn ON All Shown (${state.filteredProviders.size})",
-                            color = GlassColors.Emerald,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        )
-                    }
-                    GlassPillButton(
-                        onClick = { viewModel.turnOffAllShownProviders() },
-                        containerColor = GlassColors.Rose.copy(alpha = 0.18f),
-                        borderColor = GlassColors.Rose.copy(alpha = 0.5f),
-                    ) {
-                        Text(
-                            "Turn OFF All Shown",
-                            color = GlassColors.Rose,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        )
-                    }
-                }
             }
         }
-    }
 
-    itemsIndexed(state.filteredProviders, key = { idx, it -> "prov_${idx}_${it.id}" }) { _, item ->
-        ProviderResourceCard(
-            item = item,
-            onToggle = { viewModel.toggleProviderResource(item) },
-        )
+        itemsIndexed(state.filteredProviders, key = { idx, it -> "prov_${idx}_${it.id}" }) { _, item ->
+            ProviderResourceCard(
+                item = item,
+                onToggle = { viewModel.toggleProviderResource(item) },
+            )
+        }
     }
 }
 
@@ -799,112 +1044,117 @@ private fun LazyListScope.installedAddonsTabItems(
     state: SettingsUiState,
     viewModel: SettingsViewModel,
 ) {
-    item(key = "installed_addons_header_row") {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "Installed Stremio / Nuvio Addons (${state.addons.size})",
-                color = Color.White,
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.sp,
-                modifier = Modifier.weight(1f),
-            )
-            GlassPillButton(
-                onClick = { viewModel.refreshAddonsHealth() },
-                enabled = !state.isRefreshingAddons,
+    val isExp = state.sectionExpandedMap["sec_installed_addons"] ?: false
+    item(key = "hdr_installed_addons") {
+        AccordionListSectionHeader(
+            title = "Installed Stremio / Nuvio Addons (${state.addons.size})",
+            subtitle = "${state.addons.count { it.enabled }} enabled • Check health or toggle",
+            isExpanded = isExp,
+            onToggle = { viewModel.toggleSectionExpanded("sec_installed_addons", defaultExpanded = false) },
+        )
+    }
+
+    if (isExp) {
+        item(key = "installed_addons_header_row") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                GlassPillButton(
+                    onClick = { viewModel.refreshAddonsHealth() },
+                    enabled = !state.isRefreshingAddons,
                 ) {
-                    if (state.isRefreshingAddons) {
-                        CircularProgressIndicator(color = GlassColors.AccentCyan, modifier = Modifier.size(12.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Filled.Refresh, null, tint = GlassColors.AccentCyan, modifier = Modifier.size(14.dp))
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (state.isRefreshingAddons) {
+                            CircularProgressIndicator(color = GlassColors.AccentCyan, modifier = Modifier.size(12.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Filled.Refresh, null, tint = GlassColors.AccentCyan, modifier = Modifier.size(14.dp))
+                        }
+                        Text(
+                            text = if (state.isRefreshingAddons) "Checking..." else "Refresh Health",
+                            color = GlassColors.AccentCyan,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
-                    Text(
-                        text = if (state.isRefreshingAddons) "Checking..." else "Refresh Addons",
-                        color = GlassColors.AccentCyan,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
                 }
             }
         }
-    }
 
-    itemsIndexed(state.addons, key = { idx, it -> "inst_${idx}_${it.id}" }) { _, addon ->
-        val health = state.addonHealthMap[addon.id]
-        GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Extension,
-                    contentDescription = null,
-                    tint = if (addon.enabled) GlassColors.AccentHover else GlassColors.TextTertiary,
-                    modifier = Modifier.size(22.dp),
-                )
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        itemsIndexed(state.addons, key = { idx, it -> "inst_${idx}_${it.id}" }) { _, addon ->
+            val health = state.addonHealthMap[addon.id]
+            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Extension,
+                        contentDescription = null,
+                        tint = if (addon.enabled) GlassColors.AccentHover else GlassColors.TextTertiary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = addon.name.ifBlank { addon.id },
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (addon.builtin) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(PillShape)
+                                        .background(GlassColors.AccentCyan.copy(alpha = 0.2f))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Text("Built-in", color = GlassColors.AccentCyan, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            if (health != null) {
+                                val isOk = health.status == "ok"
+                                Box(
+                                    modifier = Modifier
+                                        .clip(PillShape)
+                                        .background(if (isOk) GlassColors.Emerald.copy(alpha = 0.2f) else GlassColors.Rose.copy(alpha = 0.2f))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = if (isOk) "${health.latency ?: 0}ms" else (health.error ?: "Error"),
+                                        color = if (isOk) GlassColors.Emerald else GlassColors.Rose,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
                         Text(
-                            text = addon.name.ifBlank { addon.id },
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
+                            text = addon.url,
+                            color = GlassColors.TextTertiary,
+                            fontSize = 10.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
                         )
-                        if (addon.builtin) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(PillShape)
-                                    .background(GlassColors.AccentCyan.copy(alpha = 0.2f))
-                                    .padding(horizontal = 7.dp, vertical = 2.dp)
-                            ) {
-                                Text("Built-in", color = GlassColors.AccentCyan, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        if (health != null) {
-                            val isOk = health.status == "ok"
-                            Box(
-                                modifier = Modifier
-                                    .clip(PillShape)
-                                    .background(if (isOk) GlassColors.Emerald.copy(alpha = 0.2f) else GlassColors.Rose.copy(alpha = 0.2f))
-                                    .padding(horizontal = 7.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = if (isOk) "${health.latency ?: 0}ms" else (health.error ?: "Error"),
-                                    color = if (isOk) GlassColors.Emerald else GlassColors.Rose,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        }
                     }
-                    Text(
-                        text = addon.url,
-                        color = GlassColors.TextTertiary,
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    Switch(
+                        checked = addon.enabled,
+                        onCheckedChange = { viewModel.toggleAddon(addon.id) },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = GlassColors.Accent),
                     )
-                }
-                Switch(
-                    checked = addon.enabled,
-                    onCheckedChange = { viewModel.toggleAddon(addon.id) },
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = GlassColors.Accent),
-                )
-                if (!addon.builtin) {
-                    IconButton(onClick = { viewModel.removeAddon(addon.id) }) {
-                        Icon(Icons.Filled.Delete, "Remove Addon", tint = GlassColors.Rose)
+                    if (!addon.builtin) {
+                        IconButton(onClick = { viewModel.removeAddon(addon.id) }) {
+                            Icon(Icons.Filled.Delete, "Remove Addon", tint = GlassColors.Rose)
+                        }
                     }
                 }
             }
@@ -936,7 +1186,18 @@ private fun LazyListScope.liveTvTabItems(
     onOpenLiveTv: () -> Unit,
     onResetForms: () -> Unit,
 ) {
-    item(key = "livetv_actions_bar") {
+    val iptvExp = state.sectionExpandedMap["sec_iptv_manager"] ?: true
+    item(key = "hdr_iptv_manager") {
+        AccordionListSectionHeader(
+            title = "Live TV & IPTV Manager",
+            subtitle = "${state.iptvPlaylists.size} playlists • ${state.iptvChannelCount} active channels",
+            isExpanded = iptvExp,
+            onToggle = { viewModel.toggleSectionExpanded("sec_iptv_manager", defaultExpanded = true) },
+        )
+    }
+
+    if (iptvExp) {
+        item(key = "livetv_actions_bar") {
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -1142,6 +1403,7 @@ private fun LazyListScope.liveTvTabItems(
             }
         }
     }
+    }
 }
 
 private fun LazyListScope.cloudStreamTabItems(
@@ -1165,70 +1427,82 @@ private fun LazyListScope.cloudStreamTabItems(
     onClearFtp: () -> Unit,
     onClearEmby: () -> Unit,
 ) {
-    item(key = "cs_master_control") {
-        GlassCard(
-            modifier = Modifier.fillMaxWidth(),
-            borderColor = if (state.csMasterEnabled) GlassColors.Emerald.copy(alpha = 0.45f) else GlassColors.Rose.copy(alpha = 0.4f),
+    item(key = "sec_cs_engine") {
+        val csExp = state.sectionExpandedMap["sec_cs_engine"] ?: true
+        SettingsAccordionCard(
+            title = "CloudStream (.cs3) & BDIX Engine",
+            subtitle = if (state.csMasterEnabled) {
+                "Proxy ${state.localProxyUrl} • ${state.loadedCs3Keys.size} .cs3 loaded"
+            } else "Engine Paused",
+            isExpanded = csExp,
+            onToggle = { viewModel.toggleSectionExpanded("sec_cs_engine", defaultExpanded = true) },
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("CloudStream (.cs3) & BDIX Engine", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        Text(
-                            text = if (state.csMasterEnabled) {
-                                "Proxy ${state.localProxyUrl} • ${state.loadedCs3Keys.size} .cs3 DexClassLoader active"
-                            } else "Engine Paused",
-                            color = GlassColors.AccentCyan,
-                            fontSize = 11.sp,
-                        )
-                    }
-                    Switch(
-                        checked = state.csMasterEnabled,
-                        onCheckedChange = { viewModel.toggleCloudStreamMaster() },
-                        colors = SwitchDefaults.colors(checkedTrackColor = GlassColors.Emerald),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Master CloudStream Engine", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(
+                        text = if (state.csMasterEnabled) "Active (${state.loadedCs3Keys.size} .cs3 loaded)" else "Paused",
+                        color = GlassColors.AccentCyan,
+                        fontSize = 11.sp,
                     )
                 }
+                Switch(
+                    checked = state.csMasterEnabled,
+                    onCheckedChange = { viewModel.toggleCloudStreamMaster() },
+                    colors = SwitchDefaults.colors(checkedTrackColor = GlassColors.Emerald),
+                )
+            }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GlassPillButton(
-                        onClick = { viewModel.setAllCloudStreamPluginsGlobally(true) },
-                        containerColor = GlassColors.Emerald.copy(alpha = 0.16f),
-                        borderColor = GlassColors.Emerald.copy(alpha = 0.5f),
-                    ) {
-                        Text(
-                            "Enable All Plugins",
-                            color = GlassColors.Emerald,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        )
-                    }
-                    GlassPillButton(
-                        onClick = { viewModel.setAllCloudStreamPluginsGlobally(false) },
-                        containerColor = GlassColors.Rose.copy(alpha = 0.16f),
-                        borderColor = GlassColors.Rose.copy(alpha = 0.5f),
-                    ) {
-                        Text(
-                            "Disable All Plugins",
-                            color = GlassColors.Rose,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        )
-                    }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GlassPillButton(
+                    onClick = { viewModel.setAllCloudStreamPluginsGlobally(true) },
+                    containerColor = GlassColors.Emerald.copy(alpha = 0.16f),
+                    borderColor = GlassColors.Emerald.copy(alpha = 0.5f),
+                ) {
+                    Text(
+                        "Enable All Plugins",
+                        color = GlassColors.Emerald,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    )
+                }
+                GlassPillButton(
+                    onClick = { viewModel.setAllCloudStreamPluginsGlobally(false) },
+                    containerColor = GlassColors.Rose.copy(alpha = 0.16f),
+                    borderColor = GlassColors.Rose.copy(alpha = 0.5f),
+                ) {
+                    Text(
+                        "Disable All Plugins",
+                        color = GlassColors.Rose,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    )
                 }
             }
         }
     }
 
-    // Preset Repos
-    item(key = "cs_presets_header") {
-        Text("Preset BDIX & CloudStream Repos", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+    val reposExp = state.sectionExpandedMap["sec_cs_repos"] ?: false
+    item(key = "hdr_cs_repos") {
+        AccordionListSectionHeader(
+            title = "BDIX & CloudStream Repositories (${state.csRepos.size})",
+            subtitle = "Preset repos, custom repo URL & plugin extensions",
+            isExpanded = reposExp,
+            onToggle = { viewModel.toggleSectionExpanded("sec_cs_repos", defaultExpanded = false) },
+        )
     }
+
+    if (reposExp) {
+        // Preset Repos
+        item(key = "cs_presets_header") {
+            Text("Preset BDIX & CloudStream Repos", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        }
 
     items(PRESET_CLOUDSTREAM_REPOS, key = { "csp_${it.url}" }) { preset ->
         val installed = state.csRepos.any { it.url == preset.url || it.rawUrl == preset.url }
@@ -1317,108 +1591,133 @@ private fun LazyListScope.cloudStreamTabItems(
             onDisableAll = { viewModel.disableAllCloudStreamPlugins(repo.id) },
         )
     }
+    }
 
-    // Custom FTP Servers
-    item(key = "cs_ftp_card") {
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Custom FTP / BDIX Directory Servers", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                Text(
-                    "Scanned natively via Jsoup HTML parsing inside the app.",
-                    color = GlassColors.TextTertiary,
-                    fontSize = 11.sp,
-                )
-                GlassInputField(
-                    value = ftpUrl,
-                    onValueChange = onFtpUrlChange,
-                    placeholder = "http://172.16.50.7/ or https://media.example.com/",
-                )
-                AccentPillButton(
-                    onClick = {
-                        viewModel.addFtpServer(ftpUrl)
-                        onClearFtp()
-                    },
-                    enabled = ftpUrl.isNotBlank(),
+    val ftpExp = state.sectionExpandedMap["sec_ftp_servers"] ?: false
+    item(key = "hdr_ftp_servers") {
+        AccordionListSectionHeader(
+            title = "Custom FTP / BDIX Servers (${state.ftpServers.size})",
+            subtitle = "Scanned natively via Jsoup HTML directory parsing",
+            isExpanded = ftpExp,
+            onToggle = { viewModel.toggleSectionExpanded("sec_ftp_servers", defaultExpanded = false) },
+        )
+    }
+
+    if (ftpExp) {
+        // Custom FTP Servers
+        item(key = "cs_ftp_card") {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Custom FTP / BDIX Directory Servers", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        "Scanned natively via Jsoup HTML parsing inside the app.",
+                        color = GlassColors.TextTertiary,
+                        fontSize = 11.sp,
+                    )
+                    GlassInputField(
+                        value = ftpUrl,
+                        onValueChange = onFtpUrlChange,
+                        placeholder = "http://172.16.50.7/ or https://media.example.com/",
+                    )
+                    AccentPillButton(
+                        onClick = {
+                            viewModel.addFtpServer(ftpUrl)
+                            onClearFtp()
+                        },
+                        enabled = ftpUrl.isNotBlank(),
+                    ) {
+                        Text(
+                            "+ Add FTP Server",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        itemsIndexed(state.ftpServers, key = { idx, it -> "cs_ftp_${idx}_$it" }) { _, serverUrl ->
+            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 12.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        "+ Add FTP Server",
+                        text = serverUrl,
                         color = Color.White,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
+                    IconButton(onClick = { viewModel.removeFtpServer(serverUrl) }) {
+                        Icon(Icons.Filled.Delete, "Remove FTP", tint = GlassColors.Rose)
+                    }
                 }
             }
         }
     }
 
-    itemsIndexed(state.ftpServers, key = { idx, it -> "cs_ftp_${idx}_$it" }) { _, serverUrl ->
-        GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 12.dp) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = serverUrl,
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = { viewModel.removeFtpServer(serverUrl) }) {
-                    Icon(Icons.Filled.Delete, "Remove FTP", tint = GlassColors.Rose)
+    val embyExp = state.sectionExpandedMap["sec_emby_servers"] ?: false
+    item(key = "hdr_emby_servers") {
+        AccordionListSectionHeader(
+            title = "Emby Media Servers (${state.embyServers.size})",
+            subtitle = "Configured Emby servers via X-Emby-Token",
+            isExpanded = embyExp,
+            onToggle = { viewModel.toggleSectionExpanded("sec_emby_servers", defaultExpanded = false) },
+        )
+    }
+
+    if (embyExp) {
+        // Emby Media Servers
+        item(key = "cs_emby_card") {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Emby Media Servers (X-Emby-Token)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    GlassInputField(value = embyName, onValueChange = onEmbyNameChange, placeholder = "Server Name (e.g. Home Emby)")
+                    GlassInputField(value = embyUrl, onValueChange = onEmbyUrlChange, placeholder = "https://emby.example.com")
+                    GlassInputField(value = embyToken, onValueChange = onEmbyTokenChange, placeholder = "X-Emby-Token / API Key (optional if guest)")
+                    GlassInputField(value = embyUser, onValueChange = onEmbyUserChange, placeholder = "Username (optional)")
+                    GlassInputField(value = embyPass, onValueChange = onEmbyPassChange, placeholder = "Password (optional)", isPassword = true)
+                    AccentPillButton(
+                        onClick = {
+                            viewModel.addEmbyServer(embyName, embyUrl, embyToken, embyUser, embyPass)
+                            onClearEmby()
+                        },
+                        enabled = embyUrl.isNotBlank(),
+                    ) {
+                        Text(
+                            "+ Save Emby Server",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                        )
+                    }
                 }
             }
         }
-    }
 
-    // Emby Media Servers
-    item(key = "cs_emby_card") {
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Emby Media Servers (X-Emby-Token)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                GlassInputField(value = embyName, onValueChange = onEmbyNameChange, placeholder = "Server Name (e.g. Home Emby)")
-                GlassInputField(value = embyUrl, onValueChange = onEmbyUrlChange, placeholder = "https://emby.example.com")
-                GlassInputField(value = embyToken, onValueChange = onEmbyTokenChange, placeholder = "X-Emby-Token / API Key (optional if guest)")
-                GlassInputField(value = embyUser, onValueChange = onEmbyUserChange, placeholder = "Username (optional)")
-                GlassInputField(value = embyPass, onValueChange = onEmbyPassChange, placeholder = "Password (optional)", isPassword = true)
-                AccentPillButton(
-                    onClick = {
-                        viewModel.addEmbyServer(embyName, embyUrl, embyToken, embyUser, embyPass)
-                        onClearEmby()
-                    },
-                    enabled = embyUrl.isNotBlank(),
+        itemsIndexed(state.embyServers, key = { idx, it -> "cs_emby_${idx}_${it.id}" }) { _, srv ->
+            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 12.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text(
-                        "+ Save Emby Server",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-                    )
-                }
-            }
-        }
-    }
-
-    itemsIndexed(state.embyServers, key = { idx, it -> "cs_emby_${idx}_${it.id}" }) { _, srv ->
-        GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 12.dp) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(srv.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    Text(srv.serverUrl, color = GlassColors.TextTertiary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Switch(checked = srv.enabled, onCheckedChange = { viewModel.toggleEmbyServer(srv.id) })
-                if (!srv.builtin) {
-                    IconButton(onClick = { viewModel.removeEmbyServer(srv.id) }) {
-                        Icon(Icons.Filled.Delete, "Remove Emby", tint = GlassColors.Rose)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(srv.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(srv.serverUrl, color = GlassColors.TextTertiary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Switch(checked = srv.enabled, onCheckedChange = { viewModel.toggleEmbyServer(srv.id) })
+                    if (!srv.builtin) {
+                        IconButton(onClick = { viewModel.removeEmbyServer(srv.id) }) {
+                            Icon(Icons.Filled.Delete, "Remove Emby", tint = GlassColors.Rose)
+                        }
                     }
                 }
             }
@@ -1570,9 +1869,20 @@ private fun LazyListScope.homeCatalogTabItems(
     viewModel: SettingsViewModel,
 ) {
     val q = state.sectionSearch.trim().lowercase()
+    val homeExp = state.sectionExpandedMap["sec_home_catalogs"] ?: false
 
-    item(key = "home_catalog_controls") {
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
+    item(key = "hdr_home_catalogs") {
+        AccordionListSectionHeader(
+            title = "Home Catalog Sections (${state.enabledSectionKeys.size}/${state.allCatalogs.size})",
+            subtitle = "Customize Home screen shelves from TMDB, Stremio & CloudStream",
+            isExpanded = homeExp,
+            onToggle = { viewModel.toggleSectionExpanded("sec_home_catalogs", defaultExpanded = false) },
+        )
+    }
+
+    if (homeExp) {
+        item(key = "home_catalog_controls") {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1733,5 +2043,6 @@ private fun LazyListScope.homeCatalogTabItems(
                 }
             }
         }
+    }
     }
 }

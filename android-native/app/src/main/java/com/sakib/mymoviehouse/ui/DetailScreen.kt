@@ -1,5 +1,7 @@
 package com.sakib.mymoviehouse.ui
 
+import android.content.Context
+import android.net.ConnectivityManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,17 +34,14 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.FilterList
-import androidx.compose.material.icons.filled.FolderZip
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Subtitles
-import androidx.compose.material.icons.filled.Transform
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -50,6 +49,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -63,10 +63,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
@@ -84,8 +87,10 @@ import com.sakib.mymoviehouse.ui.components.AzNudeHubTab
 import com.sakib.mymoviehouse.ui.components.AzNudePhotoLightboxDialog
 import com.sakib.mymoviehouse.ui.components.BackendErrorCard
 import com.sakib.mymoviehouse.ui.components.PosterGlassCard
+import com.sakib.mymoviehouse.ui.components.ResourceStreamsBox
 import com.sakib.mymoviehouse.ui.components.ServerWakeLoadingCard
 import com.sakib.mymoviehouse.ui.components.SpatialBrandingFooter
+import com.sakib.mymoviehouse.ui.components.YouTubeTrailerBackdrop
 import com.sakib.mymoviehouse.ui.components.azNudeHubItems
 import com.sakib.mymoviehouse.ui.theme.AccentPillButton
 import com.sakib.mymoviehouse.ui.theme.GlassCard
@@ -115,13 +120,34 @@ fun DetailScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val isAzNudeItem = id.startsWith("cs:aznude:")
     var azTab by remember(id) { mutableStateOf(AzNudeHubTab.PRIMARY) }
     var lightboxImages by remember { mutableStateOf<List<AzNudeImageItem>>(emptyList()) }
     var lightboxStartIndex by remember { mutableIntStateOf(0) }
 
+    val isDataSaver = remember(context) {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        cm?.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+    }
+
     LaunchedEffect(type, id) {
-        viewModel.load(type = type, id = id, initialPreview = initialPreview)
+        viewModel.load(type = type, id = id, initialPreview = initialPreview, isDataSaver = isDataSaver)
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> viewModel.pauseTrailer()
+                Lifecycle.Event.ON_RESUME -> viewModel.resumeTrailerIfReady()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.stopTrailer()
+        }
     }
 
     val meta = state.meta ?: initialPreview
@@ -158,6 +184,19 @@ fun DetailScreen(
                         )
                     }
 
+                    // Auto Trailer Inline Backdrop Overlay
+                    if (!isAzNudeItem && state.isTrailerPlaying && (!state.trailerYtId.isNullOrBlank() || !state.trailerDirectUrl.isNullOrBlank())) {
+                        YouTubeTrailerBackdrop(
+                            ytId = state.trailerYtId,
+                            directUrl = state.trailerDirectUrl,
+                            isMuted = state.isTrailerMuted,
+                            isActive = state.isTrailerPlaying,
+                            onEnded = { viewModel.onTrailerEnded() },
+                            onFailed = { viewModel.onTrailerError() },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -181,7 +220,10 @@ fun DetailScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        GlassPillButton(onClick = onBack) {
+                        GlassPillButton(onClick = {
+                            viewModel.stopTrailer()
+                            onBack()
+                        }) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -198,6 +240,17 @@ fun DetailScreen(
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!isAzNudeItem && state.isTrailerPlaying) {
+                                GlassPillButton(onClick = { viewModel.toggleTrailerMute() }) {
+                                    Icon(
+                                        imageVector = if (state.isTrailerMuted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp,
+                                        contentDescription = if (state.isTrailerMuted) "Unmute trailer" else "Mute trailer",
+                                        tint = if (state.isTrailerMuted) GlassColors.TextSecondary else GlassColors.AccentCyan,
+                                        modifier = Modifier.padding(9.dp).size(18.dp),
+                                    )
+                                }
+                            }
+
                             val rating = meta?.displayRating
                             if (!rating.isNullOrBlank()) {
                                 GlassPillButton(onClick = {}) {
@@ -308,10 +361,12 @@ fun DetailScreen(
                             )
 
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                val quickPlayStream = state.filteredStreams.firstOrNull() ?: state.streams.firstOrNull()
+                                val quickPlayStream = state.streams.firstOrNull { it.playableUrl == state.selectedStreamUrl }
+                                    ?: state.streams.firstOrNull()
                                 if (quickPlayStream != null) {
                                     AccentPillButton(
                                         onClick = {
+                                            viewModel.stopTrailer()
                                             val titleText = buildPlayTitle(meta?.displayTitle, state.selectedEpisodeLabel)
                                             onPlayStream(quickPlayStream, titleText, meta, state.selectedEpisodeLabel, state.subtitles, state.streams)
                                         }
@@ -352,13 +407,14 @@ fun DetailScreen(
                         BackendErrorCard(
                             title = "Metadata Connection Issue",
                             message = state.metaError.orEmpty(),
-                            onRetry = { viewModel.load(type = type, id = id, initialPreview = initialPreview) },
+                            onRetry = { viewModel.load(type = type, id = id, initialPreview = initialPreview, isDataSaver = isDataSaver) },
                             onOpenSettings = onOpenSettings,
                         )
                         if (state.streams.isNotEmpty()) {
                             val directStream = state.streams.first()
                             AccentPillButton(
                                 onClick = {
+                                    viewModel.stopTrailer()
                                     val titleText = buildPlayTitle(meta?.displayTitle, state.selectedEpisodeLabel)
                                     onPlayStream(directStream, titleText, meta, state.selectedEpisodeLabel, state.subtitles, state.streams)
                                 }
@@ -430,6 +486,7 @@ fun DetailScreen(
                     onSelectTab = { azTab = it },
                     onNavigateMeta = onMovieClick,
                     onPlayClip = { clip ->
+                        viewModel.stopTrailer()
                         viewModel.resolveAndPlayAzNudeClip(clip) { primary, all, playTitle ->
                             onPlayStream(primary, playTitle, meta, clip.movieTitle, emptyList(), all)
                         }
@@ -594,222 +651,93 @@ fun DetailScreen(
                 }
             }
 
-            // Available Streams Header + Filter Addons button
-            item(key = "streams_header") {
+            // Single Scrollable Resources & Streams Container Box
+            item(key = "resource_streams_section") {
+                val visibleStreams = remember(state.streams, state.selectedAddonFilterId) {
+                    if (state.selectedAddonFilterId.isNullOrBlank()) {
+                        state.streams
+                    } else {
+                        state.streams.filter {
+                            it.addonId.equals(state.selectedAddonFilterId, true) ||
+                                it.addonLabel.contains(state.selectedAddonFilterId.orEmpty(), true)
+                        }
+                    }
+                }
+
                 Column(
                     modifier = Modifier.padding(horizontal = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                    if (state.addonStatuses.isNotEmpty() || state.streams.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(
-                                text = "Available Sources (${state.totalFilteredCount})",
-                                color = Color.White,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                            )
-                            Text(
-                                text = buildString {
-                                    append(state.selectedEpisodeLabel ?: "Sorted: Emby & FTP • Direct Links • Embeds")
-                                    if (!state.selectedAddonFilterId.isNullOrBlank()) {
-                                        append(" • Filtered")
-                                    }
-                                },
+                                text = state.selectedEpisodeLabel ?: "All Sources & Servers",
                                 color = GlassColors.TextTertiary,
                                 fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (state.addonStatuses.isNotEmpty() || state.streams.isNotEmpty()) {
-                                GlassPillButton(
-                                    onClick = { viewModel.openAddonFilterModal() },
-                                    containerColor = if (!state.selectedAddonFilterId.isNullOrBlank()) {
-                                        GlassColors.Accent.copy(alpha = 0.3f)
-                                    } else {
-                                        GlassColors.GlassFill
-                                    },
-                                    borderColor = if (!state.selectedAddonFilterId.isNullOrBlank()) {
-                                        GlassColors.Accent
-                                    } else {
-                                        GlassColors.GlassBorder
-                                    },
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        Icon(Icons.Filled.FilterList, "Filter Addons", tint = GlassColors.AccentHover, modifier = Modifier.size(14.dp))
-                                        Text(
-                                            text = if (state.selectedAddonFilterId.isNullOrBlank()) "Filter Addons" else "Filtered",
-                                            color = Color.White,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                    }
-                                }
-                            }
-
-                            GlassPillButton(onClick = { viewModel.refreshStreams() }) {
+                            GlassPillButton(
+                                onClick = { viewModel.openAddonFilterModal() },
+                                containerColor = if (!state.selectedAddonFilterId.isNullOrBlank()) {
+                                    GlassColors.Accent.copy(alpha = 0.3f)
+                                } else {
+                                    GlassColors.GlassFill
+                                },
+                                borderColor = if (!state.selectedAddonFilterId.isNullOrBlank()) {
+                                    GlassColors.Accent
+                                } else {
+                                    GlassColors.GlassBorder
+                                },
+                            ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
-                                    Icon(Icons.Filled.Refresh, "Reload sources", tint = GlassColors.TextSecondary, modifier = Modifier.size(14.dp))
-                                    Text("Refresh", color = GlassColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    Icon(Icons.Filled.FilterList, "Filter Addons", tint = GlassColors.AccentHover, modifier = Modifier.size(13.dp))
+                                    Text(
+                                        text = if (state.selectedAddonFilterId.isNullOrBlank()) "Filter Addons" else "Filtered",
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
                                 }
                             }
                         }
                     }
 
-                    // Live Per-Addon Status Chips Row
-                    if (state.addonStatuses.isNotEmpty()) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            itemsIndexed(state.addonStatuses, key = { idx, st -> "st_${idx}_${st.id}" }) { _, status ->
-                                AddonScanChip(
-                                    status = status,
-                                    isSelected = state.selectedAddonFilterId == status.id,
-                                    onClick = { viewModel.selectAddonFilter(status.id) },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Streams Loading / Error / List
-            if (state.isStreamsLoading && state.streams.isEmpty()) {
-                item(key = "streams_loading") {
-                    GlassCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            CircularProgressIndicator(color = GlassColors.Accent, modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
-                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text("Scanning sources locally...", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text(
-                                    "Checking Stremio/Nuvio addons, MovieBox, Dramachi, FTP, Emby & CloudStream (.cs3)...",
-                                    color = GlassColors.TextSecondary,
-                                    fontSize = 12.sp,
-                                )
-                            }
-                        }
-                    }
-                }
-            } else if (!state.streamsError.isNullOrBlank()) {
-                item(key = "streams_error") {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
+                    if (!state.streamsError.isNullOrBlank()) {
                         BackendErrorCard(
                             title = "Could not load sources",
                             message = state.streamsError.orEmpty(),
                             onRetry = { viewModel.refreshStreams() },
                             onOpenSettings = onOpenSettings,
                         )
-                        if (state.streams.isNotEmpty()) {
-                            val directStream = state.streams.first()
-                            AccentPillButton(
-                                onClick = {
-                                    val titleText = buildPlayTitle(meta?.displayTitle, state.selectedEpisodeLabel)
-                                    onPlayStream(directStream, titleText, meta, state.selectedEpisodeLabel, state.subtitles, state.streams)
-                                }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                    Text("Play Stream Directly", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
                     }
-                }
-            } else if (state.filteredStreams.isEmpty()) {
-                item(key = "streams_empty") {
-                    GlassCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp),
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = if (!state.selectedAddonFilterId.isNullOrBlank()) {
-                                    "No streams matched this addon filter. Tap 'All Sources' to clear the filter."
-                                } else {
-                                    "No playable sources found from active addons, MovieBox, FTP, Emby, or CloudStream plugins."
-                                },
-                                color = GlassColors.TextSecondary,
-                                fontSize = 13.sp,
-                            )
-                            if (!state.selectedAddonFilterId.isNullOrBlank()) {
-                                GlassPillButton(onClick = { viewModel.selectAddonFilter(null) }) {
-                                    Text(
-                                        "Show All Sources",
-                                        color = GlassColors.AccentCyan,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                itemsIndexed(
-                    items = state.filteredStreams,
-                    key = { idx, it -> "strm_${idx}_${it.addonId}_${it.playableUrl}_${it.qualityBadge}" },
-                ) { _, stream ->
-                    StreamSourceCard(
-                        stream = stream,
-                        onPlay = {
+
+                    ResourceStreamsBox(
+                        streams = visibleStreams,
+                        selectedStreamUrl = state.selectedStreamUrl,
+                        addonStatuses = state.addonStatuses,
+                        isLoading = state.isStreamsLoading,
+                        isExpanded = state.isResourcesBoxExpanded,
+                        onToggleExpand = { viewModel.toggleResourcesBoxExpanded() },
+                        onSelectStream = { stream ->
+                            viewModel.selectStream(stream)
+                            viewModel.stopTrailer()
                             val titleText = buildPlayTitle(meta?.displayTitle, state.selectedEpisodeLabel)
                             onPlayStream(stream, titleText, meta, state.selectedEpisodeLabel, state.subtitles, state.streams)
                         },
+                        onRetrySource = { sourceId -> viewModel.retryFailedSource(sourceId) },
+                        onRefreshAll = { viewModel.refreshStreams() },
+                        maxListHeight = 360.dp,
                     )
-                }
-
-                // Show More / Show Less Toggle (10+ streams parity)
-                if (state.totalFilteredCount > 10) {
-                    item(key = "streams_show_more_toggle") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            GlassPillButton(onClick = { viewModel.toggleShowAllStreams() }) {
-                                Text(
-                                    text = if (state.showAllStreams) {
-                                        "Show Less (Showing All ${state.totalFilteredCount})"
-                                    } else {
-                                        "Show More (+${state.totalFilteredCount - 10} more sources)"
-                                    },
-                                    color = GlassColors.AccentCyan,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-                                )
-                            }
-                        }
-                    }
                 }
             }
 
@@ -1082,65 +1010,6 @@ fun DetailScreen(
 }
 
 @Composable
-private fun AddonScanChip(
-    status: AddonScanStatus,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-) {
-    val bgColor = when {
-        isSelected -> GlassColors.AccentCyan.copy(alpha = 0.28f)
-        status.status == "ok" -> GlassColors.Emerald.copy(alpha = 0.16f)
-        status.status == "error" -> GlassColors.Rose.copy(alpha = 0.16f)
-        status.status == "loading" -> GlassColors.Accent.copy(alpha = 0.18f)
-        else -> GlassColors.GlassFill
-    }
-    val borderColor = when {
-        isSelected -> GlassColors.AccentCyan
-        status.status == "ok" -> GlassColors.Emerald.copy(alpha = 0.55f)
-        status.status == "error" -> GlassColors.Rose.copy(alpha = 0.45f)
-        else -> GlassColors.GlassBorder
-    }
-    val textColor = when (status.status) {
-        "ok" -> GlassColors.Emerald
-        "error" -> GlassColors.Rose
-        "loading" -> GlassColors.AccentHover
-        else -> GlassColors.TextTertiary
-    }
-
-    GlassPillButton(
-        onClick = onClick,
-        containerColor = bgColor,
-        borderColor = borderColor,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            if (status.status == "loading") {
-                CircularProgressIndicator(
-                    color = GlassColors.AccentHover,
-                    modifier = Modifier.size(10.dp),
-                    strokeWidth = 1.5.dp,
-                )
-            }
-            Text(
-                text = when (status.status) {
-                    "ok" -> "${status.name} (${status.count}) • ${status.latencyMs}ms"
-                    "loading" -> "${status.name}..."
-                    "error" -> "${status.name} !"
-                    else -> "${status.name} (0)"
-                },
-                color = if (isSelected) Color.White else textColor,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-            )
-        }
-    }
-}
-
-@Composable
 private fun CastChipCard(
     actor: CastMember,
     onClick: () -> Unit,
@@ -1290,174 +1159,6 @@ private fun EpisodeGlassCard(
                 )
             }
         }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun StreamSourceCard(
-    stream: ResolvedStream,
-    onPlay: () -> Unit,
-) {
-    val borderColor = when {
-        stream.isCustomFtp || stream.isEmby -> GlassColors.Gold.copy(alpha = 0.45f)
-        stream.preferLibVlc -> GlassColors.AccentCyan.copy(alpha = 0.38f)
-        stream.isEmbed -> GlassColors.GlassBorder
-        else -> GlassColors.Emerald.copy(alpha = 0.35f)
-    }
-    val icon = when {
-        stream.isCustomFtp || stream.isEmby -> Icons.Filled.FolderZip
-        stream.isEmbed -> Icons.Filled.Language
-        stream.preferLibVlc -> Icons.Filled.Transform
-        else -> Icons.Filled.CloudQueue
-    }
-    val iconTint = when {
-        stream.isCustomFtp || stream.isEmby -> GlassColors.Gold
-        stream.isEmbed -> GlassColors.TextSecondary
-        stream.preferLibVlc -> GlassColors.AccentCyan
-        else -> GlassColors.Emerald
-    }
-
-    GlassCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp),
-        shape = RoundedCornerShape(22.dp),
-        contentPadding = 14.dp,
-        borderColor = borderColor,
-        onClick = onPlay,
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(icon, null, tint = iconTint, modifier = Modifier.size(16.dp))
-                    Text(
-                        text = stream.serverLabel,
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                // Multi-line FlowRow of Quality / Size / Audio Codec / Language / Dual-Multi-Dubbed / Mode badges
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    SourceBadge(
-                        text = stream.qualityBadge,
-                        color = GlassColors.Accent.copy(alpha = 0.28f),
-                        textColor = GlassColors.AccentHover,
-                    )
-                    if (!stream.sizeBadge.isNullOrBlank()) {
-                        SourceBadge(
-                            text = stream.sizeBadge,
-                            color = GlassColors.GlassFillStrong,
-                            textColor = GlassColors.TextSecondary,
-                        )
-                    }
-                    if (!stream.audioBadge.isNullOrBlank()) {
-                        SourceBadge(
-                            text = stream.audioBadge,
-                            color = GlassColors.GlassFillStrong,
-                            textColor = GlassColors.Gold,
-                        )
-                    }
-                    if (stream.languageLabel.isNotBlank() && !stream.languageLabel.equals("Unknown", ignoreCase = true)) {
-                        SourceBadge(
-                            text = stream.languageLabel,
-                            color = if (stream.isDualAudio || stream.isMultiAudio) {
-                                GlassColors.AccentCyan.copy(alpha = 0.22f)
-                            } else {
-                                Color(0xFF9333EA).copy(alpha = 0.24f)
-                            },
-                            textColor = if (stream.isDualAudio || stream.isMultiAudio) {
-                                GlassColors.AccentCyan
-                            } else {
-                                Color(0xFFD8B4FE)
-                            },
-                        )
-                    }
-                    if (stream.isDualAudio && !stream.languageLabel.contains("Dual", ignoreCase = true)) {
-                        SourceBadge(
-                            text = "Dual Audio",
-                            color = GlassColors.AccentCyan.copy(alpha = 0.20f),
-                            textColor = GlassColors.AccentCyan,
-                        )
-                    } else if (stream.isMultiAudio && !stream.languageLabel.contains("Multi", ignoreCase = true)) {
-                        SourceBadge(
-                            text = "Multi Audio",
-                            color = GlassColors.AccentCyan.copy(alpha = 0.20f),
-                            textColor = GlassColors.AccentCyan,
-                        )
-                    }
-                    if (stream.isDubbed && !stream.languageLabel.contains("Dub", ignoreCase = true)) {
-                        SourceBadge(
-                            text = "Dubbed",
-                            color = GlassColors.Gold.copy(alpha = 0.20f),
-                            textColor = GlassColors.Gold,
-                        )
-                    }
-                    SourceBadge(
-                        text = stream.modeBadge,
-                        color = when {
-                            stream.isCustomFtp || stream.isEmby -> GlassColors.Gold.copy(alpha = 0.22f)
-                            stream.isEmbed -> Color.White.copy(alpha = 0.12f)
-                            stream.preferLibVlc -> GlassColors.AccentCyan.copy(alpha = 0.20f)
-                            else -> GlassColors.Emerald.copy(alpha = 0.20f)
-                        },
-                        textColor = iconTint,
-                    )
-                }
-
-                Text(
-                    text = stream.detailsLine,
-                    color = GlassColors.TextTertiary,
-                    fontSize = 11.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            AccentPillButton(onClick = onPlay) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(Icons.Filled.PlayArrow, "Play", tint = Color.White, modifier = Modifier.size(16.dp))
-                    Text(if (stream.isEmbed) "Open" else "Play", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SourceBadge(
-    text: String,
-    color: Color,
-    textColor: Color,
-) {
-    Box(
-        modifier = Modifier
-            .clip(PillShape)
-            .background(color)
-            .padding(horizontal = 8.dp, vertical = 3.dp)
-    ) {
-        Text(text = text, color = textColor, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
 

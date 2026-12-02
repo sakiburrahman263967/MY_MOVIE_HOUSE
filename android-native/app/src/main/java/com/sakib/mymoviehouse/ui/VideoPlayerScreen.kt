@@ -23,8 +23,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,6 +37,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -43,6 +46,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -63,9 +67,12 @@ import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Forward10
@@ -107,6 +114,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -115,6 +123,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -142,11 +151,15 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.sakib.mymoviehouse.data.local.LocalCloudstreamProxy
 import com.sakib.mymoviehouse.data.local.PrefsStore
+import com.sakib.mymoviehouse.data.model.AddonScanStatus
 import com.sakib.mymoviehouse.data.model.IptvChannel
 import com.sakib.mymoviehouse.data.model.SubtitleTrack
 import com.sakib.mymoviehouse.data.model.WatchProgress
 import com.sakib.mymoviehouse.data.remote.HttpClients
 import com.sakib.mymoviehouse.data.remote.ResolvedStream
+import com.sakib.mymoviehouse.data.remote.StreamUrlResolver
+import com.sakib.mymoviehouse.data.repository.HomeRepository
+import com.sakib.mymoviehouse.ui.components.ResourceStreamsBox
 import com.sakib.mymoviehouse.ui.theme.AccentPillButton
 import com.sakib.mymoviehouse.ui.theme.GlassCard
 import com.sakib.mymoviehouse.ui.theme.GlassColors
@@ -154,6 +167,8 @@ import com.sakib.mymoviehouse.ui.theme.GlassPillButton
 import com.sakib.mymoviehouse.ui.theme.PillShape
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
@@ -221,14 +236,31 @@ fun VideoPlayerScreen(
     val activity = remember(context) { context.findActivity() }
     val coroutineScope = rememberCoroutineScope()
 
-    val sortedStreams = remember(allStreams) { sortStreamsForPlayer(allStreams) }
-    val initialStreamObj = remember(streamUrl, sortedStreams) {
-        sortedStreams.firstOrNull { it.playableUrl == streamUrl }
-    }
-
+    val homeRepository = remember { HomeRepository() }
+    var liveRawStreams by remember(allStreams, mediaId) { mutableStateOf(allStreams) }
     var activeStreamUrl by remember(streamUrl) { mutableStateOf(streamUrl) }
     var activeRawUrl by remember(rawUrl, streamUrl) { mutableStateOf(rawUrl) }
     var activeHeaders by remember(headersJson) { mutableStateOf(parseHeadersJson(headersJson)) }
+
+    val sortedStreams = remember(liveRawStreams, activeStreamUrl) {
+        StreamUrlResolver.sortStreamsForResourceBox(
+            liveRawStreams,
+            activeStreamUrl.takeIf { it != DUMMY_VIDEO_URL },
+        )
+    }
+    val initialStreamObj = remember(streamUrl, allStreams) {
+        allStreams.firstOrNull { it.playableUrl == streamUrl }
+    }
+
+    var playerAddonStatuses by remember(mediaId) { mutableStateOf<List<AddonScanStatus>>(emptyList()) }
+    var isScanningResources by remember(mediaId) { mutableStateOf(false) }
+    var hasManualChoice by remember(mediaId, streamUrl) {
+        mutableStateOf(streamUrl != DUMMY_VIDEO_URL && streamUrl.isNotBlank())
+    }
+    var resourcesBoxExpanded by remember(mediaId) { mutableStateOf(true) }
+    var resourcesBoxManualOpen by remember(mediaId) { mutableStateOf(false) }
+    var resourceReloadNonce by remember { mutableIntStateOf(0) }
+
     var activeServerLabel by remember(initialStreamObj, isLiveTv) {
         mutableStateOf(
             initialStreamObj?.serverLabel ?: if (isLiveTv) "Live TV" else "Direct Stream"
@@ -293,7 +325,36 @@ fun VideoPlayerScreen(
 
     // Subtitles state (Embedded + Online MovieBox + Custom .SRT/.VTT)
     var activeSheet by remember { mutableStateOf(PlayerSheetMode.NONE) }
-    var controlPanelTab by remember { mutableStateOf("video") } // servers | video | audio | subtitles
+    var selectedControlGroup by remember { mutableStateOf<String?>(null) } // null | video | audio | subtitles | servers
+    val vpSectionExpanded = remember {
+        mutableStateMapOf(
+            "vp_eq" to PrefsStore.isSectionExpanded("vp_eq", true),
+            "vp_fit_quality" to PrefsStore.isSectionExpanded("vp_fit_quality", false),
+            "vp_speed" to PrefsStore.isSectionExpanded("vp_speed", false),
+            "vp_ab_loop" to PrefsStore.isSectionExpanded("vp_ab_loop", false),
+            "vp_audio_boost" to PrefsStore.isSectionExpanded("vp_audio_boost", true),
+            "vp_audio_modes" to PrefsStore.isSectionExpanded("vp_audio_modes", false),
+            "vp_audio_tracks" to PrefsStore.isSectionExpanded("vp_audio_tracks", false),
+            "vp_sub_cc" to PrefsStore.isSectionExpanded("vp_sub_cc", true),
+            "vp_sub_style_sync" to PrefsStore.isSectionExpanded("vp_sub_style_sync", false),
+            "vp_sub_tracks" to PrefsStore.isSectionExpanded("vp_sub_tracks", false),
+            "vp_server_list" to PrefsStore.isSectionExpanded("vp_server_list", true),
+            "vp_engine_switch" to PrefsStore.isSectionExpanded("vp_engine_switch", false),
+        )
+    }
+    val toggleVpSection: (String) -> Unit = { secId ->
+        val next = !(vpSectionExpanded[secId] ?: false)
+        vpSectionExpanded[secId] = next
+        PrefsStore.setSectionExpanded(secId, next)
+    }
+    val toggleAllVpSections: (List<String>) -> Unit = { targetIds ->
+        val anyOpen = targetIds.any { vpSectionExpanded[it] == true }
+        val nextState = !anyOpen
+        targetIds.forEach { id ->
+            vpSectionExpanded[id] = nextState
+            PrefsStore.setSectionExpanded(id, nextState)
+        }
+    }
     var selectedExternalSubUrl by remember { mutableStateOf<String?>(null) }
     var customCues by remember { mutableStateOf<List<SubtitleCue>>(emptyList()) }
     var customSubLabel by remember { mutableStateOf<String?>(null) }
@@ -603,7 +664,8 @@ fun VideoPlayerScreen(
         showOsd(if (dir > 0) "Frame +1" else "Frame -1")
     }
 
-    val switchToStream: (ResolvedStream) -> Unit = { target ->
+    val applySelectedStream: (ResolvedStream, Boolean) -> Unit = { target, manual ->
+        if (manual) hasManualChoice = true
         activeStreamUrl = target.playableUrl
         activeRawUrl = target.rawUrl
         activeHeaders = target.headers
@@ -615,6 +677,105 @@ fun VideoPlayerScreen(
         isBuffering = true
         reloadNonce++
         showOsd("Server: ${target.serverLabel} (${target.qualityBadge})")
+    }
+
+    val switchToStream: (ResolvedStream) -> Unit = { target ->
+        applySelectedStream(target, true)
+    }
+
+    // Parallel live resources scan when entering player without streams or on Refresh
+    LaunchedEffect(mediaId, mediaType, isLiveTv, resourceReloadNonce) {
+        if (!isLiveTv && !mediaId.isNullOrBlank() && (allStreams.isEmpty() || resourceReloadNonce > 0)) {
+            isScanningResources = true
+            resourcesBoxExpanded = true
+            val batchMutex = Mutex()
+            val accumulated = liveRawStreams.toMutableList()
+            val statuses = mutableListOf<AddonScanStatus>()
+            runCatching {
+                homeRepository.fetchStreamsStreaming(
+                    type = mediaType,
+                    id = mediaId,
+                    meta = null,
+                    onStreamsBatch = { batch ->
+                        val resolvedBatch = batch.mapNotNull { StreamUrlResolver.resolve(it) }
+                        if (resolvedBatch.isNotEmpty()) {
+                            var autoPickCandidate: ResolvedStream? = null
+                            batchMutex.withLock {
+                                val existingUrls = accumulated.map { it.playableUrl }.toHashSet()
+                                val fresh = resolvedBatch.filter { existingUrls.add(it.playableUrl) }
+                                if (fresh.isNotEmpty()) {
+                                    accumulated.addAll(fresh)
+                                    liveRawStreams = accumulated.toList()
+                                    if (!hasManualChoice && activeStreamUrl == DUMMY_VIDEO_URL) {
+                                        autoPickCandidate = StreamUrlResolver.sortStreams(accumulated).firstOrNull()
+                                    }
+                                }
+                            }
+                            autoPickCandidate?.let { best ->
+                                applySelectedStream(best, false)
+                            }
+                        }
+                    },
+                    onAddonStatus = { status ->
+                        batchMutex.withLock {
+                            val idx = statuses.indexOfFirst { it.id == status.id }
+                            if (idx >= 0) statuses[idx] = status else statuses.add(status)
+                            playerAddonStatuses = statuses.toList()
+                        }
+                    },
+                )
+            }
+            isScanningResources = false
+        }
+    }
+
+    val retryFailedPlayerSource: (String) -> Unit = { sourceId ->
+        val id = mediaId
+        if (!isLiveTv && !id.isNullOrBlank()) {
+            coroutineScope.launch {
+                val mutex = Mutex()
+                val currentStatuses = playerAddonStatuses.toMutableList()
+                val accumulated = liveRawStreams.toMutableList()
+                runCatching {
+                    homeRepository.retrySingleStreamSource(
+                        sourceId = sourceId,
+                        type = mediaType,
+                        id = id,
+                        meta = null,
+                        onStreamsBatch = { batch ->
+                            val resolved = batch.mapNotNull { StreamUrlResolver.resolve(it) }
+                            if (resolved.isNotEmpty()) {
+                                mutex.withLock {
+                                    val urls = accumulated.map { it.playableUrl }.toHashSet()
+                                    val fresh = resolved.filter { urls.add(it.playableUrl) }
+                                    if (fresh.isNotEmpty()) {
+                                        accumulated.addAll(fresh)
+                                        liveRawStreams = accumulated.toList()
+                                    }
+                                }
+                            }
+                        },
+                        onAddonStatus = { status ->
+                            mutex.withLock {
+                                val idx = currentStatuses.indexOfFirst { it.id == status.id }
+                                if (idx >= 0) currentStatuses[idx] = status else currentStatuses.add(status)
+                                playerAddonStatuses = currentStatuses.toList()
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    // Auto-collapse Resources box and stay out of video's way once playback starts smoothly
+    LaunchedEffect(isBuffering, isPlaying, isScanningResources, activeStreamUrl, playbackError) {
+        if (!isLiveTv && activeStreamUrl != DUMMY_VIDEO_URL && !isBuffering && isPlaying && playbackError == null && !isScanningResources) {
+            delay(650)
+            if (!resourcesBoxManualOpen) {
+                resourcesBoxExpanded = false
+            }
+        }
     }
 
     val launchExternalPlayer: () -> Unit = {
@@ -1219,7 +1380,13 @@ fun VideoPlayerScreen(
         }
 
         // ─── Buffering Spinner ───
-        if (isBuffering && playbackError == null && !isInPip) {
+        val shouldShowResourcesBox = !isLiveTv &&
+            !isInPip &&
+            playbackError == null &&
+            activeSheet == PlayerSheetMode.NONE &&
+            (isScanningResources || activeStreamUrl == DUMMY_VIDEO_URL || (isBuffering && (sortedStreams.isNotEmpty() || playerAddonStatuses.isNotEmpty())) || resourcesBoxManualOpen)
+
+        if (isBuffering && playbackError == null && !isInPip && !shouldShowResourcesBox) {
             Column(
                 modifier = Modifier.align(Alignment.Center),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1790,10 +1957,39 @@ fun VideoPlayerScreen(
                             }
                         }
 
-                        // PotPlayer Feature Bar: Color/EQ, Audio+Boost, Subtitles, Quality, Speed, Aspect, A-B, Servers
+                        // PotPlayer Feature Bar: Resources, Color/EQ, Audio+Boost, Subtitles, Quality, Speed, Aspect, A-B
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            if (!isLiveTv) {
+                                item(key = "ctrl_resources") {
+                                    GlassPillButton(
+                                        onClick = {
+                                            resourcesBoxManualOpen = !resourcesBoxManualOpen
+                                            if (resourcesBoxManualOpen) {
+                                                resourcesBoxExpanded = true
+                                                controlsVisible = false
+                                            }
+                                        },
+                                        containerColor = if (resourcesBoxManualOpen) GlassColors.AccentCyan.copy(alpha = 0.25f) else GlassColors.GlassFill,
+                                        borderColor = if (resourcesBoxManualOpen) GlassColors.AccentCyan else GlassColors.GlassBorder,
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Icon(Icons.Filled.Dns, null, tint = GlassColors.AccentCyan, modifier = Modifier.size(14.dp))
+                                            Text(
+                                                "Resources (${sortedStreams.size})",
+                                                color = Color.White,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             item(key = "ctrl_eq") {
                                 val eqActive = eqPreset != "normal" || eqBrightness != 100 || eqContrast != 100 || eqSaturation != 100
                                 GlassPillButton(
@@ -1940,6 +2136,42 @@ fun VideoPlayerScreen(
                 }
             }
         }
+
+        // ─── Self-Scrolling In-Player Resource/Streams Box While Loading ───
+        AnimatedVisibility(
+            visible = shouldShowResourcesBox,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 68.dp),
+        ) {
+            ResourceStreamsBox(
+                streams = liveRawStreams,
+                selectedStreamUrl = activeStreamUrl.takeIf { it != DUMMY_VIDEO_URL },
+                addonStatuses = playerAddonStatuses,
+                isLoading = isScanningResources || activeStreamUrl == DUMMY_VIDEO_URL,
+                isExpanded = resourcesBoxExpanded,
+                onToggleExpand = {
+                    val next = !resourcesBoxExpanded
+                    resourcesBoxExpanded = next
+                    if (!next) resourcesBoxManualOpen = false
+                },
+                onSelectStream = { selected ->
+                    switchToStream(selected)
+                    resourcesBoxManualOpen = false
+                },
+                onRetrySource = retryFailedPlayerSource,
+                onRefreshAll = {
+                    resourceReloadNonce++
+                },
+                title = "Video Resources",
+                maxListHeight = 200.dp,
+            )
+        }
     }
 
     // ─── Modal Bottom Sheets for All PotPlayer Controls ───
@@ -1971,12 +2203,57 @@ fun VideoPlayerScreen(
                         PlayerSheetMode.SPEED -> "Playback Speed"
                         PlayerSheetMode.AB_LOOP -> "A-B Loop Repeat"
                         PlayerSheetMode.CHANNELS -> "Live TV Channels (${liveChannels.size})"
-                        PlayerSheetMode.CONTROL_PANEL -> "PotPlayer Control Panel"
+                        PlayerSheetMode.CONTROL_PANEL -> when (selectedControlGroup) {
+                            "video" -> "Video Settings"
+                            "audio" -> "Audio Settings"
+                            "subtitles" -> "Subtitle Settings"
+                            "servers" -> "Servers & Engine"
+                            else -> "Player Settings"
+                        }
                         PlayerSheetMode.NONE -> ""
                     }
-                    Text(sheetTitle, color = PotAmberLight, fontSize = 17.sp, fontWeight = FontWeight.Black)
-                    GlassPillButton(onClick = { activeSheet = PlayerSheetMode.NONE }) {
-                        Icon(Icons.Filled.Close, "Close", tint = Color.White, modifier = Modifier.padding(8.dp).size(18.dp))
+                    Text(
+                        text = sheetTitle,
+                        color = PotAmberLight,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (activeSheet == PlayerSheetMode.CONTROL_PANEL) {
+                            val activeGroupIds = when (selectedControlGroup) {
+                                "video" -> buildList {
+                                    add("vp_eq")
+                                    add("vp_fit_quality")
+                                    if (!isLiveTv) {
+                                        add("vp_speed")
+                                        add("vp_ab_loop")
+                                    }
+                                }
+                                "audio" -> listOf("vp_audio_boost", "vp_audio_modes", "vp_audio_tracks")
+                                "subtitles" -> listOf("vp_sub_cc", "vp_sub_style_sync", "vp_sub_tracks")
+                                "servers" -> listOf("vp_server_list", "vp_engine_switch")
+                                else -> vpSectionExpanded.keys.toList()
+                            }
+                            val anyOpenInGroup = activeGroupIds.any { vpSectionExpanded[it] == true }
+                            GlassPillButton(onClick = { toggleAllVpSections(activeGroupIds) }) {
+                                Text(
+                                    text = if (anyOpenInGroup) "Collapse All" else "Expand All",
+                                    color = GlassColors.AccentCyan,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                        GlassPillButton(onClick = { activeSheet = PlayerSheetMode.NONE }) {
+                            Icon(Icons.Filled.Close, "Close", tint = Color.White, modifier = Modifier.padding(8.dp).size(18.dp))
+                        }
                     }
                 }
 
@@ -2310,152 +2587,765 @@ fun VideoPlayerScreen(
                     }
 
                     PlayerSheetMode.CONTROL_PANEL -> {
-                        // PotPlayer Tabbed Control Panel (F7 Clone)
-                        val tabs = buildList {
-                            add("video" to "Video EQ")
-                            add("audio" to "Audio")
-                            add("subtitles" to "Subtitles")
-                            if (sortedStreams.isNotEmpty()) add("servers" to "Servers")
-                        }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(tabs, key = { it.first }) { (tId, tLabel) ->
-                                val sel = controlPanelTab == tId
-                                GlassPillButton(
-                                    onClick = { controlPanelTab = tId },
-                                    containerColor = if (sel) PotAmber.copy(alpha = 0.28f) else GlassColors.GlassFill,
-                                    borderColor = if (sel) PotAmber else GlassColors.GlassBorder,
+                        if (selectedControlGroup == null) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 390.dp)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(bottom = 24.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                PlayerControlGroupCard(
+                                    icon = Icons.Filled.ColorLens,
+                                    title = "Video",
+                                    subtitle = "Color / EQ • Fit (${ASPECT_MODES[aspectIndex]}) • Speed (${playbackSpeed}x) • A-B Loop",
+                                    onClick = { selectedControlGroup = "video" },
+                                )
+                                PlayerControlGroupCard(
+                                    icon = Icons.Filled.Audiotrack,
+                                    title = "Audio",
+                                    subtitle = "Boost (${if (isMuted) "Muted" else "$volumePct%"}) • Sound Modes (${audioMode.uppercase(Locale.US)}) • Tracks",
+                                    onClick = { selectedControlGroup = "audio" },
+                                )
+                                PlayerControlGroupCard(
+                                    icon = Icons.Filled.Subtitles,
+                                    title = "Subtitles",
+                                    subtitle = "CC (${if (subtitleEnabled) "ON" else "OFF"}) • Font Size (${subtitleSize.uppercase(Locale.US)}) • Tracks",
+                                    onClick = { selectedControlGroup = "subtitles" },
+                                )
+                                PlayerControlGroupCard(
+                                    icon = Icons.Filled.Dns,
+                                    title = "Servers",
+                                    subtitle = "Server List (${sortedStreams.size}) • Engine (${if (useLibVlc) "LibVLC HW" else "ExoPlayer"})",
+                                    onClick = { selectedControlGroup = "servers" },
+                                )
+                            }
+                        } else {
+                            GlassPillButton(
+                                onClick = { selectedControlGroup = null },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Text(
-                                        text = tLabel,
-                                        color = if (sel) PotAmberLight else GlassColors.TextSecondary,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "All Groups",
+                                        tint = GlassColors.AccentCyan,
+                                        modifier = Modifier.size(16.dp),
                                     )
+                                    Text("All Settings Groups", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
-                        }
-                        when (controlPanelTab) {
-                            "servers" -> ServerSwitcherContent(
-                                streams = sortedStreams,
-                                activeUrl = activeStreamUrl,
-                                onSelect = { s ->
-                                    switchToStream(s)
-                                    activeSheet = PlayerSheetMode.NONE
-                                },
-                            )
-                            "audio" -> AudioControlsContent(
-                                useLibVlc = useLibVlc,
-                                vlcPlayer = vlcHolder?.second,
-                                exoPlayer = exoPlayer,
-                                volumePct = volumePct,
-                                isMuted = isMuted,
-                                audioMode = audioMode,
-                                onChangeVolume = { v ->
-                                    volumePct = v.coerceIn(0, 200)
-                                    if (isMuted && v > 0) isMuted = false
-                                },
-                                onToggleMute = { isMuted = !isMuted },
-                                onChangeAudioMode = { mode ->
-                                    audioMode = mode
-                                    PrefsStore.setAudioMode(mode)
-                                    showOsd("Sound Mode: ${mode.uppercase(Locale.US)}")
-                                },
-                                onOpenExternalPlayer = launchExternalPlayer,
-                                onClose = { activeSheet = PlayerSheetMode.NONE },
-                            )
-                            "subtitles" -> SubtitleControlsContent(
-                                useLibVlc = useLibVlc,
-                                vlcPlayer = vlcHolder?.second,
-                                exoPlayer = exoPlayer,
-                                externalSubtitles = externalSubtitles,
-                                selectedExternalSubUrl = selectedExternalSubUrl,
-                                customSubLabel = customSubLabel,
-                                customCuesCount = customCues.size,
-                                subtitleEnabled = subtitleEnabled,
-                                subtitleOffsetSec = subtitleOffsetSec,
-                                subtitleSize = subtitleSize,
-                                onDisableAll = {
-                                    selectedExternalSubUrl = null
-                                    customCues = emptyList()
-                                    customSubLabel = null
-                                    subtitleEnabled = false
-                                    if (useLibVlc) vlcHolder?.second?.spuTrack = -1
-                                    else exoPlayer?.let { exo ->
-                                        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
-                                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
-                                    }
-                                    showOsd("Subtitles: OFF")
-                                    activeSheet = PlayerSheetMode.NONE
-                                },
-                                onPickSrtFile = { srtPickerLauncher.launch(arrayOf("*/*")) },
-                                onSelectOnlineSub = { sub ->
-                                    selectedExternalSubUrl = sub.url
-                                    subtitleEnabled = true
-                                    coroutineScope.launch {
-                                        val txt = runCatching { HttpClients.getString(sub.url, useFastLan = false) }.getOrNull()
-                                        if (!txt.isNullOrBlank()) {
-                                            val parsed = parseSrtOrVtt(txt)
-                                            customCues = parsed
-                                            customSubLabel = "${formatLanguageName(sub.name)} (${parsed.size} cues)"
-                                            showOsd("Subtitles: ${formatLanguageName(sub.name)}")
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 370.dp)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(bottom = 24.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                when (selectedControlGroup) {
+                                    "video" -> {
+                                        PlayerAccordionSection(
+                                            title = "Color / EQ",
+                                            summary = "${EQ_PRESETS.firstOrNull { it.id == eqPreset }?.name ?: "Custom"} • $eqIntensity%",
+                                            isExpanded = vpSectionExpanded["vp_eq"] ?: true,
+                                            onToggle = { toggleVpSection("vp_eq") },
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text("Presets", color = GlassColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    GlassPillButton(
+                                                        onClick = { isComparing = !isComparing },
+                                                        containerColor = if (isComparing) PotAmber else GlassColors.GlassFill,
+                                                    ) {
+                                                        Text(
+                                                            if (isComparing) "Original ON" else "Compare",
+                                                            color = if (isComparing) Color.Black else Color.White,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                        )
+                                                    }
+                                                    GlassPillButton(onClick = resetEq) {
+                                                        Text("Reset", color = PotAmberLight, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                                                    }
+                                                }
+                                            }
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                                items(EQ_PRESETS, key = { it.id }) { p ->
+                                                    val active = eqPreset == p.id
+                                                    GlassPillButton(
+                                                        onClick = { applyPreset(p, eqIntensity) },
+                                                        containerColor = if (active) PotAmber else GlassColors.GlassFill,
+                                                        borderColor = if (active) PotAmberLight else GlassColors.GlassBorder,
+                                                    ) {
+                                                        Text(
+                                                            text = p.name,
+                                                            color = if (active) Color.Black else Color.White,
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            EqSliderRow(label = "Preset Intensity", value = eqIntensity, range = 0f..100f, suffix = "%") {
+                                                val curr = EQ_PRESETS.firstOrNull { it.id == eqPreset } ?: EQ_PRESETS[0]
+                                                applyPreset(curr, it.roundToInt())
+                                            }
+                                            EqSliderRow(label = "Brightness", value = eqBrightness, range = 50f..150f, suffix = "%") { updateManualEq("b", it.roundToInt()) }
+                                            EqSliderRow(label = "Contrast", value = eqContrast, range = 50f..150f, suffix = "%") { updateManualEq("c", it.roundToInt()) }
+                                            EqSliderRow(label = "Saturation", value = eqSaturation, range = 0f..200f, suffix = "%") { updateManualEq("s", it.roundToInt()) }
+                                            EqSliderRow(label = "Sharpness", value = eqSharpness, range = 0f..50f, suffix = "%") { updateManualEq("sh", it.roundToInt()) }
+                                        }
+
+                                        PlayerAccordionSection(
+                                            title = "Fit & Aspect Ratio",
+                                            summary = ASPECT_MODES[aspectIndex],
+                                            isExpanded = vpSectionExpanded["vp_fit_quality"] ?: false,
+                                            onToggle = { toggleVpSection("vp_fit_quality") },
+                                        ) {
+                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                ASPECT_MODES.forEachIndexed { idx, mode ->
+                                                    val sel = aspectIndex == idx
+                                                    GlassPillButton(
+                                                        onClick = {
+                                                            aspectIndex = idx
+                                                            showOsd("Aspect: $mode")
+                                                        },
+                                                        containerColor = if (sel) PotAmber.copy(alpha = 0.28f) else GlassColors.GlassFill,
+                                                        borderColor = if (sel) PotAmber else GlassColors.GlassBorder,
+                                                    ) {
+                                                        Text(
+                                                            text = mode,
+                                                            color = if (sel) PotAmberLight else Color.White,
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (!useLibVlc && exoPlayer != null) {
+                                                GlassPillButton(
+                                                    onClick = { activeSheet = PlayerSheetMode.QUALITY },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                ) {
+                                                    Text(
+                                                        text = "Video Quality Track (${if (selectedVideoHeight <= 0) "Auto" else "${selectedVideoHeight}p"})",
+                                                        color = GlassColors.AccentCyan,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        if (!isLiveTv) {
+                                            PlayerAccordionSection(
+                                                title = "Playback Speed",
+                                                summary = "${playbackSpeed}x",
+                                                isExpanded = vpSectionExpanded["vp_speed"] ?: false,
+                                                onToggle = { toggleVpSection("vp_speed") },
+                                            ) {
+                                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    SPEED_OPTIONS.forEach { spd ->
+                                                        val selected = playbackSpeed == spd
+                                                        GlassPillButton(
+                                                            onClick = {
+                                                                playbackSpeed = spd
+                                                                showOsd("Speed: ${spd}x")
+                                                            },
+                                                            containerColor = if (selected) PotAmber.copy(alpha = 0.28f) else GlassColors.GlassFill,
+                                                            borderColor = if (selected) PotAmber else GlassColors.GlassBorder,
+                                                        ) {
+                                                            Text(
+                                                                text = "${spd}x",
+                                                                color = if (selected) PotAmberLight else GlassColors.TextSecondary,
+                                                                fontSize = 12.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            val aMs = loopStartMs
+                                            val bMs = loopEndMs
+                                            PlayerAccordionSection(
+                                                title = "A-B Loop",
+                                                summary = when {
+                                                    aMs != null && bMs != null -> "Active (${formatDuration(aMs)} → ${formatDuration(bMs)})"
+                                                    aMs != null -> "A Set (${formatDuration(aMs)})"
+                                                    else -> "Off"
+                                                },
+                                                isExpanded = vpSectionExpanded["vp_ab_loop"] ?: false,
+                                                onToggle = { toggleVpSection("vp_ab_loop") },
+                                            ) {
+                                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    AccentPillButton(onClick = {
+                                                        loopStartMs = positionMs
+                                                        showOsd("Loop A: ${formatDuration(positionMs)}")
+                                                    }) {
+                                                        Text("Mark A", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                                                    }
+                                                    AccentPillButton(onClick = {
+                                                        if (loopStartMs == null) loopStartMs = 0L
+                                                        if (positionMs > (loopStartMs ?: 0L)) {
+                                                            loopEndMs = positionMs
+                                                            showOsd("A-B Loop Active")
+                                                        }
+                                                    }) {
+                                                        Text("Mark B", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                                                    }
+                                                    GlassPillButton(onClick = {
+                                                        loopStartMs = null
+                                                        loopEndMs = null
+                                                        showOsd("A-B Loop Cleared")
+                                                    }) {
+                                                        Text("Clear A-B", color = GlassColors.Rose, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
-                                    activeSheet = PlayerSheetMode.NONE
-                                },
-                                onSelectEmbeddedVlc = { trackId, trackName ->
-                                    selectedExternalSubUrl = null
-                                    customCues = emptyList()
-                                    subtitleEnabled = true
-                                    vlcHolder?.second?.spuTrack = trackId
-                                    showOsd("Subtitles: $trackName")
-                                    activeSheet = PlayerSheetMode.NONE
-                                },
-                                onSelectEmbeddedExo = { trackGroup, trackIndex, trackName ->
-                                    selectedExternalSubUrl = null
-                                    customCues = emptyList()
-                                    subtitleEnabled = true
-                                    exoPlayer?.let { player ->
-                                        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-                                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                            .setOverrideForType(TrackSelectionOverride(trackGroup, trackIndex))
-                                            .build()
+
+                                    "audio" -> {
+                                        PlayerAccordionSection(
+                                            title = "Volume Boost (0–200%)",
+                                            summary = if (isMuted) "MUTED" else "$volumePct%",
+                                            isExpanded = vpSectionExpanded["vp_audio_boost"] ?: true,
+                                            onToggle = { toggleVpSection("vp_audio_boost") },
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = if (isMuted) "MUTED" else if (volumePct > 100) "$volumePct% ⚡ BOOST" else "$volumePct%",
+                                                    color = if (volumePct > 100 && !isMuted) PotAmberLight else Color.White,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Black,
+                                                )
+                                                GlassPillButton(onClick = { isMuted = !isMuted }) {
+                                                    Text(if (isMuted) "Unmute" else "Mute", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                                                }
+                                            }
+                                            Slider(
+                                                value = if (isMuted) 0f else volumePct.toFloat(),
+                                                onValueChange = {
+                                                    volumePct = it.roundToInt().coerceIn(0, 200)
+                                                    if (isMuted && volumePct > 0) isMuted = false
+                                                },
+                                                valueRange = 0f..200f,
+                                                colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = PotAmber),
+                                            )
+                                        }
+
+                                        PlayerAccordionSection(
+                                            title = "Sound Modes",
+                                            summary = audioMode.uppercase(Locale.US),
+                                            isExpanded = vpSectionExpanded["vp_audio_modes"] ?: false,
+                                            onToggle = { toggleVpSection("vp_audio_modes") },
+                                        ) {
+                                            val modes = listOf(
+                                                Triple("normal", "Clean / Standard", "Pure original audio"),
+                                                Triple("bass", "Deep Bass Boost", "+11dB punch & rumble"),
+                                                Triple("8d", "8D Spatial Mode", "AirPods spatial surround"),
+                                                Triple("hall", "Big Cinema Hall", "Immersive hall reverb"),
+                                            )
+                                            modes.chunked(2).forEach { pair ->
+                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    pair.forEach { (mId, mTitle, mSub) ->
+                                                        val sel = audioMode == mId
+                                                        GlassCard(
+                                                            modifier = Modifier.weight(1f),
+                                                            shape = RoundedCornerShape(14.dp),
+                                                            contentPadding = 10.dp,
+                                                            borderColor = if (sel) PotAmber else GlassColors.GlassBorder,
+                                                            onClick = {
+                                                                audioMode = mId
+                                                                PrefsStore.setAudioMode(mId)
+                                                                showOsd("Sound Mode: ${mId.uppercase(Locale.US)}")
+                                                            },
+                                                        ) {
+                                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                                Text(mTitle, color = if (sel) PotAmberLight else Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                                Text(mSub, color = GlassColors.TextTertiary, fontSize = 9.sp)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        PlayerAccordionSection(
+                                            title = "Audio Tracks",
+                                            summary = if (useLibVlc) "LibVLC Audio Tracks" else "ExoPlayer Audio Tracks",
+                                            isExpanded = vpSectionExpanded["vp_audio_tracks"] ?: false,
+                                            onToggle = { toggleVpSection("vp_audio_tracks") },
+                                        ) {
+                                            if (useLibVlc) {
+                                                val vlcMp = vlcHolder?.second
+                                                val tracks = vlcMp?.audioTracks?.toList().orEmpty()
+                                                val currentId = vlcMp?.audioTrack ?: -1
+                                                if (tracks.isEmpty()) {
+                                                    Text("Single Stereo / Default Track Active", color = GlassColors.TextTertiary, fontSize = 12.sp)
+                                                } else {
+                                                    tracks.forEach { t ->
+                                                        val sel = t.id == currentId
+                                                        GlassCard(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            shape = RoundedCornerShape(14.dp),
+                                                            contentPadding = 10.dp,
+                                                            borderColor = if (sel) GlassColors.AccentCyan else GlassColors.GlassBorder,
+                                                            onClick = {
+                                                                vlcMp?.audioTrack = t.id
+                                                                activeSheet = PlayerSheetMode.NONE
+                                                            },
+                                                        ) {
+                                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                                Text(formatLanguageName(t.name).ifBlank { "Audio ${t.id}" }, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                                                if (sel) Icon(Icons.Filled.CheckCircle, null, tint = GlassColors.AccentCyan, modifier = Modifier.size(16.dp))
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                val audioGroups = exoPlayer?.currentTracks?.groups?.filter { it.type == C.TRACK_TYPE_AUDIO }.orEmpty()
+                                                if (audioGroups.isEmpty()) {
+                                                    Text("Single Stereo / Default Track Active", color = GlassColors.TextTertiary, fontSize = 12.sp)
+                                                } else {
+                                                    audioGroups.forEachIndexed { gIdx, group ->
+                                                        for (i in 0 until group.length) {
+                                                            val format = group.getTrackFormat(i)
+                                                            val selected = group.isTrackSelected(i)
+                                                            val rawLabel = format.label ?: format.language ?: "Track ${gIdx + 1}.${i + 1}"
+                                                            val label = formatLanguageName(rawLabel)
+                                                            GlassCard(
+                                                                modifier = Modifier.fillMaxWidth(),
+                                                                shape = RoundedCornerShape(14.dp),
+                                                                contentPadding = 10.dp,
+                                                                borderColor = if (selected) GlassColors.AccentCyan else GlassColors.GlassBorder,
+                                                                onClick = {
+                                                                    exoPlayer?.let { player ->
+                                                                        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                                                            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i))
+                                                                            .build()
+                                                                    }
+                                                                    activeSheet = PlayerSheetMode.NONE
+                                                                },
+                                                            ) {
+                                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                                    Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                                                    if (selected) Icon(Icons.Filled.CheckCircle, null, tint = GlassColors.AccentCyan, modifier = Modifier.size(16.dp))
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
-                                    showOsd("Subtitles: $trackName")
-                                    activeSheet = PlayerSheetMode.NONE
-                                },
-                                onChangeOffset = { newOff ->
-                                    subtitleOffsetSec = ((newOff * 10f).roundToInt() / 10f).coerceIn(-5.0f, 5.0f)
-                                    showOsd("Sub Delay: ${subtitleOffsetSec}s")
-                                },
-                                onChangeSize = { sz ->
-                                    subtitleSize = sz
-                                    PrefsStore.setSubtitleSize(sz)
-                                    showOsd("Sub Size: ${sz.uppercase(Locale.US)}")
-                                },
-                            )
-                            else -> VideoEqualizerContent(
-                                eqPreset = eqPreset,
-                                eqIntensity = eqIntensity,
-                                brightness = eqBrightness,
-                                contrast = eqContrast,
-                                saturation = eqSaturation,
-                                sharpness = eqSharpness,
-                                isComparing = isComparing,
-                                onToggleCompare = { isComparing = it },
-                                onSelectPreset = { p -> applyPreset(p, eqIntensity) },
-                                onChangeIntensity = { newInt ->
-                                    val curr = EQ_PRESETS.firstOrNull { it.id == eqPreset } ?: EQ_PRESETS[0]
-                                    applyPreset(curr, newInt)
-                                },
-                                onChangeSlider = updateManualEq,
-                                onReset = resetEq,
-                            )
+
+                                    "subtitles" -> {
+                                        PlayerAccordionSection(
+                                            title = "CC & Custom Subtitle File",
+                                            summary = if (!subtitleEnabled) "OFF" else (customSubLabel ?: "Enabled"),
+                                            isExpanded = vpSectionExpanded["vp_sub_cc"] ?: true,
+                                            onToggle = { toggleVpSection("vp_sub_cc") },
+                                        ) {
+                                            GlassPillButton(
+                                                onClick = { srtPickerLauncher.launch(arrayOf("*/*")) },
+                                                containerColor = GlassColors.Accent.copy(alpha = 0.28f),
+                                                borderColor = GlassColors.Accent,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                                                    horizontalArrangement = Arrangement.Center,
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Icon(Icons.Filled.UploadFile, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                                    Text("  Load Custom .SRT / .VTT File", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                            GlassCard(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(14.dp),
+                                                contentPadding = 10.dp,
+                                                borderColor = if (!subtitleEnabled) GlassColors.Rose else GlassColors.GlassBorder,
+                                                onClick = {
+                                                    selectedExternalSubUrl = null
+                                                    customCues = emptyList()
+                                                    customSubLabel = null
+                                                    subtitleEnabled = false
+                                                    if (useLibVlc) vlcHolder?.second?.spuTrack = -1
+                                                    else exoPlayer?.let { exo ->
+                                                        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                                                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+                                                    }
+                                                    showOsd("Subtitles: OFF")
+                                                },
+                                            ) {
+                                                Text("Turn Subtitles OFF", color = GlassColors.Rose, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+
+                                        PlayerAccordionSection(
+                                            title = "Sync Delay & Font Size",
+                                            summary = "Size ${subtitleSize.uppercase(Locale.US)} • Offset ${subtitleOffsetSec}s",
+                                            isExpanded = vpSectionExpanded["vp_sub_style_sync"] ?: false,
+                                            onToggle = { toggleVpSection("vp_sub_style_sync") },
+                                        ) {
+                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                GlassPillButton(
+                                                    onClick = {
+                                                        subtitleOffsetSec = (((subtitleOffsetSec - 0.5f) * 10f).roundToInt() / 10f).coerceIn(-5.0f, 5.0f)
+                                                        showOsd("Sub Delay: ${subtitleOffsetSec}s")
+                                                    },
+                                                    modifier = Modifier.weight(1f),
+                                                ) {
+                                                    Text("-0.5s", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 8.dp).fillMaxWidth(), textAlign = TextAlign.Center)
+                                                }
+                                                GlassPillButton(
+                                                    onClick = {
+                                                        subtitleOffsetSec = 0f
+                                                        showOsd("Sub Delay: 0s")
+                                                    }
+                                                ) {
+                                                    Text("0s Reset", color = PotAmberLight, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                                                }
+                                                GlassPillButton(
+                                                    onClick = {
+                                                        subtitleOffsetSec = (((subtitleOffsetSec + 0.5f) * 10f).roundToInt() / 10f).coerceIn(-5.0f, 5.0f)
+                                                        showOsd("Sub Delay: +${subtitleOffsetSec}s")
+                                                    },
+                                                    modifier = Modifier.weight(1f),
+                                                ) {
+                                                    Text("+0.5s", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 8.dp).fillMaxWidth(), textAlign = TextAlign.Center)
+                                                }
+                                            }
+                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                listOf("small", "normal", "large", "xl").forEach { sz ->
+                                                    val sel = subtitleSize == sz
+                                                    GlassPillButton(
+                                                        onClick = {
+                                                            subtitleSize = sz
+                                                            PrefsStore.setSubtitleSize(sz)
+                                                            showOsd("Sub Size: ${sz.uppercase(Locale.US)}")
+                                                        },
+                                                        containerColor = if (sel) PotAmber else GlassColors.GlassFill,
+                                                        borderColor = if (sel) PotAmberLight else GlassColors.GlassBorder,
+                                                        modifier = Modifier.weight(1f),
+                                                    ) {
+                                                        Text(
+                                                            text = sz.uppercase(Locale.US),
+                                                            color = if (sel) Color.Black else Color.White,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Black,
+                                                            modifier = Modifier.padding(vertical = 7.dp).fillMaxWidth(),
+                                                            textAlign = TextAlign.Center,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        PlayerAccordionSection(
+                                            title = "Subtitle Tracks",
+                                            summary = "${externalSubtitles.size} online tracks",
+                                            isExpanded = vpSectionExpanded["vp_sub_tracks"] ?: false,
+                                            onToggle = { toggleVpSection("vp_sub_tracks") },
+                                        ) {
+                                            if (useLibVlc) {
+                                                val vlcMp = vlcHolder?.second
+                                                val currentSpu = vlcMp?.spuTrack ?: -1
+                                                vlcMp?.spuTracks?.toList().orEmpty().forEach { t ->
+                                                    val sel = subtitleEnabled && customCues.isEmpty() && t.id == currentSpu
+                                                    val displayName = formatLanguageName(t.name).ifBlank { "Embedded Track ${t.id}" }
+                                                    GlassCard(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        contentPadding = 10.dp,
+                                                        borderColor = if (sel) GlassColors.AccentCyan else GlassColors.GlassBorder,
+                                                        onClick = {
+                                                            selectedExternalSubUrl = null
+                                                            customCues = emptyList()
+                                                            subtitleEnabled = true
+                                                            vlcMp?.spuTrack = t.id
+                                                            showOsd("Subtitles: $displayName")
+                                                            activeSheet = PlayerSheetMode.NONE
+                                                        },
+                                                    ) {
+                                                        Text(displayName, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                                    }
+                                                }
+                                            } else {
+                                                exoPlayer?.currentTracks?.groups?.filter { it.type == C.TRACK_TYPE_TEXT }.orEmpty().forEach { group ->
+                                                    for (i in 0 until group.length) {
+                                                        val fmt = group.getTrackFormat(i)
+                                                        val sel = subtitleEnabled && customCues.isEmpty() && group.isTrackSelected(i)
+                                                        val label = formatLanguageName(fmt.label ?: fmt.language)
+                                                        GlassCard(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            shape = RoundedCornerShape(12.dp),
+                                                            contentPadding = 10.dp,
+                                                            borderColor = if (sel) GlassColors.AccentCyan else GlassColors.GlassBorder,
+                                                            onClick = {
+                                                                selectedExternalSubUrl = null
+                                                                customCues = emptyList()
+                                                                subtitleEnabled = true
+                                                                exoPlayer?.let { ep ->
+                                                                    ep.trackSelectionParameters = ep.trackSelectionParameters.buildUpon()
+                                                                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                                                        .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i))
+                                                                        .build()
+                                                                }
+                                                                showOsd("Subtitles: $label")
+                                                                activeSheet = PlayerSheetMode.NONE
+                                                            },
+                                                        ) {
+                                                            Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            externalSubtitles.forEach { sub ->
+                                                val sel = selectedExternalSubUrl == sub.url && subtitleEnabled
+                                                GlassCard(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    contentPadding = 10.dp,
+                                                    borderColor = if (sel) PotAmber else GlassColors.GlassBorder,
+                                                    onClick = {
+                                                        selectedExternalSubUrl = sub.url
+                                                        subtitleEnabled = true
+                                                        coroutineScope.launch {
+                                                            val txt = runCatching { HttpClients.getString(sub.url, useFastLan = false) }.getOrNull()
+                                                            if (!txt.isNullOrBlank()) {
+                                                                val parsed = parseSrtOrVtt(txt)
+                                                                customCues = parsed
+                                                                customSubLabel = "${formatLanguageName(sub.name)} (${parsed.size} cues)"
+                                                                if (useLibVlc) vlcHolder?.second?.spuTrack = -1
+                                                                else exoPlayer?.let { exo ->
+                                                                    exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                                                                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+                                                                }
+                                                                showOsd("Subtitles: ${formatLanguageName(sub.name)}")
+                                                            }
+                                                        }
+                                                        activeSheet = PlayerSheetMode.NONE
+                                                    },
+                                                ) {
+                                                    Text(
+                                                        "${formatLanguageName(sub.name)} (${sub.lang.uppercase(Locale.US)})",
+                                                        color = Color.White,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    "servers" -> {
+                                        PlayerAccordionSection(
+                                            title = "Server List (${sortedStreams.size})",
+                                            summary = activeServerLabel,
+                                            isExpanded = vpSectionExpanded["vp_server_list"] ?: true,
+                                            onToggle = { toggleVpSection("vp_server_list") },
+                                        ) {
+                                            if (sortedStreams.isEmpty()) {
+                                                Text("No alternate servers available.", color = GlassColors.TextSecondary, fontSize = 12.sp)
+                                            } else {
+                                                sortedStreams.forEach { s ->
+                                                    val isCurrent = s.playableUrl == activeStreamUrl
+                                                    GlassCard(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        shape = RoundedCornerShape(14.dp),
+                                                        contentPadding = 11.dp,
+                                                        borderColor = if (isCurrent) GlassColors.Accent else GlassColors.GlassBorder,
+                                                        onClick = {
+                                                            switchToStream(s)
+                                                            activeSheet = PlayerSheetMode.NONE
+                                                        },
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                        ) {
+                                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                                Text("${s.serverLabel} (${s.qualityBadge})", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                                val tagText = listOfNotNull(s.sizeBadge, s.audioBadge, s.modeBadge).joinToString(" • ")
+                                                                if (tagText.isNotBlank()) {
+                                                                    Text(tagText, color = GlassColors.AccentCyan, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                                }
+                                                            }
+                                                            if (isCurrent) {
+                                                                Text("✓ Active", color = PotAmberLight, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        PlayerAccordionSection(
+                                            title = "Use Exo / LibVLC HW",
+                                            summary = if (useLibVlc) "LibVLC HW" else "ExoPlayer",
+                                            isExpanded = vpSectionExpanded["vp_engine_switch"] ?: false,
+                                            onToggle = { toggleVpSection("vp_engine_switch") },
+                                        ) {
+                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                GlassPillButton(
+                                                    onClick = {
+                                                        if (useLibVlc) {
+                                                            isBuffering = true
+                                                            playbackError = null
+                                                            useLibVlc = false
+                                                            showOsd("Engine: ExoPlayer")
+                                                        }
+                                                    },
+                                                    containerColor = if (!useLibVlc) GlassColors.Accent.copy(alpha = 0.28f) else GlassColors.GlassFill,
+                                                    borderColor = if (!useLibVlc) GlassColors.Accent else GlassColors.GlassBorder,
+                                                    modifier = Modifier.weight(1f),
+                                                ) {
+                                                    Text("Use ExoPlayer", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 9.dp).fillMaxWidth(), textAlign = TextAlign.Center)
+                                                }
+                                                GlassPillButton(
+                                                    onClick = {
+                                                        if (!useLibVlc) {
+                                                            isBuffering = true
+                                                            playbackError = null
+                                                            useLibVlc = true
+                                                            showOsd("Engine: LibVLC HW")
+                                                        }
+                                                    },
+                                                    containerColor = if (useLibVlc) PotAmber.copy(alpha = 0.28f) else GlassColors.GlassFill,
+                                                    borderColor = if (useLibVlc) PotAmber else GlassColors.GlassBorder,
+                                                    modifier = Modifier.weight(1f),
+                                                ) {
+                                                    Text("Use LibVLC HW", color = PotAmberLight, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 9.dp).fillMaxWidth(), textAlign = TextAlign.Center)
+                                                }
+                                            }
+                                            GlassPillButton(
+                                                onClick = launchExternalPlayer,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Text(
+                                                    "Open in External Player (VLC / MX)",
+                                                    color = PotAmberLight,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(vertical = 9.dp).fillMaxWidth(),
+                                                    textAlign = TextAlign.Center,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
                     PlayerSheetMode.NONE -> Unit
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerControlGroupCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        contentPadding = 13.dp,
+        borderColor = GlassColors.GlassBorderBright,
+        onClick = onClick,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(PotAmber.copy(alpha = 0.20f))
+                    .padding(9.dp),
+            ) {
+                Icon(icon, null, tint = PotAmberLight, modifier = Modifier.size(18.dp))
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text(subtitle, color = GlassColors.TextTertiary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Icon(Icons.Filled.ChevronRight, null, tint = GlassColors.TextSecondary, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun PlayerAccordionSection(
+    title: String,
+    summary: String? = null,
+    isExpanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        contentPadding = 12.dp,
+        borderColor = if (isExpanded) PotAmber.copy(alpha = 0.45f) else GlassColors.GlassBorder,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggle() },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    if (!summary.isNullOrBlank() && !isExpanded) {
+                        Text(summary, color = PotAmberLight, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                Icon(
+                    imageVector = if (isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = if (isExpanded) "Collapse" else "Expand",
+                    tint = PotAmberLight,
+                )
+            }
+            AnimatedVisibility(
+                visible = isExpanded,
+                enter = expandVertically(),
+                exit = shrinkVertically(),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
             }
         }
     }

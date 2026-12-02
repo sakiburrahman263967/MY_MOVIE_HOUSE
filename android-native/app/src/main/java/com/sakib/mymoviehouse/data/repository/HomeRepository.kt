@@ -38,9 +38,11 @@ import com.sakib.mymoviehouse.data.remote.MovieBoxDramachiClient
 import com.sakib.mymoviehouse.data.remote.StreamUrlResolver
 import com.sakib.mymoviehouse.data.remote.StremioAddonManager
 import com.sakib.mymoviehouse.data.remote.TmdbClient
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeout
 
 /**
  * 100% standalone on-device repository orchestrating TMDB, Stremio/Nuvio Addons,
@@ -495,190 +497,124 @@ class HomeRepository {
 
         val movieBoxDeferred = async {
             if (!useMovieBox || title.isNullOrBlank()) emptyList()
-            else {
-                val t0 = System.currentTimeMillis()
-                onAddonStatus(AddonScanStatus(id = "moviebox-tui", name = "MovieBox Sources", status = "loading"))
-                val res = runCatching {
-                    MovieBoxDramachiClient.getMovieBoxStreams(
-                        title = title,
-                        year = year,
-                        type = if (isSeries) "series" else "movie",
-                        season = season,
-                        episode = episode,
-                        explicitId = id.takeIf { it.startsWith("mb:") },
-                    )
-                }.getOrDefault(emptyList())
-                val playable = res.filter { StreamUrlResolver.isValidPlayableStream(it) }
-                onAddonStatus(
-                    AddonScanStatus(
-                        id = "moviebox-tui",
-                        name = "MovieBox Sources",
-                        status = if (playable.isNotEmpty()) "ok" else "empty",
-                        count = playable.size,
-                        latencyMs = System.currentTimeMillis() - t0,
-                    )
+            else fetchWithTimeoutStatus(
+                id = "moviebox-tui",
+                name = "MovieBox Sources",
+                onAddonStatus = onAddonStatus,
+                onStreamsBatch = onStreamsBatch,
+            ) {
+                MovieBoxDramachiClient.getMovieBoxStreams(
+                    title = title,
+                    year = year,
+                    type = if (isSeries) "series" else "movie",
+                    season = season,
+                    episode = episode,
+                    explicitId = id.takeIf { it.startsWith("mb:") },
                 )
-                if (playable.isNotEmpty()) {
-                    onStreamsBatch?.invoke(playable)
-                }
-                res
             }
         }
 
         val dramachiDeferred = async {
             if (!useDramachi || title.isNullOrBlank()) emptyList()
-            else {
-                val t0 = System.currentTimeMillis()
-                onAddonStatus(AddonScanStatus(id = "dramachi", name = "Dramachi", status = "loading"))
-                val res = runCatching {
-                    MovieBoxDramachiClient.getDramachiStreams(
-                        title = title,
-                        type = if (isSeries) "series" else "movie",
-                        season = season,
-                        episode = episode,
-                        explicitId = id.takeIf { it.startsWith("dr:") },
-                    )
-                }.getOrDefault(emptyList())
-                val playable = res.filter { StreamUrlResolver.isValidPlayableStream(it) }
-                onAddonStatus(
-                    AddonScanStatus(
-                        id = "dramachi",
-                        name = "Dramachi",
-                        status = if (playable.isNotEmpty()) "ok" else "empty",
-                        count = playable.size,
-                        latencyMs = System.currentTimeMillis() - t0,
-                    )
+            else fetchWithTimeoutStatus(
+                id = "dramachi",
+                name = "Dramachi",
+                onAddonStatus = onAddonStatus,
+                onStreamsBatch = onStreamsBatch,
+            ) {
+                MovieBoxDramachiClient.getDramachiStreams(
+                    title = title,
+                    type = if (isSeries) "series" else "movie",
+                    season = season,
+                    episode = episode,
+                    explicitId = id.takeIf { it.startsWith("dr:") },
                 )
-                if (playable.isNotEmpty()) {
-                    onStreamsBatch?.invoke(playable)
-                }
-                res
             }
         }
 
         val ftpDeferred = async {
             if (!useCustomFtp || title.isNullOrBlank() || ftpServers.isEmpty()) emptyList()
-            else {
-                val t0 = System.currentTimeMillis()
-                onAddonStatus(AddonScanStatus(id = "custom-ftp", name = "Custom FTP Servers", status = "loading"))
-                val res = runCatching {
-                    ftpScanner.searchServersForTitle(
-                        servers = ftpServers,
-                        title = title,
-                        year = year,
-                        isSeries = isSeries,
-                        season = season.coerceAtLeast(1),
-                        episode = episode.coerceAtLeast(1),
-                    ).map { p ->
-                        Stream(
-                            url = p.url,
-                            rawUrl = p.url,
-                            name = "[CustomFTP] ${p.serverLabel}",
-                            title = p.detailsLine,
-                            quality = p.qualityBadge,
-                            size = p.sizeBadge,
-                            sound = p.audioBadge,
-                            addonId = "custom-ftp",
-                            addonName = "Custom FTP Servers",
-                            serverName = p.serverLabel,
-                            behaviorHints = BehaviorHints(
-                                notWebReady = p.preferLibVlc,
-                                proxyHeaders = if (p.headers.isNotEmpty()) ProxyHeaders(p.headers) else null,
-                            ),
-                        )
-                    }
-                }.getOrDefault(emptyList())
-                val playable = res.filter { StreamUrlResolver.isValidPlayableStream(it) }
-                onAddonStatus(
-                    AddonScanStatus(
-                        id = "custom-ftp",
-                        name = "Custom FTP Servers",
-                        status = if (playable.isNotEmpty()) "ok" else "empty",
-                        count = playable.size,
-                        latencyMs = System.currentTimeMillis() - t0,
+            else fetchWithTimeoutStatus(
+                id = "custom-ftp",
+                name = "Custom FTP Servers",
+                onAddonStatus = onAddonStatus,
+                onStreamsBatch = onStreamsBatch,
+            ) {
+                ftpScanner.searchServersForTitle(
+                    servers = ftpServers,
+                    title = title,
+                    year = year,
+                    isSeries = isSeries,
+                    season = season.coerceAtLeast(1),
+                    episode = episode.coerceAtLeast(1),
+                ).map { p ->
+                    Stream(
+                        url = p.url,
+                        rawUrl = p.url,
+                        name = "[CustomFTP] ${p.serverLabel}",
+                        title = p.detailsLine,
+                        quality = p.qualityBadge,
+                        size = p.sizeBadge,
+                        sound = p.audioBadge,
+                        addonId = "custom-ftp",
+                        addonName = "Custom FTP Servers",
+                        serverName = p.serverLabel,
+                        behaviorHints = BehaviorHints(
+                            notWebReady = p.preferLibVlc,
+                            proxyHeaders = if (p.headers.isNotEmpty()) ProxyHeaders(p.headers) else null,
+                        ),
                     )
-                )
-                if (playable.isNotEmpty()) {
-                    onStreamsBatch?.invoke(playable)
                 }
-                res
             }
         }
 
         val embyBdixDeferred = async {
             if (title.isNullOrBlank() || (!useBdix && embyServers.isEmpty())) emptyList()
-            else {
-                val t0 = System.currentTimeMillis()
-                onAddonStatus(AddonScanStatus(id = "bdix-emby", name = "Emby & BDIX FTP", status = "loading"))
-                val res = runCatching {
-                    if (useBdix) {
-                        embyAndBdixClient.searchEmbyAndBdix(
-                            embyServers = embyServers,
-                            title = title,
-                            imdbId = imdbBase,
-                            year = year,
-                            isSeries = isSeries,
-                            season = season.coerceAtLeast(1),
-                            episode = episode.coerceAtLeast(1),
-                        )
-                    } else {
-                        // Only Emby servers if BDIX FTP is turned off
-                        embyAndBdixClient.searchEmbyAndBdix(
-                            embyServers = embyServers,
-                            title = title,
-                            imdbId = imdbBase,
-                            year = year,
-                            isSeries = isSeries,
-                            season = season.coerceAtLeast(1),
-                            episode = episode.coerceAtLeast(1),
-                        ).filter { StreamUrlResolver.isEmbySource(it) }
-                    }
-                }.getOrDefault(emptyList())
-                val playable = res.filter { StreamUrlResolver.isValidPlayableStream(it) }
-                onAddonStatus(
-                    AddonScanStatus(
-                        id = "bdix-emby",
-                        name = "Emby & BDIX FTP",
-                        status = if (playable.isNotEmpty()) "ok" else "empty",
-                        count = playable.size,
-                        latencyMs = System.currentTimeMillis() - t0,
+            else fetchWithTimeoutStatus(
+                id = "bdix-emby",
+                name = "Emby & BDIX FTP",
+                onAddonStatus = onAddonStatus,
+                onStreamsBatch = onStreamsBatch,
+            ) {
+                if (useBdix) {
+                    embyAndBdixClient.searchEmbyAndBdix(
+                        embyServers = embyServers,
+                        title = title,
+                        imdbId = imdbBase,
+                        year = year,
+                        isSeries = isSeries,
+                        season = season.coerceAtLeast(1),
+                        episode = episode.coerceAtLeast(1),
                     )
-                )
-                if (playable.isNotEmpty()) {
-                    onStreamsBatch?.invoke(playable)
+                } else {
+                    embyAndBdixClient.searchEmbyAndBdix(
+                        embyServers = embyServers,
+                        title = title,
+                        imdbId = imdbBase,
+                        year = year,
+                        isSeries = isSeries,
+                        season = season.coerceAtLeast(1),
+                        episode = episode.coerceAtLeast(1),
+                    ).filter { StreamUrlResolver.isEmbySource(it) }
                 }
-                res
             }
         }
 
         val cs3Deferred = async {
             val loadedCount = CloudstreamPluginLoader.getLoadedPluginKeys().size
             if (title.isNullOrBlank() || !LocalSourcesStore.isCloudStreamMasterEnabled() || loadedCount == 0) emptyList()
-            else {
-                val t0 = System.currentTimeMillis()
-                onAddonStatus(AddonScanStatus(id = "cs3-dex", name = "CloudStream (.cs3)", status = "loading"))
-                val res = runCatching {
-                    CloudstreamPluginLoader.queryLoadedPlugins(
-                        title = title,
-                        isSeries = isSeries,
-                        season = season.coerceAtLeast(1),
-                        episode = episode.coerceAtLeast(1),
-                    )
-                }.getOrDefault(emptyList())
-                val playable = res.filter { StreamUrlResolver.isValidPlayableStream(it) }
-                onAddonStatus(
-                    AddonScanStatus(
-                        id = "cs3-dex",
-                        name = "CloudStream (.cs3)",
-                        status = if (playable.isNotEmpty()) "ok" else "empty",
-                        count = playable.size,
-                        latencyMs = System.currentTimeMillis() - t0,
-                    )
+            else fetchWithTimeoutStatus(
+                id = "cs3-dex",
+                name = "CloudStream (.cs3)",
+                onAddonStatus = onAddonStatus,
+                onStreamsBatch = onStreamsBatch,
+            ) {
+                CloudstreamPluginLoader.queryLoadedPlugins(
+                    title = title,
+                    isSeries = isSeries,
+                    season = season.coerceAtLeast(1),
+                    episode = episode.coerceAtLeast(1),
                 )
-                if (playable.isNotEmpty()) {
-                    onStreamsBatch?.invoke(playable)
-                }
-                res
             }
         }
 
@@ -690,6 +626,201 @@ class HomeRepository {
             stremioDeferred.await())
             .filter { StreamUrlResolver.isValidPlayableStream(it) }
             .distinctBy { it.url ?: it.rawUrl ?: it.externalUrl }
+    }
+
+    suspend fun retrySingleStreamSource(
+        sourceId: String,
+        type: String,
+        id: String,
+        meta: Meta? = null,
+        onStreamsBatch: (suspend (List<Stream>) -> Unit)? = null,
+        onAddonStatus: suspend (AddonScanStatus) -> Unit,
+    ): List<Stream> = coroutineScope {
+        if (sourceId == "cs-direct" || DirectSiteScrapers.isCustomScrapedId(id)) {
+            return@coroutineScope fetchWithTimeoutStatus(
+                id = "cs-direct",
+                name = "Direct Site Extractor",
+                onAddonStatus = onAddonStatus,
+                onStreamsBatch = onStreamsBatch,
+            ) { DirectSiteScrapers.getCustomStreams(id) }
+        }
+
+        val isSeries = type == "series" || type == "tv"
+        val parts = id.split(":")
+        val baseId = if ((id.startsWith("tmdb:") || id.startsWith("mb:") || id.startsWith("dr:")) && parts.size >= 2) {
+            "${parts[0]}:${parts[1]}"
+        } else parts.firstOrNull().orEmpty()
+        val season = if (isSeries) {
+            val sIdx = if (id.startsWith("tmdb:") || id.startsWith("mb:") || id.startsWith("dr:")) 2 else 1
+            parts.getOrNull(sIdx)?.toIntOrNull() ?: 1
+        } else 0
+        val episode = if (isSeries) {
+            val eIdx = if (id.startsWith("tmdb:") || id.startsWith("mb:") || id.startsWith("dr:")) 3 else 2
+            parts.getOrNull(eIdx)?.toIntOrNull() ?: 1
+        } else 0
+
+        val resolvedMeta = meta ?: runCatching { fetchMeta(type, baseId) }.getOrNull()
+        val imdbBase = resolvedMeta?.imdbId?.takeIf { it.startsWith("tt") } ?: baseId.takeIf { it.startsWith("tt") }
+        val stremioTargetId = when {
+            imdbBase != null && isSeries -> "$imdbBase:${if (season > 0) season else 1}:${if (episode > 0) episode else 1}"
+            imdbBase != null -> imdbBase
+            else -> id
+        }
+        val title = resolvedMeta?.displayTitle?.takeIf { it != "Untitled" }.orEmpty()
+        val year = resolvedMeta?.displayYear?.takeIf { it.length >= 4 }
+
+        when (sourceId) {
+            "moviebox-tui" -> if (title.isBlank()) emptyList() else fetchWithTimeoutStatus(
+                id = "moviebox-tui",
+                name = "MovieBox Sources",
+                onAddonStatus = onAddonStatus,
+                onStreamsBatch = onStreamsBatch,
+            ) {
+                MovieBoxDramachiClient.getMovieBoxStreams(
+                    title = title,
+                    year = year,
+                    type = if (isSeries) "series" else "movie",
+                    season = season,
+                    episode = episode,
+                    explicitId = id.takeIf { it.startsWith("mb:") },
+                )
+            }
+            "dramachi" -> if (title.isBlank()) emptyList() else fetchWithTimeoutStatus(
+                id = "dramachi",
+                name = "Dramachi",
+                onAddonStatus = onAddonStatus,
+                onStreamsBatch = onStreamsBatch,
+            ) {
+                MovieBoxDramachiClient.getDramachiStreams(
+                    title = title,
+                    type = if (isSeries) "series" else "movie",
+                    season = season,
+                    episode = episode,
+                    explicitId = id.takeIf { it.startsWith("dr:") },
+                )
+            }
+            "custom-ftp" -> if (title.isBlank()) emptyList() else fetchWithTimeoutStatus(
+                id = "custom-ftp",
+                name = "Custom FTP Servers",
+                onAddonStatus = onAddonStatus,
+                onStreamsBatch = onStreamsBatch,
+            ) {
+                ftpScanner.searchServersForTitle(
+                    servers = LocalSourcesStore.getFtpServers(),
+                    title = title,
+                    year = year,
+                    isSeries = isSeries,
+                    season = season.coerceAtLeast(1),
+                    episode = episode.coerceAtLeast(1),
+                ).map { p ->
+                    Stream(
+                        url = p.url,
+                        rawUrl = p.url,
+                        name = "[CustomFTP] ${p.serverLabel}",
+                        title = p.detailsLine,
+                        quality = p.qualityBadge,
+                        size = p.sizeBadge,
+                        sound = p.audioBadge,
+                        addonId = "custom-ftp",
+                        addonName = "Custom FTP Servers",
+                        serverName = p.serverLabel,
+                        behaviorHints = BehaviorHints(
+                            notWebReady = p.preferLibVlc,
+                            proxyHeaders = if (p.headers.isNotEmpty()) ProxyHeaders(p.headers) else null,
+                        ),
+                    )
+                }
+            }
+            "bdix-emby" -> if (title.isBlank()) emptyList() else fetchWithTimeoutStatus(
+                id = "bdix-emby",
+                name = "Emby & BDIX FTP",
+                onAddonStatus = onAddonStatus,
+                onStreamsBatch = onStreamsBatch,
+            ) {
+                embyAndBdixClient.searchEmbyAndBdix(
+                    embyServers = LocalSourcesStore.getEmbyServers(),
+                    title = title,
+                    imdbId = imdbBase,
+                    year = year,
+                    isSeries = isSeries,
+                    season = season.coerceAtLeast(1),
+                    episode = episode.coerceAtLeast(1),
+                )
+            }
+            "cs3-dex" -> if (title.isBlank()) emptyList() else fetchWithTimeoutStatus(
+                id = "cs3-dex",
+                name = "CloudStream (.cs3)",
+                onAddonStatus = onAddonStatus,
+                onStreamsBatch = onStreamsBatch,
+            ) {
+                CloudstreamPluginLoader.queryLoadedPlugins(
+                    title = title,
+                    isSeries = isSeries,
+                    season = season.coerceAtLeast(1),
+                    episode = episode.coerceAtLeast(1),
+                )
+            }
+            else -> StremioAddonManager.fetchStreamsFromSingleAddon(
+                addonId = sourceId,
+                type = type,
+                streamId = stremioTargetId,
+                onStatus = onAddonStatus,
+                onStreamsBatch = onStreamsBatch,
+            )
+        }
+    }
+
+    private suspend fun fetchWithTimeoutStatus(
+        id: String,
+        name: String,
+        timeoutMs: Long = 9_500L,
+        onAddonStatus: suspend (AddonScanStatus) -> Unit,
+        onStreamsBatch: (suspend (List<Stream>) -> Unit)?,
+        block: suspend () -> List<Stream>,
+    ): List<Stream> {
+        val t0 = System.currentTimeMillis()
+        onAddonStatus(AddonScanStatus(id = id, name = name, status = "loading"))
+        return try {
+            val res = withTimeout(timeoutMs) { block() }
+            val playable = res.filter { StreamUrlResolver.isValidPlayableStream(it) }
+            onAddonStatus(
+                AddonScanStatus(
+                    id = id,
+                    name = name,
+                    status = if (playable.isNotEmpty()) "ok" else "empty",
+                    count = playable.size,
+                    latencyMs = System.currentTimeMillis() - t0,
+                )
+            )
+            if (playable.isNotEmpty()) {
+                onStreamsBatch?.invoke(playable)
+            }
+            playable
+        } catch (_: TimeoutCancellationException) {
+            onAddonStatus(
+                AddonScanStatus(
+                    id = id,
+                    name = name,
+                    status = "error",
+                    count = 0,
+                    latencyMs = System.currentTimeMillis() - t0,
+                    error = "Timed out (${timeoutMs / 1000}s)",
+                )
+            )
+            emptyList()
+        } catch (e: Exception) {
+            onAddonStatus(
+                AddonScanStatus(
+                    id = id,
+                    name = name,
+                    status = "error",
+                    count = 0,
+                    latencyMs = System.currentTimeMillis() - t0,
+                    error = e.localizedMessage ?: "Failed",
+                )
+            )
+            emptyList()
+        }
     }
 
     // ─── Unified Providers & Resources (Settings Tab Parity) ───

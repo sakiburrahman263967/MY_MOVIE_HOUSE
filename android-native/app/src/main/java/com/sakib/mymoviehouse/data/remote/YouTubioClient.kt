@@ -2,7 +2,9 @@ package com.sakib.mymoviehouse.data.remote
 
 import com.sakib.mymoviehouse.data.local.PrefsStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
@@ -43,7 +45,8 @@ data class ResolvedTrailer(
  * - Manifest: https://youtubio.elfhosted.com/{}/manifest.json
  * - Catalog: yt_id::ytsearch
  * - Stream: /{config}/stream/YouTube/<id>.json
- * - Caches resolved trailer URLs (or 404/not-found) for 24 hours in PrefsStore
+ * - Caches resolved trailer URLs (or not-found) for 24 hours in PrefsStore
+ * - Strict 8-second timeout, fails silently without dialogs
  */
 object YouTubioClient {
 
@@ -64,61 +67,73 @@ object YouTubioClient {
             val parts = cached.split("|||")
             val ytId = parts.firstOrNull()?.trim()
             val trailerTitle = parts.getOrNull(1)?.trim() ?: "$cleanTitle Trailer"
+            val cachedUrl = parts.getOrNull(2)?.trim()?.takeIf { it.startsWith("http") }
             if (!ytId.isNullOrBlank()) {
-                return@withContext ResolvedTrailer(ytId = ytId, title = trailerTitle)
+                return@withContext ResolvedTrailer(
+                    ytId = ytId,
+                    title = trailerTitle,
+                    streamUrl = cachedUrl,
+                )
             }
         }
 
         try {
-            val query = buildQuery(cleanTitle, year, seasonNumber)
-            val encodedQuery = URLEncoder.encode(query, StandardCharsets.UTF_8.name())
-            val catalogUrl = "$BASE_URL/catalog/YouTube/yt_id::ytsearch/search=$encodedQuery.json"
+            withTimeout(8_000L) {
+                val query = buildQuery(cleanTitle, year, seasonNumber)
+                val encodedQuery = URLEncoder.encode(query, StandardCharsets.UTF_8.name())
+                val catalogUrl = "$BASE_URL/catalog/YouTube/yt_id::ytsearch/search=$encodedQuery.json"
 
-            val catalogResp = HttpClients.getJson<YouTubioCatalogResponse>(catalogUrl)
-            val metas = catalogResp?.metas.orEmpty()
-            if (metas.isEmpty()) {
-                PrefsStore.setTrailerCache(cacheKey, "NONE")
-                return@withContext null
-            }
-
-            val bestMeta = pickBestTrailerMatch(metas, cleanTitle, year)
-            if (bestMeta == null || bestMeta.id.isNullOrBlank()) {
-                PrefsStore.setTrailerCache(cacheKey, "NONE")
-                return@withContext null
-            }
-
-            val matchedId = bestMeta.id
-            val encodedId = URLEncoder.encode(matchedId, StandardCharsets.UTF_8.name())
-            val streamUrl = "$BASE_URL/stream/YouTube/$encodedId.json"
-
-            val streamResp = HttpClients.getJson<YouTubioStreamsResponse>(streamUrl)
-            val streams = streamResp?.streams.orEmpty()
-
-            var ytId = streams.firstNotNullOfOrNull { it.ytId?.takeIf { id -> id.isNotBlank() } }
-            if (ytId.isNullOrBlank()) {
-                val external = streams.firstNotNullOfOrNull { it.externalUrl?.takeIf { u -> u.isNotBlank() } }
-                if (!external.isNullOrBlank() && external.contains("v=")) {
-                    ytId = external.substringAfter("v=").substringBefore("&")
+                val catalogResp = HttpClients.getJson<YouTubioCatalogResponse>(catalogUrl)
+                val metas = catalogResp?.metas.orEmpty()
+                if (metas.isEmpty()) {
+                    PrefsStore.setTrailerCache(cacheKey, "NONE")
+                    return@withTimeout null
                 }
-            }
-            if (ytId.isNullOrBlank() && matchedId.startsWith("yt_id:")) {
-                ytId = matchedId.removePrefix("yt_id:").trim()
-            }
 
-            if (ytId.isNullOrBlank()) {
-                PrefsStore.setTrailerCache(cacheKey, "NONE")
-                return@withContext null
+                val bestMeta = pickBestTrailerMatch(metas, cleanTitle, year)
+                if (bestMeta == null || bestMeta.id.isNullOrBlank()) {
+                    PrefsStore.setTrailerCache(cacheKey, "NONE")
+                    return@withTimeout null
+                }
+
+                val matchedId = bestMeta.id
+                val encodedId = URLEncoder.encode(matchedId, StandardCharsets.UTF_8.name())
+                val streamUrl = "$BASE_URL/stream/YouTube/$encodedId.json"
+
+                val streamResp = HttpClients.getJson<YouTubioStreamsResponse>(streamUrl)
+                val streams = streamResp?.streams.orEmpty()
+
+                var ytId = streams.firstNotNullOfOrNull { it.ytId?.takeIf { id -> id.isNotBlank() } }
+                if (ytId.isNullOrBlank()) {
+                    val external = streams.firstNotNullOfOrNull { it.externalUrl?.takeIf { u -> u.isNotBlank() } }
+                    if (!external.isNullOrBlank() && external.contains("v=")) {
+                        ytId = external.substringAfter("v=").substringBefore("&")
+                    }
+                }
+                if (ytId.isNullOrBlank() && matchedId.startsWith("yt_id:")) {
+                    ytId = matchedId.removePrefix("yt_id:").trim()
+                }
+
+                if (ytId.isNullOrBlank()) {
+                    PrefsStore.setTrailerCache(cacheKey, "NONE")
+                    return@withTimeout null
+                }
+
+                val resolvedTitle = bestMeta.name ?: "$cleanTitle Official Trailer"
+                val directStreamUrl = streams.firstNotNullOfOrNull { it.url?.takeIf { u -> u.startsWith("http") } }
+
+                PrefsStore.setTrailerCache(
+                    cacheKey,
+                    listOfNotNull(ytId, resolvedTitle, directStreamUrl).joinToString("|||"),
+                )
+                ResolvedTrailer(
+                    ytId = ytId,
+                    title = resolvedTitle,
+                    streamUrl = directStreamUrl,
+                )
             }
-
-            val resolvedTitle = bestMeta.name ?: "$cleanTitle Official Trailer"
-            val directStreamUrl = streams.firstNotNullOfOrNull { it.url?.takeIf { u -> u.startsWith("http") } }
-
-            PrefsStore.setTrailerCache(cacheKey, "$ytId|||$resolvedTitle")
-            ResolvedTrailer(
-                ytId = ytId,
-                title = resolvedTitle,
-                streamUrl = directStreamUrl,
-            )
+        } catch (_: TimeoutCancellationException) {
+            null
         } catch (_: Exception) {
             // Fail silently as required: no error dialogs, keep static backdrop
             null

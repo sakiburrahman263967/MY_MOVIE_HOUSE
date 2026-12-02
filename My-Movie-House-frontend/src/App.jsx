@@ -3,6 +3,7 @@ import { Route, Routes } from 'react-router-dom';
 import Navbar from './components/Navbar.jsx';
 import Footer from './components/Footer.jsx';
 import Home from './pages/Home.jsx';
+import AndroidAppPreview from './android-preview/AndroidAppPreview.jsx';
 
 const Search   = lazy(() => import('./pages/Search.jsx'));
 const Detail   = lazy(() => import('./pages/Detail.jsx'));
@@ -75,7 +76,6 @@ function SplashScreen({ visible }) {
         pointerEvents: visible ? 'all' : 'none',
       }}
     >
-      {/* Logo / Brand */}
       <div style={{ marginBottom: 28, textAlign: 'center' }}>
         <div style={{
           fontSize: 28,
@@ -91,16 +91,13 @@ function SplashScreen({ visible }) {
         </div>
       </div>
 
-      {/* Spinner Ring */}
       <div style={{ position: 'relative', width: 52, height: 52 }}>
-        {/* Outer glow ring */}
         <div style={{
           position: 'absolute',
           inset: 0,
           borderRadius: '50%',
           border: '2px solid rgba(59,130,246,0.15)',
         }} />
-        {/* Spinning arc */}
         <div style={{
           position: 'absolute',
           inset: 0,
@@ -110,7 +107,6 @@ function SplashScreen({ visible }) {
           borderRightColor: 'rgba(59,130,246,0.4)',
           animation: 'mmh-spin 0.8s linear infinite',
         }} />
-        {/* Inner dot */}
         <div style={{
           position: 'absolute',
           top: '50%',
@@ -124,7 +120,6 @@ function SplashScreen({ visible }) {
         }} />
       </div>
 
-      {/* Loading text */}
       <div style={{
         marginTop: 20,
         fontSize: 11,
@@ -134,7 +129,6 @@ function SplashScreen({ visible }) {
         Loading…
       </div>
 
-      {/* Keyframe style */}
       <style>{`
         @keyframes mmh-spin {
           from { transform: rotate(0deg); }
@@ -147,27 +141,60 @@ function SplashScreen({ visible }) {
 
 export default function App() {
   const [splashVisible, setSplashVisible] = useState(true);
+  const [viewMode, setViewMode] = useState(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('view') === 'web') return 'web';
+      return localStorage.getItem('mmh_preview_mode') === 'web' ? 'web' : 'app';
+    } catch {
+      return 'app';
+    }
+  });
 
   useEffect(() => {
-    // Hide splash after a minimum display time + React paint
-    // requestAnimationFrame ensures one paint cycle completes first
     const timer = setTimeout(() => {
       requestAnimationFrame(() => setSplashVisible(false));
-    }, 900); // 0.9s minimum splash — feels snappy but not rushed
+    }, 650);
     return () => clearTimeout(timer);
   }, []);
+
+  const switchViewMode = (mode) => {
+    setViewMode(mode);
+    try {
+      localStorage.setItem('mmh_preview_mode', mode);
+    } catch {}
+  };
+
+  if (viewMode === 'app') {
+    return (
+      <>
+        <SplashScreen visible={splashVisible} />
+        <ErrorBoundary>
+          <AndroidAppPreview onSwitchToWebsite={() => switchViewMode('web')} />
+        </ErrorBoundary>
+      </>
+    );
+  }
 
   return (
     <>
       <SplashScreen visible={splashVisible} />
 
       <div className="relative min-h-screen text-white select-none selection:bg-blue-500/30">
-        {/* Simple flat dark background */}
         <div className="spatial-room" aria-hidden="true" />
 
         <div className="relative z-10 flex min-h-screen flex-col items-center justify-between p-2 sm:p-4 md:p-5 lg:p-6">
-          {/* Main Floating VisionOS Spatial Window */}
           <div className="spatial-window flex w-full max-w-[1540px] flex-1 flex-col overflow-hidden">
+            <div className="flex items-center justify-between border-b border-white/10 bg-[#0b1020]/90 px-4 py-2 text-xs">
+              <span className="text-white/60">Website Mode</span>
+              <button
+                type="button"
+                onClick={() => switchViewMode('app')}
+                className="rounded-lg bg-blue-600 px-3 py-1 font-semibold text-white hover:bg-blue-500"
+              >
+                Switch to Android App Preview
+              </button>
+            </div>
             <Navbar />
 
             <main className="flex-1 overflow-y-auto px-4 py-5 sm:px-6 md:px-8">
