@@ -2,6 +2,7 @@ package com.sakib.mymoviehouse.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.sakib.mymoviehouse.data.local.LocalSourcesStore
 import com.sakib.mymoviehouse.data.local.PrefsStore
 import com.sakib.mymoviehouse.data.model.Catalog
 import com.sakib.mymoviehouse.data.model.Meta
@@ -20,6 +21,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -61,7 +64,7 @@ data class PlatformShelfState(
                 val tabOk = when (modalTab) {
                     "movie" -> m.type == "movie" && m.isDocumentary != true
                     "series" -> m.type == "series" || m.type == "tv"
-                    "documentary" -> m.isDocumentary == true || m.genres.any { it.contains("doc", true) }
+                    "documentary" -> m.isDocumentary == true || m.safeGenres.any { it.contains("doc", true) }
                     else -> true
                 }
                 val searchOk = q.isEmpty() || m.displayTitle.lowercase().contains(q)
@@ -122,17 +125,31 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
 
     private var cachedHomeRows: List<Catalog> = emptyList()
     private var allCatalogDefs: List<Catalog> = emptyList()
+    private var cloudStreamDefs: List<Catalog> = emptyList()
     private var liveTvCount: Int = 0
+    private var loadJob: Job? = null
+    private var filterJob: Job? = null
     private var platformJob: Job? = null
     private var explorerJob: Job? = null
 
     init {
         load()
-        loadPlatformContent(PRESET_STREAMING_PLATFORMS.first())
+        if (PrefsStore.getTmdbApiKey().isNotBlank()) {
+            loadPlatformContent(PRESET_STREAMING_PLATFORMS.first())
+        }
+        viewModelScope.launch {
+            LocalSourcesStore.addonsFlow
+                .drop(1)
+                .distinctUntilChanged()
+                .collect {
+                    load()
+                }
+        }
     }
 
     fun load() {
-        viewModelScope.launch {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             _uiState.value = HomeUiState.Loading
             try {
                 val (homeRows, catalogDefs, iptvCount) = coroutineScope {
@@ -146,7 +163,7 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
                     Triple(homeDeferred.await(), defsDeferred.await(), iptvDeferred.await())
                 }
                 cachedHomeRows = homeRows
-                allCatalogDefs = catalogDefs.filterNot { it.extraRequired.contains("search") }
+                allCatalogDefs = catalogDefs.filterNot { it.isSearchRequired }
                 liveTvCount = iptvCount
                 applyCategoryFilter(_categoryFilter.value)
             } catch (e: Exception) {
@@ -160,7 +177,7 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
     fun selectCategory(filter: HomeCategoryFilter) {
         if (_categoryFilter.value == filter && _uiState.value is HomeUiState.Success) return
         _categoryFilter.value = filter
-        if (cachedHomeRows.isEmpty() && allCatalogDefs.isEmpty()) {
+        if (cachedHomeRows.isEmpty() && allCatalogDefs.isEmpty() && filter != HomeCategoryFilter.CLOUDSTREAM) {
             load()
             return
         }
@@ -175,7 +192,8 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
     }
 
     private fun applyCategoryFilter(filter: HomeCategoryFilter) {
-        viewModelScope.launch {
+        filterJob?.cancel()
+        filterJob = viewModelScope.launch {
             val allAdultDefs = allCatalogDefs.filter { isAdultCatalog(it) }
             val homeMap = cachedHomeRows.associateBy { it.catalogKey }
 
@@ -183,11 +201,14 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
                 HomeCategoryFilter.ALL -> {
                     val hasSaved = PrefsStore.hasSavedHomeSections()
                     val savedKeys = PrefsStore.getEnabledHomeSections()
+                    val activeDefKeys = allCatalogDefs.map { it.catalogKey }.toSet()
+                    val matchingSavedKeys = savedKeys.filter { it in activeDefKeys }
                     when {
                         hasSaved && savedKeys.isEmpty() -> emptyList()
-                        hasSaved && allCatalogDefs.isNotEmpty() -> {
+                        hasSaved && matchingSavedKeys.isNotEmpty() -> {
                             val defMap = allCatalogDefs.associateBy { it.catalogKey }
-                            val targetDefs = savedKeys.mapNotNull { defMap[it] }
+                            val targetDefs = matchingSavedKeys.mapNotNull { defMap[it] }
+                                .filterNot { isAdultCatalog(it) }
                             if (targetDefs.isNotEmpty()) hydrateCatalogDefs(targetDefs, homeMap)
                             else cachedHomeRows.filterNot { isAdultCatalog(it) }
                         }
@@ -195,14 +216,20 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
                     }
                 }
                 HomeCategoryFilter.MOVIES -> {
-                    val defs = allCatalogDefs.filter { it.type == "movie" && !isAdultCatalog(it) }.take(14)
+                    val defs = allCatalogDefs.filter {
+                        it.type.equals("movie", ignoreCase = true) && !isAdultCatalog(it)
+                    }.take(14)
                     if (defs.isNotEmpty()) hydrateCatalogDefs(defs, homeMap)
-                    else cachedHomeRows.filter { it.type == "movie" && !isAdultCatalog(it) }
+                    else cachedHomeRows.filter { it.type.equals("movie", ignoreCase = true) && !isAdultCatalog(it) }
                 }
                 HomeCategoryFilter.SERIES -> {
-                    val defs = allCatalogDefs.filter { (it.type == "series" || it.type == "tv") && !isAdultCatalog(it) }.take(14)
+                    val defs = allCatalogDefs.filter {
+                        (it.type.equals("series", ignoreCase = true) || it.type.equals("tv", ignoreCase = true)) && !isAdultCatalog(it)
+                    }.take(14)
                     if (defs.isNotEmpty()) hydrateCatalogDefs(defs, homeMap)
-                    else cachedHomeRows.filter { (it.type == "series" || it.type == "tv") && !isAdultCatalog(it) }
+                    else cachedHomeRows.filter {
+                        (it.type.equals("series", ignoreCase = true) || it.type.equals("tv", ignoreCase = true)) && !isAdultCatalog(it)
+                    }
                 }
                 HomeCategoryFilter.ADULT -> {
                     val targetDefs = if (_showAllAdultCatalogs.value) {
@@ -214,22 +241,21 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
                     else cachedHomeRows.filter { isAdultCatalog(it) }
                 }
                 HomeCategoryFilter.CLOUDSTREAM -> {
-                    val defs = allCatalogDefs.filter {
-                        (it.addonId?.startsWith("cloudstream") == true ||
-                            it.sourceType == "cloudstream" ||
-                            it.addonName?.contains("bdix", ignoreCase = true) == true ||
-                            it.addonName?.contains("ftp", ignoreCase = true) == true) && !isAdultCatalog(it)
-                    }.take(16)
+                    if (cloudStreamDefs.isEmpty()) {
+                        cloudStreamDefs = runCatching { repository.fetchCloudStreamCatalogDefinitions() }
+                            .getOrDefault(emptyList())
+                    }
+                    val defs = cloudStreamDefs.filterNot { isAdultCatalog(it) }.take(16)
                     if (defs.isNotEmpty()) hydrateCatalogDefs(defs, homeMap)
-                    else cachedHomeRows.filter { it.addonId?.startsWith("cloudstream") == true }
+                    else emptyList()
                 }
             }
 
             val allItems = (selectedRows.ifEmpty { cachedHomeRows })
-                .flatMap { it.items }
+                .flatMap { it.safeItems }
                 .distinctBy { it.id.ifBlank { it.displayTitle } }
-            val featured = (cachedHomeRows.ifEmpty { selectedRows })
-                .flatMap { it.items }
+            val featured = (selectedRows.ifEmpty { cachedHomeRows })
+                .flatMap { it.safeItems }
                 .filter { !it.bestBackdrop.isNullOrBlank() }
                 .distinctBy { it.id.ifBlank { it.displayTitle } }
                 .take(8)
@@ -265,7 +291,7 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
         defs.map { def ->
             async {
                 val cached = homeMap[def.catalogKey]
-                if (cached != null && cached.items.isNotEmpty()) {
+                if (cached != null && cached.safeItems.isNotEmpty()) {
                     cached
                 } else {
                     val addonId = def.addonId.orEmpty()
@@ -276,7 +302,7 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
                     def.copy(items = items)
                 }
             }
-        }.awaitAll().filter { it.items.isNotEmpty() }
+        }.awaitAll().filter { it.safeItems.isNotEmpty() }
     }
 
     // ─── Streaming Platforms Shelf & Modal ───
@@ -449,6 +475,6 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
             "actionview", "desisins", "film1k", "aznude", "erotic", "nude", "nsfw"
         )
         return adultKeywords.any { text.contains(it) } ||
-            cat.genres.any { it.contains("adult", true) || it.contains("erotica", true) || it.contains("nsfw", true) }
+            cat.safeGenres.any { it.contains("adult", true) || it.contains("erotica", true) || it.contains("nsfw", true) }
     }
 }

@@ -313,18 +313,20 @@ fun HomeScreen(
                         }
                     }
 
-                    // Streaming Platforms Shelf (48 Platforms + Custom + Landscape Mode + See More)
-                    item(key = "streaming_platforms") {
-                        StreamingPlatformsSection(
-                            state = platformState,
-                            allPlatforms = allPlatforms,
-                            onSelectCategory = { viewModel.selectPlatformCategory(it) },
-                            onSelectPlatform = { viewModel.selectPlatform(it) },
-                            onRemoveCustom = { viewModel.removeCustomPlatform(it) },
-                            onOpenAddModal = { viewModel.openAddPlatformDialog() },
-                            onOpenFullModal = { viewModel.openPlatformModal() },
-                            onMovieClick = onMovieClick,
-                        )
+                    // Streaming Platforms Shelf (shown only when TMDB is configured and returns platform items)
+                    if (platformState.isLoading || platformState.items.isNotEmpty()) {
+                        item(key = "streaming_platforms") {
+                            StreamingPlatformsSection(
+                                state = platformState,
+                                allPlatforms = allPlatforms,
+                                onSelectCategory = { viewModel.selectPlatformCategory(it) },
+                                onSelectPlatform = { viewModel.selectPlatform(it) },
+                                onRemoveCustom = { viewModel.removeCustomPlatform(it) },
+                                onOpenAddModal = { viewModel.openAddPlatformDialog() },
+                                onOpenFullModal = { viewModel.openPlatformModal() },
+                                onMovieClick = onMovieClick,
+                            )
+                        }
                     }
 
                     // Live TV Promo Banner
@@ -369,17 +371,63 @@ fun HomeScreen(
                         }
                     }
 
-                    // Catalog Rows
-                    itemsIndexed(
-                        items = s.rows,
-                        key = { idx, it -> "row_${idx}_${it.addonId}_${it.type}_${it.id}" },
-                    ) { _, catalog ->
-                        CatalogRowSection(
-                            catalog = catalog,
-                            onMovieClick = onMovieClick,
-                            onSourceBadgeClick = { viewModel.openRepoGroupModal(catalog) },
-                            onSeeMore = { viewModel.openCatalogExplorer(catalog) },
-                        )
+                    // Catalog Rows (or clean empty prompt when no Stremio addon catalogs exist)
+                    if (s.rows.isEmpty()) {
+                        item(key = "empty_addon_catalogs") {
+                            GlassCard(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp),
+                                shape = RoundedCornerShape(22.dp),
+                                contentPadding = 18.dp,
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text(
+                                        text = "No Addon Catalogs Loaded",
+                                        color = Color.White,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = "Enable or install a Stremio addon (such as Cinemeta) in Addons or Settings to browse its catalogs here.",
+                                        color = GlassColors.TextSecondary,
+                                        fontSize = 12.sp,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        AccentPillButton(onClick = { viewModel.load() }) {
+                                            Text(
+                                                text = "Reload Addons",
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                            )
+                                        }
+                                        GlassPillButton(onClick = onOpenSettings) {
+                                            Text(
+                                                text = "Open Settings",
+                                                color = GlassColors.TextSecondary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        itemsIndexed(
+                            items = s.rows,
+                            key = { idx, it -> "row_${idx}_${it.addonId}_${it.type}_${it.id}" },
+                        ) { _, catalog ->
+                            CatalogRowSection(
+                                catalog = catalog,
+                                onMovieClick = onMovieClick,
+                                onSourceBadgeClick = { viewModel.openRepoGroupModal(catalog) },
+                                onSeeMore = { viewModel.openCatalogExplorer(catalog) },
+                            )
+                        }
                     }
 
                     // Spatial Footer
@@ -1210,7 +1258,7 @@ private fun PlatformFullModalSheet(
     val allCount = state.items.size
     val movieCount = state.items.count { it.type == "movie" && it.isDocumentary != true }
     val seriesCount = state.items.count { it.type == "series" || it.type == "tv" }
-    val docCount = state.items.count { it.isDocumentary == true || it.genres.any { g -> g.contains("doc", true) } }
+    val docCount = state.items.count { it.isDocumentary == true || it.safeGenres.any { g -> g.contains("doc", true) } }
     val filtered = state.modalFilteredItems
 
     ModalBottomSheet(

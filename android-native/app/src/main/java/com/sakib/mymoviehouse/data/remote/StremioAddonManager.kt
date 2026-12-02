@@ -99,19 +99,21 @@ object StremioAddonManager {
     suspend fun fetchCatalogDefinitions(): List<Catalog> =
         client.fetchAllCatalogDefinitions(LocalSourcesStore.getAddons())
 
+    suspend fun fetchAddonHomeCatalogs(): List<Catalog> =
+        client.fetchAddonHomeCatalogs(LocalSourcesStore.getAddons())
+
     suspend fun fetchCatalog(
         addonId: String,
         type: String,
         catalogId: String,
         extra: Map<String, String> = emptyMap(),
     ): List<Meta> {
-        val addons = LocalSourcesStore.getAddons()
-        var addon = addons.firstOrNull { it.id.equals(addonId, ignoreCase = true) || it.manifestUrl.contains(addonId, ignoreCase = true) }
-        if (addon == null && (addonId.equals("cinemeta", ignoreCase = true) || addonId.contains("cinemeta", ignoreCase = true))) {
-            addon = AddonConfig(id = "cinemeta", name = "Cinemeta", manifestUrl = "https://v3-cinemeta.strem.io/manifest.json")
+        val enabledAddons = LocalSourcesStore.getAddons().filter { it.enabled }
+        var addon = enabledAddons.firstOrNull {
+            it.id.equals(addonId, ignoreCase = true) || it.manifestUrl.contains(addonId, ignoreCase = true)
         }
         if (addon == null) {
-            for (a in addons) {
+            for (a in enabledAddons) {
                 val m = client.fetchManifest(a)
                 if (m?.id.equals(addonId, ignoreCase = true)) {
                     addon = a
@@ -124,22 +126,32 @@ object StremioAddonManager {
     }
 
     suspend fun fetchMetaFromAddons(type: String, id: String): Meta? {
-        val addons = LocalSourcesStore.getAddons().filter { it.enabled && it.id != "cinemeta" }
-        for (addon in addons) {
+        val enabledAddons = LocalSourcesStore.getAddons().filter { it.enabled }
+        for (addon in enabledAddons) {
             val res = client.fetchMetaFromAddon(addon, type, id)
             if (res != null) return res
         }
         return null
     }
 
+    suspend fun searchEnabledAddons(query: String): List<Meta> =
+        client.searchEnabledAddons(LocalSourcesStore.getAddons(), query)
+
     suspend fun fetchCinemetaCatalogs(): List<Catalog> =
-        client.fetchCinemetaCatalogs()
+        fetchAddonHomeCatalogs().filter {
+            it.addonId.equals("cinemeta", ignoreCase = true) ||
+                it.baseUrl?.contains("cinemeta", ignoreCase = true) == true
+        }
 
     suspend fun searchCinemeta(query: String): List<Meta> =
-        client.searchCinemeta(query)
+        searchEnabledAddons(query)
 
-    suspend fun fetchCinemetaMeta(type: String, id: String): Meta? =
-        client.fetchCinemetaMeta(type, id)
+    suspend fun fetchCinemetaMeta(type: String, id: String): Meta? {
+        val cinemetaAddon = LocalSourcesStore.getAddons().firstOrNull {
+            it.enabled && (it.id.equals("cinemeta", ignoreCase = true) || it.manifestUrl.contains("cinemeta", ignoreCase = true))
+        } ?: return null
+        return client.fetchMetaFromAddon(cinemetaAddon, type, id)
+    }
 
     suspend fun fetchRawStreams(type: String, streamId: String): List<Stream> =
         client.fetchRawStreamsFromAddons(LocalSourcesStore.getAddons(), type, streamId)

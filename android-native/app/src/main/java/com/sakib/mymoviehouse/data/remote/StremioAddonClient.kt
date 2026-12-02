@@ -79,15 +79,71 @@ class StremioAddonClient {
             async {
                 val manifest = fetchManifest(addon) ?: return@async emptyList()
                 val label = manifest.name?.takeIf { it.isNotBlank() } ?: addon.name
-                manifest.catalogs.map { cat ->
-                    cat.copy(
-                        addonId = addon.id,
-                        addonName = label,
-                        groupName = label,
-                        sourceType = "stremio",
-                        baseUrl = baseUrlOf(addon.manifestUrl),
-                    )
-                }
+                val base = baseUrlOf(addon.manifestUrl)
+                manifest.safeCatalogs
+                    .distinctBy { "${it.type}:${it.id}" }
+                    .map { cat ->
+                        val catTitle = cat.name.takeIf { it.isNotBlank() }
+                            ?: "${cat.id.replaceFirstChar { c -> c.uppercase() }} (${cat.type})"
+                        cat.copy(
+                            addonId = addon.id,
+                            addonName = label,
+                            groupName = label,
+                            sourceType = "stremio",
+                            baseUrl = base,
+                            name = catTitle,
+                            items = cat.safeItems,
+                            genres = cat.safeGenres,
+                            extraRequired = cat.safeExtraRequired,
+                        )
+                    }
+            }
+        }.awaitAll().flatten()
+    }
+
+    /**
+     * Fetches Home catalog rows EXCLUSIVELY from the manifests of enabled Stremio/Nuvio addons.
+     * Works completely independently of TMDB API keys and never mixes external default sources.
+     */
+    suspend fun fetchAddonHomeCatalogs(addons: List<AddonConfig>): List<Catalog> = coroutineScope {
+        val enabled = addons.filter { it.enabled }
+        if (enabled.isEmpty()) return@coroutineScope emptyList()
+
+        enabled.map { addon ->
+            async {
+                val manifest = fetchManifest(addon) ?: return@async emptyList()
+                val label = manifest.name?.takeIf { it.isNotBlank() } ?: addon.name
+                val base = baseUrlOf(addon.manifestUrl)
+                val browseableDefs = manifest.safeCatalogs
+                    .filter { !it.isSearchRequired }
+                    .distinctBy { "${it.type}:${it.id}" }
+                    .take(12)
+
+                browseableDefs.map { cat ->
+                    async {
+                        val items = fetchCatalogItems(addon, cat.type, cat.id).take(25).map { meta ->
+                            meta.copy(
+                                type = meta.type.ifBlank { cat.type },
+                                addonId = meta.addonId ?: addon.id,
+                                addonName = meta.addonName ?: label,
+                            )
+                        }
+                        if (items.isEmpty()) return@async null
+                        val catTitle = cat.name.takeIf { it.isNotBlank() }
+                            ?: "${cat.id.replaceFirstChar { c -> c.uppercase() }} (${cat.type})"
+                        cat.copy(
+                            addonId = addon.id,
+                            addonName = label,
+                            groupName = label,
+                            sourceType = "stremio",
+                            baseUrl = base,
+                            name = catTitle,
+                            items = items,
+                            genres = cat.safeGenres,
+                            extraRequired = cat.safeExtraRequired,
+                        )
+                    }
+                }.awaitAll().filterNotNull()
             }
         }.awaitAll().flatten()
     }
@@ -107,7 +163,9 @@ class StremioAddonClient {
             }
             "/$parts"
         }
-        val url = "$base/catalog/$type/$catalogId$extraSuffix.json"
+        val cleanType = URLEncoder.encode(type.ifBlank { "movie" }, StandardCharsets.UTF_8.name()).replace("+", "%20")
+        val cleanCatalogId = URLEncoder.encode(catalogId, StandardCharsets.UTF_8.name()).replace("+", "%20")
+        val url = "$base/catalog/$cleanType/$cleanCatalogId$extraSuffix.json"
         return try {
             HttpClients.getJson<CatalogResponse>(url)?.metas.orEmpty()
         } catch (_: Exception) {
@@ -115,11 +173,56 @@ class StremioAddonClient {
         }
     }
 
+    suspend fun searchEnabledAddons(addons: List<AddonConfig>, query: String): List<Meta> = coroutineScope {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isBlank()) return@coroutineScope emptyList()
+        val enabled = addons.filter { it.enabled }
+        if (enabled.isEmpty()) return@coroutineScope emptyList()
+        val encoded = URLEncoder.encode(cleanQuery, StandardCharsets.UTF_8.name())
+
+        enabled.map { addon ->
+            async {
+                val manifest = fetchManifest(addon) ?: return@async emptyList()
+                val label = manifest.name?.takeIf { it.isNotBlank() } ?: addon.name
+                val base = baseUrlOf(addon.manifestUrl)
+                val searchCatalogs = manifest.safeCatalogs
+                    .filter { it.supportsSearch }
+                    .ifEmpty {
+                        manifest.safeTypes.distinct().map { t ->
+                            Catalog(id = "top", type = t, name = "Search $t")
+                        }
+                    }
+                    .distinctBy { "${it.type}:${it.id}" }
+                    .take(6)
+
+                searchCatalogs.map { cat ->
+                    async {
+                        try {
+                            val cleanType = URLEncoder.encode(cat.type.ifBlank { "movie" }, StandardCharsets.UTF_8.name()).replace("+", "%20")
+                            val cleanCatId = URLEncoder.encode(cat.id, StandardCharsets.UTF_8.name()).replace("+", "%20")
+                            HttpClients.getJson<CatalogResponse>(
+                                "$base/catalog/$cleanType/$cleanCatId/search=$encoded.json"
+                            )?.metas.orEmpty().map { m ->
+                                m.copy(
+                                    type = m.type.ifBlank { cat.type },
+                                    addonId = m.addonId ?: addon.id,
+                                    addonName = m.addonName ?: label,
+                                )
+                            }
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                    }
+                }.awaitAll().flatten()
+            }
+        }.awaitAll().flatten().take(40)
+    }
+
     suspend fun fetchCinemetaCatalogs(): List<Catalog> = coroutineScope {
         val base = "https://v3-cinemeta.strem.io"
         val targets = listOf(
-            Triple("movie", "top", "Cinemeta Top Movies"),
-            Triple("series", "top", "Cinemeta Top Series"),
+            Triple("movie", "top", "Popular"),
+            Triple("series", "top", "Popular"),
         )
         targets.map { (type, catId, title) ->
             async {
@@ -173,11 +276,22 @@ class StremioAddonClient {
     }
 
     suspend fun fetchMetaFromAddon(addon: AddonConfig, type: String, id: String): Meta? {
+        val manifest = fetchManifest(addon)
+        if (manifest != null && !manifest.supportsResource("meta")) return null
+        val prefixes = manifest?.safeIdPrefixes.orEmpty()
+        val baseId = when {
+            id.startsWith("tt", ignoreCase = true) -> id.substringBefore(":")
+            id.count { it == ':' } >= 2 -> id.split(":").take(2).joinToString(":")
+            else -> id
+        }
+        if (prefixes.isNotEmpty() && prefixes.none { id.startsWith(it) || baseId.startsWith(it) }) {
+            return null
+        }
         val base = baseUrlOf(addon.manifestUrl)
-        val cleanId = id.substringBefore(":")
-        val encodedId = URLEncoder.encode(cleanId, StandardCharsets.UTF_8.name())
+        val encodedType = URLEncoder.encode(type.ifBlank { "movie" }, StandardCharsets.UTF_8.name())
+        val encodedId = URLEncoder.encode(baseId, StandardCharsets.UTF_8.name())
         return try {
-            HttpClients.getJson<MetaResponse>("$base/meta/$type/$encodedId.json")?.meta
+            HttpClients.getJson<MetaResponse>("$base/meta/$encodedType/$encodedId.json")?.meta
         } catch (_: Exception) {
             null
         }
@@ -196,7 +310,7 @@ class StremioAddonClient {
         onStatus: suspend (AddonScanStatus) -> Unit,
         onStreamsBatch: (suspend (List<Stream>) -> Unit)? = null,
     ): List<Stream> = coroutineScope {
-        val enabledAddons = addons.filter { it.enabled && it.id != "cinemeta" }
+        val enabledAddons = addons.filter { it.enabled && !it.id.equals("cinemeta", ignoreCase = true) }
         val encodedId = URLEncoder.encode(streamId, StandardCharsets.UTF_8.name()).replace("%3A", ":")
 
         enabledAddons.map { addon ->
@@ -208,11 +322,13 @@ class StremioAddonClient {
                         val manifest = fetchManifest(addon)
                         val displayName = manifest?.name?.takeIf { it.isNotBlank() } ?: addon.name
                         val base = baseUrlOf(addon.manifestUrl)
-                        val supportsType = manifest?.types.isNullOrEmpty() || manifest?.types?.contains(type) == true
-                        val prefixes = manifest?.idPrefixes.orEmpty()
+                        val supportsStream = manifest == null || manifest.supportsResource("stream")
+                        val types = manifest?.safeTypes.orEmpty()
+                        val supportsType = types.isEmpty() || types.contains(type)
+                        val prefixes = manifest?.safeIdPrefixes.orEmpty()
                         val supportsPrefix = prefixes.isEmpty() || prefixes.any { streamId.startsWith(it) }
 
-                        if (!supportsType || !supportsPrefix) {
+                        if (!supportsStream || !supportsType || !supportsPrefix) {
                             val ms = System.currentTimeMillis() - start
                             onStatus(AddonScanStatus(id = addon.id, name = displayName, status = "empty", count = 0, latencyMs = ms))
                             emptyList()
@@ -222,8 +338,8 @@ class StremioAddonClient {
                             val ms = System.currentTimeMillis() - start
                             val mapped = resp?.streams.orEmpty().map { st ->
                                 st.copy(
-                                    addonId = st.addonId ?: addon.id,
-                                    addonName = st.addonName ?: displayName,
+                                    addonId = st.addonId?.takeIf { it.isNotBlank() } ?: addon.id,
+                                    addonName = st.addonName?.takeIf { it.isNotBlank() } ?: displayName,
                                     latencyMs = ms,
                                 )
                             }

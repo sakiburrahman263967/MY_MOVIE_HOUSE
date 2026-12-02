@@ -166,9 +166,10 @@ object StreamUrlResolver {
 
         val isDirect = !isEmbed
 
-        val serverLabel = (stream.serverName
-            ?: stream.addonName
-            ?: stream.name?.lineSequence()?.firstOrNull()
+        val parsedFirstLine = stream.name?.lineSequence()?.firstOrNull()?.trim()?.takeIf { it.isNotBlank() }
+        val serverLabel = (stream.serverName?.takeIf { it.isNotBlank() }
+            ?: parsedFirstLine
+            ?: stream.addonName?.takeIf { it.isNotBlank() }
             ?: "Stream Source")
             .replace("[CloudStream]", "", ignoreCase = true)
             .replace("[CustomFTP]", "", ignoreCase = true)

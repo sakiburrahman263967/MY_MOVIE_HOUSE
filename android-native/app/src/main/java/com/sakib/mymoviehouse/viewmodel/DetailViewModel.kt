@@ -177,8 +177,8 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
             }
 
             if (resolvedType == "series" || resolvedType == "tv") {
-                val firstSeason = loadedMeta.seasons.firstOrNull { it.seasonNumber > 0 }?.seasonNumber
-                    ?: loadedMeta.seasons.firstOrNull()?.seasonNumber
+                val firstSeason = loadedMeta.safeSeasons.firstOrNull { it.seasonNumber > 0 }?.seasonNumber
+                    ?: loadedMeta.safeSeasons.firstOrNull()?.seasonNumber
                     ?: 1
                 selectSeason(firstSeason)
             } else {
@@ -348,13 +348,13 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
         )
 
         viewModelScope.launch {
-            val eps = try {
-                repository.fetchSeasonEpisodes(metaId, seasonNumber)
-            } catch (_: Exception) {
-                _uiState.value.meta?.videos
+            val epsFromRepo = runCatching { repository.fetchSeasonEpisodes(metaId, seasonNumber) }
+                .getOrDefault(emptyList())
+            val eps = epsFromRepo.ifEmpty {
+                _uiState.value.meta?.safeVideos
                     ?.filter { (it.season ?: 1) == seasonNumber }
-                    ?.map { v ->
-                        val epNum = v.number ?: v.episode ?: 1
+                    ?.mapIndexed { idx, v ->
+                        val epNum = v.episode ?: v.number ?: (idx + 1)
                         Episode(
                             id = v.id ?: "$metaId:$seasonNumber:$epNum",
                             episodeNumber = epNum,
@@ -364,7 +364,9 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
                             stillPath = v.thumbnail,
                             airDate = v.released?.take(10) ?: "",
                         )
-                    }.orEmpty()
+                    }
+                    ?.sortedBy { it.episodeNumber }
+                    .orEmpty()
             }
 
             val firstEp = eps.firstOrNull()

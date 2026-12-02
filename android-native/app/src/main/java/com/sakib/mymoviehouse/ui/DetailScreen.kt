@@ -439,12 +439,12 @@ fun DetailScreen(
                     modifier = Modifier.padding(horizontal = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (meta != null && meta.genres.isNotEmpty()) {
+                    if (meta != null && meta.safeGenres.isNotEmpty()) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            meta.genres.take(6).forEach { genre ->
+                            meta.safeGenres.take(6).forEach { genre ->
                                 Box(
                                     modifier = Modifier
                                         .clip(PillShape)
@@ -462,9 +462,9 @@ fun DetailScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("Overview", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                 Text(meta?.description.orEmpty(), color = GlassColors.TextSecondary, fontSize = 13.sp, lineHeight = 19.sp)
-                                if (meta?.director?.isNotEmpty() == true) {
+                                if (meta?.safeDirector?.isNotEmpty() == true) {
                                     Text(
-                                        text = "Director: ${meta.director.joinToString(", ")}",
+                                        text = "Director: ${meta.safeDirector.joinToString(", ")}",
                                         color = GlassColors.TextTertiary,
                                         fontSize = 12.sp,
                                     )
@@ -499,7 +499,7 @@ fun DetailScreen(
             }
 
             // Cast Row (tap an actor to see their filmography & bio)
-            if (meta != null && meta.cast.isNotEmpty()) {
+            if (meta != null && meta.safeCast.isNotEmpty()) {
                 item(key = "cast_section") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
@@ -514,7 +514,7 @@ fun DetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             itemsIndexed(
-                                items = meta.cast.take(15),
+                                items = meta.safeCast.take(15),
                                 key = { idx, actor -> "cast_${idx}_${actor.name}_${actor.character.orEmpty()}" },
                             ) { _, actor ->
                                 CastChipCard(
@@ -529,7 +529,7 @@ fun DetailScreen(
 
             // Series Seasons & Episodes Selector (with safe season guard)
             if (meta?.type == "series" || meta?.type == "tv") {
-                val seasons = meta.seasons
+                val seasons = meta.safeSeasons
                     .filter { it.episodeCount > 0 || !it.name.isNullOrBlank() }
                     .ifEmpty {
                         listOf(Season(seasonNumber = 1, name = "Season 1"))

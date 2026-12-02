@@ -219,7 +219,7 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
                     val hasSaved = PrefsStore.hasSavedHomeSections()
                     val savedSections = PrefsStore.getEnabledHomeSections()
                     val browseable = catalogs
-                        .filterNot { it.extraRequired.contains("search") }
+                        .filterNot { it.isSearchRequired }
                         .distinctBy { it.catalogKey }
                     val effectiveKeys = if (hasSaved) {
                         savedSections.toSet()
@@ -737,7 +737,7 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
 
         fun isAdultCatalogDef(cat: Catalog): Boolean {
             val hay = "${cat.addonId.orEmpty()} ${cat.addonName.orEmpty()} ${cat.name} ${cat.id}".lowercase()
-            return cat.genres.any { it.contains("adult", true) || it.contains("nsfw", true) } ||
+            return cat.safeGenres.any { it.contains("adult", true) || it.contains("nsfw", true) } ||
                 Regex("cxxx|adult|porn|xvideo|xnxx|jav|hentai|cam4|eporner|xhamster|perverzija|film1k|aznude|desisins|actionview|erotic")
                     .containsMatchIn(hay)
         }

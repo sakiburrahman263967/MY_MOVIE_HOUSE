@@ -25,6 +25,7 @@ import com.sakib.mymoviehouse.data.model.PersonCreditsResponse
 import com.sakib.mymoviehouse.data.model.ProviderResourceItem
 import com.sakib.mymoviehouse.data.model.ProxyHeaders
 import com.sakib.mymoviehouse.data.model.SaveConfigResponse
+import com.sakib.mymoviehouse.data.model.Season
 import com.sakib.mymoviehouse.data.model.Stream
 import com.sakib.mymoviehouse.data.model.SubtitleTrack
 import com.sakib.mymoviehouse.data.remote.CloudStreamClient
@@ -71,16 +72,21 @@ class HomeRepository {
         tmdbApiKey: String? = null,
         homeCatalogSections: List<String>? = null,
     ): SaveConfigResponse {
-        if (!tmdbApiKey.isNullOrBlank()) {
-            val valid = tmdbClient.validateKey(tmdbApiKey)
-            if (!valid) {
-                return SaveConfigResponse(
-                    success = false,
-                    config = fetchConfig(),
-                    error = "Invalid TMDB v3 API Key.",
-                )
+        if (tmdbApiKey != null) {
+            val trimmed = tmdbApiKey.trim()
+            if (trimmed.isEmpty()) {
+                PrefsStore.setTmdbApiKey("")
+            } else {
+                val valid = tmdbClient.validateKey(trimmed)
+                if (!valid) {
+                    return SaveConfigResponse(
+                        success = false,
+                        config = fetchConfig(),
+                        error = "Invalid TMDB v3 API Key.",
+                    )
+                }
+                PrefsStore.setTmdbApiKey(trimmed)
             }
-            PrefsStore.setTmdbApiKey(tmdbApiKey)
         }
         if (homeCatalogSections != null) {
             PrefsStore.setEnabledHomeSections(homeCatalogSections)
@@ -96,41 +102,26 @@ class HomeRepository {
         return HomeResponse(catalogs = rows, rows = rows)
     }
 
-    suspend fun fetchCatalogRows(): List<Catalog> = coroutineScope {
-        val tmdbDef = async { runCatching { tmdbClient.fetchHomeCatalogs() }.getOrDefault(emptyList()) }
-        val cinemetaDef = async { runCatching { StremioAddonManager.fetchCinemetaCatalogs() }.getOrDefault(emptyList()) }
-        val addonCatalogsDef = async {
-            runCatching {
-                val defs = StremioAddonManager.fetchCatalogDefinitions()
-                defs.filter { it.addonId != "cinemeta" && !it.extraRequired.contains("search") }.take(10).map { cat ->
-                    async {
-                        val addonId = cat.addonId ?: return@async null
-                        val items = StremioAddonManager.fetchCatalog(addonId, cat.type, cat.id).take(20)
-                        if (items.isNotEmpty()) cat.copy(items = items) else null
-                    }
-                }.awaitAll().filterNotNull()
-            }.getOrDefault(emptyList())
-        }
-        val merged = tmdbDef.await() + cinemetaDef.await() + addonCatalogsDef.await()
-        merged.filter { it.items.isNotEmpty() }
+    suspend fun fetchCatalogRows(): List<Catalog> {
+        // Always fetch catalogs directly from the enabled Stremio/Nuvio addons' manifests.
+        // Never requires a TMDB API key and never mixes unrelated default sources into Home.
+        return runCatching { StremioAddonManager.fetchAddonHomeCatalogs() }
+            .getOrDefault(emptyList())
+            .filter { it.safeItems.isNotEmpty() }
     }
 
-    suspend fun fetchAllCatalogDefinitions(): List<Catalog> = coroutineScope {
-        val tmdbDefs = if (PrefsStore.getTmdbApiKey().isNotBlank()) {
-            tmdbClient.getCatalogDefinitions().map {
-                it.copy(groupName = "TMDB Curated Catalogs", sourceType = "tmdb")
-            }
-        } else emptyList()
-        val addonDefsDef = async {
-            runCatching { StremioAddonManager.fetchCatalogDefinitions() }.getOrDefault(emptyList())
-        }
-        val csReposDef = async {
-            if (!LocalSourcesStore.isCloudStreamMasterEnabled()) emptyList()
-            else runCatching { fetchCloudStreamRepos().repos }.getOrDefault(emptyList())
-        }
+    suspend fun fetchAllCatalogDefinitions(): List<Catalog> {
+        // Strictly return catalog definitions declared in the currently enabled Stremio/Nuvio addons' manifests.
+        return runCatching { StremioAddonManager.fetchCatalogDefinitions() }
+            .getOrDefault(emptyList())
+            .distinctBy { it.catalogKey }
+    }
 
+    suspend fun fetchCloudStreamCatalogDefinitions(): List<Catalog> = coroutineScope {
+        if (!LocalSourcesStore.isCloudStreamMasterEnabled()) return@coroutineScope emptyList()
+        val repos = runCatching { fetchCloudStreamRepos().repos }.getOrDefault(emptyList())
         val csCatalogDefs = mutableListOf<Catalog>()
-        for (repo in csReposDef.await().filter { it.enabled }) {
+        for (repo in repos.filter { it.enabled }) {
             for (plugin in repo.plugins.filter { it.enabled }) {
                 val pName = plugin.name
                 val lowerName = pName.lowercase()
@@ -184,43 +175,7 @@ class HomeRepository {
                 }
             }
         }
-
-        // Ensure core direct adult catalogs (Film1K & AzNude) are always discoverable when CloudStream is active
-        if (LocalSourcesStore.isCloudStreamMasterEnabled()) {
-            val defaults = listOf(
-                Catalog(
-                    addonId = "cloudstream-Film1K",
-                    addonName = "[CloudStream] Film1K",
-                    groupName = "[CloudStream] Phisher / CXXX Direct",
-                    repoName = "CXXX Adult Providers",
-                    pluginName = "Film1K",
-                    sourceType = "cloudstream",
-                    id = "cs_Film1K",
-                    type = "movie",
-                    name = "Film1K Movies (18+)",
-                    genres = listOf("Adult", "Film1K"),
-                ),
-                Catalog(
-                    addonId = "cloudstream-AzNude",
-                    addonName = "[CloudStream] AzNude",
-                    groupName = "[CloudStream] Phisher / CXXX Direct",
-                    repoName = "CXXX Adult Providers",
-                    pluginName = "AzNude",
-                    sourceType = "cloudstream",
-                    id = "cs_AzNude",
-                    type = "movie",
-                    name = "AzNude Highlights (18+)",
-                    genres = listOf("Adult", "AzNude"),
-                ),
-            )
-            for (d in defaults) {
-                if (csCatalogDefs.none { it.addonId.equals(d.addonId, true) }) {
-                    csCatalogDefs.add(d)
-                }
-            }
-        }
-
-        (tmdbDefs + addonDefsDef.await() + csCatalogDefs).distinctBy { it.catalogKey }
+        csCatalogDefs.distinctBy { it.catalogKey }
     }
 
     suspend fun fetchCatalogItems(
@@ -231,7 +186,9 @@ class HomeRepository {
     ): List<Meta> {
         val page = extra["page"]?.toIntOrNull()?.coerceAtLeast(1) ?: 1
         if (addonId == "tmdb-native" || catalogId.startsWith("tmdb_")) {
-            return tmdbClient.fetchCatalogById(catalogId, page = page)
+            return if (PrefsStore.getTmdbApiKey().isNotBlank()) {
+                tmdbClient.fetchCatalogById(catalogId, page = page)
+            } else emptyList()
         }
         if (addonId.startsWith("cloudstream-", ignoreCase = true) || catalogId.startsWith("cs_")) {
             val targetKey = addonId.removePrefix("cloudstream-").ifBlank {
@@ -271,18 +228,25 @@ class HomeRepository {
         platformName: String,
         category: String? = null,
         platformId: String? = null,
-    ): List<Meta> = tmdbClient.fetchPlatformContent(
-        platformName = platformName,
-        category = category,
-        platformId = platformId,
-    )
+    ): List<Meta> {
+        if (PrefsStore.getTmdbApiKey().isBlank()) return emptyList()
+        return tmdbClient.fetchPlatformContent(
+            platformName = platformName,
+            category = category,
+            platformId = platformId,
+        )
+    }
 
     // ─── Search, Meta, Episodes, Credits, Similar ───
     suspend fun search(query: String): List<Meta> = coroutineScope {
         val q = query.trim()
         if (q.isBlank()) return@coroutineScope emptyList()
-        val tmdbDef = async { runCatching { tmdbClient.search(q) }.getOrDefault(emptyList()) }
-        val cinemetaDef = async { runCatching { StremioAddonManager.searchCinemeta(q) }.getOrDefault(emptyList()) }
+        val addonSearchDef = async { runCatching { StremioAddonManager.searchEnabledAddons(q) }.getOrDefault(emptyList()) }
+        val tmdbDef = async {
+            if (PrefsStore.getTmdbApiKey().isNotBlank()) {
+                runCatching { tmdbClient.search(q) }.getOrDefault(emptyList())
+            } else emptyList()
+        }
         val mbDef = async {
             if (LocalSourcesStore.isDirectProviderEnabled(LocalSourcesStore.PROVIDER_MOVIEBOX)) {
                 runCatching { MovieBoxDramachiClient.searchMovieBox(q) }.getOrDefault(emptyList())
@@ -293,7 +257,7 @@ class HomeRepository {
                 runCatching { MovieBoxDramachiClient.searchDramachi(q) }.getOrDefault(emptyList())
             } else emptyList()
         }
-        (tmdbDef.await() + cinemetaDef.await() + mbDef.await() + drDef.await())
+        (addonSearchDef.await() + tmdbDef.await() + mbDef.await() + drDef.await())
             .distinctBy { it.imdbId ?: it.id.ifBlank { "${it.type}:${it.displayTitle}" } }
     }
 
@@ -302,34 +266,65 @@ class HomeRepository {
             DirectSiteScrapers.getCustomMeta(id)?.let { return it }
         }
         if (id.startsWith("mb:")) {
-            MovieBoxDramachiClient.getMovieBoxMeta(id)?.let { return it }
+            MovieBoxDramachiClient.getMovieBoxMeta(id)?.let { return normalizeMetaSeasons(it) }
         }
         if (id.startsWith("dr:")) {
-            MovieBoxDramachiClient.getDramachiMeta(id)?.let { return it }
+            MovieBoxDramachiClient.getDramachiMeta(id)?.let { return normalizeMetaSeasons(it) }
         }
         val resolved = coroutineScope {
-            val tmdbDef = async { runCatching { tmdbClient.fetchMeta(type, id) }.getOrNull() }
-            val cinemetaDef = async {
-                if (id.startsWith("tt")) runCatching { StremioAddonManager.fetchCinemetaMeta(type, id) }.getOrNull()
-                else null
-            }
             val addonMetaDef = async {
                 runCatching { StremioAddonManager.fetchMetaFromAddons(type, id) }.getOrNull()
             }
-            val tmdbMeta = tmdbDef.await()
-            val cmMeta = cinemetaDef.await()
+            val tmdbDef = async {
+                if (PrefsStore.getTmdbApiKey().isNotBlank()) {
+                    runCatching { tmdbClient.fetchMeta(type, id) }.getOrNull()
+                } else null
+            }
             val adMeta = addonMetaDef.await()
-            tmdbMeta?.let { tm ->
-                if (cmMeta != null && tm.videos.isEmpty() && cmMeta.videos.isNotEmpty()) {
-                    tm.copy(videos = cmMeta.videos)
-                } else tm
-            } ?: cmMeta ?: adMeta
-        }
+            val tmdbMeta = tmdbDef.await()
+            when {
+                adMeta != null && tmdbMeta != null -> adMeta.copy(
+                    tmdbId = adMeta.tmdbId ?: tmdbMeta.tmdbId,
+                    imdbId = adMeta.imdbId ?: tmdbMeta.imdbId,
+                    poster = adMeta.poster ?: tmdbMeta.poster,
+                    background = adMeta.background ?: tmdbMeta.background,
+                    description = adMeta.description?.takeIf { it.isNotBlank() } ?: tmdbMeta.description,
+                    cast = adMeta.safeCast.ifEmpty { tmdbMeta.safeCast },
+                    genres = adMeta.safeGenres.ifEmpty { tmdbMeta.safeGenres },
+                    director = adMeta.safeDirector.ifEmpty { tmdbMeta.safeDirector },
+                    seasons = adMeta.safeSeasons.ifEmpty { tmdbMeta.safeSeasons },
+                    videos = adMeta.safeVideos.ifEmpty { tmdbMeta.safeVideos },
+                )
+                adMeta != null -> adMeta
+                else -> tmdbMeta
+            }
+        }?.let { normalizeMetaSeasons(it) }
         return resolved ?: throw IllegalStateException("Metadata not found for \"$id\".")
     }
 
+    private fun normalizeMetaSeasons(meta: Meta): Meta {
+        if (meta.safeSeasons.isNotEmpty() || meta.safeVideos.isEmpty()) return meta
+        val grouped = meta.safeVideos
+            .groupBy { it.season ?: 1 }
+            .toSortedMap()
+        val derived = grouped.map { (seasonNum, eps) ->
+            Season(
+                seasonNumber = seasonNum,
+                name = if (seasonNum == 0) "Specials" else "Season $seasonNum",
+                episodeCount = eps.size,
+                poster = eps.firstOrNull { !it.thumbnail.isNullOrBlank() }?.thumbnail ?: meta.poster,
+                airDate = eps.firstOrNull { !it.released.isNullOrBlank() }?.released?.take(10),
+            )
+        }
+        return meta.copy(
+            seasons = derived,
+            totalSeasons = meta.totalSeasons ?: derived.count { it.seasonNumber > 0 }.coerceAtLeast(derived.size),
+            totalEpisodes = meta.totalEpisodes ?: meta.safeVideos.size,
+        )
+    }
+
     suspend fun fetchSimilar(type: String, id: String): List<Meta> {
-        if (DirectSiteScrapers.isCustomScrapedId(id) || id.startsWith("mb:") || id.startsWith("dr:")) {
+        if (DirectSiteScrapers.isCustomScrapedId(id) || id.startsWith("mb:") || id.startsWith("dr:") || PrefsStore.getTmdbApiKey().isBlank()) {
             return emptyList()
         }
         return tmdbClient.fetchSimilar(type, id)
@@ -343,14 +338,19 @@ class HomeRepository {
             .filter { StreamUrlResolver.isValidPlayableStream(it) }
 
     suspend fun fetchPersonCredits(nameOrId: String): PersonCreditsResponse =
-        tmdbClient.fetchPersonCredits(nameOrId)
+        if (PrefsStore.getTmdbApiKey().isNotBlank()) tmdbClient.fetchPersonCredits(nameOrId)
+        else PersonCreditsResponse()
 
     suspend fun fetchSeasonEpisodes(id: String, seasonNumber: Int): List<Episode> {
+        val baseId = when {
+            id.startsWith("tt", ignoreCase = true) -> id.substringBefore(":")
+            id.count { it == ':' } >= 2 -> id.split(":").take(2).joinToString(":")
+            else -> id
+        }
         if (id.startsWith("mb:") || id.startsWith("dr:")) {
             val m = runCatching { fetchMeta("series", id) }.getOrNull()
-            if (m != null && m.videos.isNotEmpty()) {
-                val baseId = id.substringBefore(":")
-                return m.videos.filter { (it.season ?: 1) == seasonNumber }.map { v ->
+            if (m != null && m.safeVideos.isNotEmpty()) {
+                return m.safeVideos.filter { (it.season ?: 1) == seasonNumber }.map { v ->
                     val epNum = v.number ?: v.episode ?: 1
                     Episode(
                         id = v.id ?: "$baseId:$seasonNumber:$epNum",
@@ -361,25 +361,33 @@ class HomeRepository {
                         stillPath = v.thumbnail ?: m.poster,
                         airDate = v.released?.take(10) ?: "",
                     )
-                }
+                }.sortedBy { it.episodeNumber }
             }
         }
-        val eps = tmdbClient.fetchSeasonEpisodes("series", id, seasonNumber)
-        if (eps.isNotEmpty()) return eps
-        val cm = StremioAddonManager.fetchCinemetaMeta("series", id) ?: return emptyList()
-        val baseId = id.substringBefore(":")
-        return cm.videos.filter { (it.season ?: 1) == seasonNumber }.map { v ->
-            val epNum = v.number ?: v.episode ?: 1
-            Episode(
-                id = v.id ?: "$baseId:$seasonNumber:$epNum",
-                episodeNumber = epNum,
-                seasonNumber = v.season ?: seasonNumber,
-                name = v.title ?: v.name ?: "Episode $epNum",
-                overview = v.overview ?: "",
-                stillPath = v.thumbnail,
-                airDate = v.released?.take(10) ?: "",
-            )
+        val addonMeta = runCatching { StremioAddonManager.fetchMetaFromAddons("series", id) }.getOrNull()
+            ?: runCatching { StremioAddonManager.fetchMetaFromAddons("tv", id) }.getOrNull()
+        if (addonMeta != null && addonMeta.safeVideos.isNotEmpty()) {
+            return addonMeta.safeVideos
+                .filter { (it.season ?: 1) == seasonNumber }
+                .mapIndexed { idx, v ->
+                    val epNum = v.episode ?: v.number ?: (idx + 1)
+                    Episode(
+                        id = v.id ?: "$baseId:$seasonNumber:$epNum",
+                        episodeNumber = epNum,
+                        seasonNumber = v.season ?: seasonNumber,
+                        name = v.title ?: v.name ?: "Episode $epNum",
+                        overview = v.overview ?: "",
+                        stillPath = v.thumbnail ?: addonMeta.poster,
+                        airDate = v.released?.take(10) ?: "",
+                    )
+                }
+                .sortedBy { it.episodeNumber }
         }
+        if (PrefsStore.getTmdbApiKey().isNotBlank()) {
+            val eps = tmdbClient.fetchSeasonEpisodes("series", id, seasonNumber)
+            if (eps.isNotEmpty()) return eps
+        }
+        return emptyList()
     }
 
     suspend fun fetchSubtitles(

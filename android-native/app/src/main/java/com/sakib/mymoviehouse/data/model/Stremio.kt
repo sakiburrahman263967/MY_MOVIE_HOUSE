@@ -8,6 +8,12 @@ data class HomeResponse(
     val rows: List<Catalog> = emptyList(),
 )
 
+data class CatalogExtra(
+    val name: String = "",
+    val isRequired: Boolean? = null,
+    val options: List<String>? = null,
+)
+
 data class Catalog(
     @SerializedName("addonId") val addonId: String? = null,
     @SerializedName("addonName") val addonName: String? = null,
@@ -22,8 +28,30 @@ data class Catalog(
     val items: List<Meta> = emptyList(),
     val genres: List<String> = emptyList(),
     val extraRequired: List<String> = emptyList(),
+    val extra: List<CatalogExtra>? = null,
 ) {
     val catalogKey: String get() = "${addonId.orEmpty()}:$type:$id"
+
+    val safeItems: List<Meta>
+        get() = (items as? List<Meta>).orEmpty()
+
+    val safeGenres: List<String>
+        get() = (genres as? List<String>).orEmpty()
+
+    val safeExtraRequired: List<String>
+        get() = (extraRequired as? List<String>).orEmpty()
+
+    val safeExtra: List<CatalogExtra>
+        get() = (extra as? List<CatalogExtra>).orEmpty()
+
+    val isSearchRequired: Boolean
+        get() = safeExtraRequired.any { it.equals("search", ignoreCase = true) } ||
+            safeExtra.any { it.name.equals("search", ignoreCase = true) && it.isRequired == true }
+
+    val supportsSearch: Boolean
+        get() = safeExtraRequired.any { it.equals("search", ignoreCase = true) } ||
+            safeExtra.any { it.name.equals("search", ignoreCase = true) } ||
+            id.contains("search", ignoreCase = true)
 }
 
 /** Stremio / TMDB meta item (movie or series). */
@@ -65,6 +93,12 @@ data class Meta(
 
     val displayRating: String?
         get() = imdbRating?.takeIf { it.isNotBlank() } ?: rating?.takeIf { it.isNotBlank() }
+
+    val safeGenres: List<String> get() = (genres as? List<String>).orEmpty()
+    val safeCast: List<CastMember> get() = (cast as? List<CastMember>).orEmpty()
+    val safeDirector: List<String> get() = (director as? List<String>).orEmpty()
+    val safeVideos: List<Video> get() = (videos as? List<Video>).orEmpty()
+    val safeSeasons: List<Season> get() = (seasons as? List<Season>).orEmpty()
 
     val bestBackdrop: String?
         get() = background?.takeIf { it.isNotBlank() }
@@ -264,8 +298,30 @@ data class AddonManifest(
     val logo: String? = null,
     val types: List<String> = emptyList(),
     val idPrefixes: List<String> = emptyList(),
+    val resources: List<Any>? = null,
     val catalogs: List<Catalog> = emptyList(),
-)
+) {
+    val safeTypes: List<String>
+        get() = (types as? List<String>).orEmpty()
+
+    val safeIdPrefixes: List<String>
+        get() = (idPrefixes as? List<String>).orEmpty()
+
+    val safeCatalogs: List<Catalog>
+        get() = (catalogs as? List<Catalog>).orEmpty()
+
+    fun supportsResource(resourceName: String): Boolean {
+        val raw = resources ?: return true
+        if (raw.isEmpty()) return false
+        return raw.any { entry ->
+            when (entry) {
+                is String -> entry.equals(resourceName, ignoreCase = true)
+                is Map<*, *> -> entry["name"]?.toString()?.equals(resourceName, ignoreCase = true) == true
+                else -> false
+            }
+        }
+    }
+}
 
 data class CatalogResponse(
     val metas: List<Meta> = emptyList(),
