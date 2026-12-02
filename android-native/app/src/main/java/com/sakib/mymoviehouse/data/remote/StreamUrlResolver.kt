@@ -135,6 +135,8 @@ object StreamUrlResolver {
             ?: stream.externalUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
             ?: return null
 
+        if (streamLooksLikeTrailerOrTeaserOrYoutubeStream(stream, directUrl)) return null
+
         val isEmby = isEmbySource(stream)
         val isCustomFtp = isCustomFtpSource(stream) || isEmby
         val isEmbed = !isCustomFtp && !isEmby && (
@@ -330,4 +332,14 @@ object StreamUrlResolver {
         quality.contains("480") -> 480
         else -> 360
     }
+}
+
+private fun streamLooksLikeTrailerOrTeaserOrYoutubeStream(stream: Stream, directUrl: String): Boolean {
+    val hay = listOfNotNull(
+        stream.name, stream.title, stream.description,
+        stream.rawUrl, stream.externalUrl, stream.url, directUrl,
+        stream.behaviorHints?.filename,
+    ).joinToString(" ").lowercase()
+    return hay.contains("trailer") || hay.contains("teaser") ||
+        hay.contains("youtube") || hay.contains("youtu.be") || hay.contains("yt_id:")
 }

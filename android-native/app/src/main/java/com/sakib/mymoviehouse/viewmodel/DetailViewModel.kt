@@ -303,7 +303,7 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
                 id = targetId,
                 meta = _uiState.value.meta,
                 onStreamsBatch = { batch ->
-                    val resolvedBatch = batch.mapNotNull { StreamUrlResolver.resolve(it) }
+                    val resolvedBatch = batch.mapNotNull { StreamUrlResolver.resolve(it) }.filterNot { looksLikeTrailerOrTeaserOrYoutube(it) }
                     if (resolvedBatch.isNotEmpty()) {
                         val merged = (_uiState.value.streams + resolvedBatch)
                         val autoPick = _uiState.value.selectedStreamUrl
@@ -521,7 +521,7 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
                     },
                 )
 
-                val allResolved = (_uiState.value.streams + rawStreams.mapNotNull { StreamUrlResolver.resolve(it) })
+                val allResolved = (_uiState.value.streams + rawStreams.mapNotNull { StreamUrlResolver.resolve(it) }).filterNot { looksLikeTrailerOrTeaserOrYoutube(it) }
                 val finalSelected = _uiState.value.selectedStreamUrl
                     ?: StreamUrlResolver.sortStreamsForResourceBox(allResolved, null).firstOrNull()?.playableUrl
                 val sortedFinal = StreamUrlResolver.sortStreamsForResourceBox(allResolved, finalSelected)
@@ -542,4 +542,21 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
             }
         }
     }
+}
+
+private fun looksLikeTrailerOrTeaserOrYoutube(s: com.sakib.mymoviehouse.data.remote.ResolvedStream): Boolean {
+    val hay = buildString {
+        append(s.serverLabel); append(' ')
+        append(s.addonLabel); append(' ')
+        append(s.qualityBadge); append(' ')
+        append(s.sizeBadge.orEmpty()); append(' ')
+        append(s.audioBadge.orEmpty()); append(' ')
+        append(s.detailsLine); append(' ')
+        append(s.modeBadge); append(' ')
+        append(s.playableUrl); append(' ')
+        append(s.rawUrl)
+    }.lowercase()
+    if (hay.contains("trailer") || hay.contains("teaser")) return true
+    if (hay.contains("youtube") || hay.contains("youtu.be") || hay.contains("yt_id:")) return true
+    return false
 }

@@ -147,8 +147,9 @@ fun formatLanguageName(codeOrName: String?): String {
 
 fun sortStreamsForPlayer(streams: List<ResolvedStream>): List<ResolvedStream> {
     if (streams.isEmpty()) return emptyList()
-    return streams.filter { !it.isEmbed }
-        .ifEmpty { streams }
+    val noTrailer = streams.filterNot { streamLooksLikeTrailerOrTeaserOrYoutube(it) }.ifEmpty { streams }
+    return noTrailer.filter { !it.isEmbed }
+        .ifEmpty { noTrailer }
         .distinctBy { it.playableUrl }
         .sortedWith(
             compareByDescending<ResolvedStream> { it.isEmby || it.isCustomFtp }
@@ -218,4 +219,20 @@ private fun parseCueTimestamp(stamp: String): Double {
         }
         else -> 0.0
     }
+}
+
+fun streamLooksLikeTrailerOrTeaserOrYoutube(s: ResolvedStream): Boolean {
+    val hay = buildString {
+        append(s.serverLabel); append(' ')
+        append(s.addonLabel); append(' ')
+        append(s.qualityBadge); append(' ')
+        append(s.sizeBadge.orEmpty()); append(' ')
+        append(s.audioBadge.orEmpty()); append(' ')
+        append(s.detailsLine); append(' ')
+        append(s.modeBadge); append(' ')
+        append(s.playableUrl); append(' ')
+        append(s.rawUrl)
+    }.lowercase()
+    return hay.contains("trailer") || hay.contains("teaser") ||
+        hay.contains("youtube") || hay.contains("youtu.be") || hay.contains("yt_id:")
 }
