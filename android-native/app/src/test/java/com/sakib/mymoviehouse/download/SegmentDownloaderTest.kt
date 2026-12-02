@@ -61,6 +61,9 @@ class SegmentDownloaderTest {
             return segments.filter { it.downloadId == downloadId }
         }
 
+        override fun observeSegmentsForDownload(downloadId: String): Flow<List<DownloadSegmentEntity>> =
+            flowOf(segments.filter { it.downloadId == downloadId })
+
         override suspend fun insertSegments(newSegments: List<DownloadSegmentEntity>) {
             segments.addAll(newSegments)
         }
