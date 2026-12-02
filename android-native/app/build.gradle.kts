@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     kotlin("android")
+    id("com.google.devtools.ksp")
 }
 
 android {
@@ -37,7 +38,15 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+    testOptions {
+        unitTests {
+            isReturnDefaultValues = true
+        }
+    }
     composeOptions { kotlinCompilerExtensionVersion = "1.5.10" }
     packaging {
         resources {
@@ -84,4 +93,16 @@ dependencies {
     implementation("androidx.media3:media3-datasource:1.3.1")
     implementation("androidx.media3:media3-extractor:1.3.1")
     implementation("org.videolan.android:libvlc-all:3.6.0")
+
+    // ---- Room Database (Segmented Resumable Downloads) ----
+    val roomVersion = "2.6.1"
+    implementation("androidx.room:room-runtime:$roomVersion")
+    implementation("androidx.room:room-ktx:$roomVersion")
+    ksp("androidx.room:room-compiler:$roomVersion")
+
+    // ---- Unit Testing ----
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }
+

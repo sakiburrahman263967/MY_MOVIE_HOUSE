@@ -63,7 +63,14 @@ enum class SettingsGroup(
         label = "Live TV, TMDB & Home Catalog",
         subtitle = "IPTV Playlists • TMDB API Key • Home Catalog Sections",
         sectionIds = listOf("sec_iptv_manager", "sec_tmdb_config", "sec_home_catalogs"),
+    ),
+    DOWNLOADS(
+        id = "grp_downloads",
+        label = "1DM Multi-Connection Downloads",
+        subtitle = "Quality • 1-32 Connections • Wi-Fi Only • Storage Location",
+        sectionIds = listOf("sec_downloads_engine"),
     );
+
 
     companion object {
         fun buildInitialExpandedMap(): Map<String, Boolean> {

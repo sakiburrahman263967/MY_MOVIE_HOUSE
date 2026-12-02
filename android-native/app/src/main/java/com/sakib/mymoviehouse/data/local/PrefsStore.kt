@@ -32,6 +32,21 @@ object PrefsStore {
     private const val KEY_PREF_AUDIO = "preferred_audio_lang"
     private const val KEY_CUSTOM_PLATFORMS = "custom_streaming_platforms_json"
 
+    // Download settings keys
+    private const val KEY_DL_QUALITY = "dl_preferred_quality"
+    private const val KEY_DL_AUDIO = "dl_preferred_audio"
+    private const val KEY_DL_CONNS = "dl_connections_per_download"
+    private const val KEY_DL_SIMULTANEOUS = "dl_simultaneous_downloads"
+    private const val KEY_DL_GLOBAL_CAP = "dl_global_connection_cap"
+    private const val KEY_DL_HOST_CAP = "dl_per_host_cap"
+    private const val KEY_DL_SPEED_LIMIT = "dl_speed_limit_kbps"
+    private const val KEY_DL_WIFI_ONLY = "dl_wifi_only"
+    private const val KEY_DL_MOBILE_DATA = "dl_allow_mobile_data"
+    private const val KEY_DL_ONLY_CHARGING = "dl_only_while_charging"
+    private const val KEY_DL_STALL_TIMEOUT = "dl_stall_timeout_sec"
+    private const val KEY_DL_RETRY_COUNT = "dl_retry_count"
+    private const val KEY_DL_STORAGE_LOCATION = "dl_storage_location"
+
     private val gson = Gson()
     private var prefs: SharedPreferences? = null
 
@@ -56,6 +71,47 @@ object PrefsStore {
     private val _customPlatforms = MutableStateFlow<List<PlatformPreset>>(emptyList())
     val customPlatforms: StateFlow<List<PlatformPreset>> = _customPlatforms.asStateFlow()
 
+    // Download StateFlows
+    private val _downloadQuality = MutableStateFlow("1080p")
+    val downloadQuality: StateFlow<String> = _downloadQuality.asStateFlow()
+
+    private val _downloadAudio = MutableStateFlow("Both")
+    val downloadAudio: StateFlow<String> = _downloadAudio.asStateFlow()
+
+    private val _downloadConnections = MutableStateFlow(8)
+    val downloadConnections: StateFlow<Int> = _downloadConnections.asStateFlow()
+
+    private val _downloadSimultaneous = MutableStateFlow(2)
+    val downloadSimultaneous: StateFlow<Int> = _downloadSimultaneous.asStateFlow()
+
+    private val _downloadGlobalCap = MutableStateFlow(32)
+    val downloadGlobalCap: StateFlow<Int> = _downloadGlobalCap.asStateFlow()
+
+    private val _downloadHostCap = MutableStateFlow(8)
+    val downloadHostCap: StateFlow<Int> = _downloadHostCap.asStateFlow()
+
+    private val _downloadSpeedLimitKbps = MutableStateFlow(0L)
+    val downloadSpeedLimitKbps: StateFlow<Long> = _downloadSpeedLimitKbps.asStateFlow()
+
+    private val _downloadWifiOnly = MutableStateFlow(false)
+    val downloadWifiOnly: StateFlow<Boolean> = _downloadWifiOnly.asStateFlow()
+
+    private val _downloadAllowMobile = MutableStateFlow(true)
+    val downloadAllowMobile: StateFlow<Boolean> = _downloadAllowMobile.asStateFlow()
+
+    private val _downloadOnlyCharging = MutableStateFlow(false)
+    val downloadOnlyCharging: StateFlow<Boolean> = _downloadOnlyCharging.asStateFlow()
+
+    private val _downloadStallTimeout = MutableStateFlow(20)
+    val downloadStallTimeout: StateFlow<Int> = _downloadStallTimeout.asStateFlow()
+
+    private val _downloadRetryCount = MutableStateFlow(5)
+    val downloadRetryCount: StateFlow<Int> = _downloadRetryCount.asStateFlow()
+
+    private val _downloadStorageLocation = MutableStateFlow("")
+    val downloadStorageLocation: StateFlow<String> = _downloadStorageLocation.asStateFlow()
+
+
     fun init(context: Context) {
         if (prefs != null) return
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -69,8 +125,95 @@ object PrefsStore {
         _preferredAudio.value = sp.getString(KEY_PREF_AUDIO, "auto") ?: "auto"
         _customPlatforms.value = loadCustomPlatforms(sp)
 
+        _downloadQuality.value = sp.getString(KEY_DL_QUALITY, "1080p") ?: "1080p"
+        _downloadAudio.value = sp.getString(KEY_DL_AUDIO, "Both") ?: "Both"
+        _downloadConnections.value = sp.getInt(KEY_DL_CONNS, 8)
+        _downloadSimultaneous.value = sp.getInt(KEY_DL_SIMULTANEOUS, 2)
+        _downloadGlobalCap.value = sp.getInt(KEY_DL_GLOBAL_CAP, 32)
+        _downloadHostCap.value = sp.getInt(KEY_DL_HOST_CAP, 8)
+        _downloadSpeedLimitKbps.value = sp.getLong(KEY_DL_SPEED_LIMIT, 0L)
+        _downloadWifiOnly.value = sp.getBoolean(KEY_DL_WIFI_ONLY, false)
+        _downloadAllowMobile.value = sp.getBoolean(KEY_DL_MOBILE_DATA, true)
+        _downloadOnlyCharging.value = sp.getBoolean(KEY_DL_ONLY_CHARGING, false)
+        _downloadStallTimeout.value = sp.getInt(KEY_DL_STALL_TIMEOUT, 20)
+        _downloadRetryCount.value = sp.getInt(KEY_DL_RETRY_COUNT, 5)
+        _downloadStorageLocation.value = sp.getString(KEY_DL_STORAGE_LOCATION, "") ?: ""
+
         LocalSourcesStore.init(context.applicationContext)
     }
+
+    // ─── Download Settings Setters ───
+    fun setDownloadQuality(quality: String) {
+        _downloadQuality.value = quality
+        prefs?.edit()?.putString(KEY_DL_QUALITY, quality)?.apply()
+    }
+
+    fun setDownloadAudio(audio: String) {
+        _downloadAudio.value = audio
+        prefs?.edit()?.putString(KEY_DL_AUDIO, audio)?.apply()
+    }
+
+    fun setDownloadConnections(conns: Int) {
+        val clamped = conns.coerceIn(1, 32)
+        _downloadConnections.value = clamped
+        prefs?.edit()?.putInt(KEY_DL_CONNS, clamped)?.apply()
+    }
+
+    fun setDownloadSimultaneous(count: Int) {
+        val clamped = count.coerceIn(1, 5)
+        _downloadSimultaneous.value = clamped
+        prefs?.edit()?.putInt(KEY_DL_SIMULTANEOUS, clamped)?.apply()
+    }
+
+    fun setDownloadGlobalCap(cap: Int) {
+        val clamped = cap.coerceIn(1, 64)
+        _downloadGlobalCap.value = clamped
+        prefs?.edit()?.putInt(KEY_DL_GLOBAL_CAP, clamped)?.apply()
+    }
+
+    fun setDownloadHostCap(cap: Int) {
+        val clamped = cap.coerceIn(1, 32)
+        _downloadHostCap.value = clamped
+        prefs?.edit()?.putInt(KEY_DL_HOST_CAP, clamped)?.apply()
+    }
+
+    fun setDownloadSpeedLimitKbps(limitKbps: Long) {
+        _downloadSpeedLimitKbps.value = limitKbps.coerceAtLeast(0L)
+        prefs?.edit()?.putLong(KEY_DL_SPEED_LIMIT, limitKbps.coerceAtLeast(0L))?.apply()
+    }
+
+    fun setDownloadWifiOnly(wifiOnly: Boolean) {
+        _downloadWifiOnly.value = wifiOnly
+        prefs?.edit()?.putBoolean(KEY_DL_WIFI_ONLY, wifiOnly)?.apply()
+    }
+
+    fun setDownloadAllowMobile(allow: Boolean) {
+        _downloadAllowMobile.value = allow
+        prefs?.edit()?.putBoolean(KEY_DL_MOBILE_DATA, allow)?.apply()
+    }
+
+    fun setDownloadOnlyCharging(onlyCharging: Boolean) {
+        _downloadOnlyCharging.value = onlyCharging
+        prefs?.edit()?.putBoolean(KEY_DL_ONLY_CHARGING, onlyCharging)?.apply()
+    }
+
+    fun setDownloadStallTimeout(timeoutSec: Int) {
+        val clamped = timeoutSec.coerceIn(5, 120)
+        _downloadStallTimeout.value = clamped
+        prefs?.edit()?.putInt(KEY_DL_STALL_TIMEOUT, clamped)?.apply()
+    }
+
+    fun setDownloadRetryCount(retries: Int) {
+        val clamped = retries.coerceIn(0, 20)
+        _downloadRetryCount.value = clamped
+        prefs?.edit()?.putInt(KEY_DL_RETRY_COUNT, clamped)?.apply()
+    }
+
+    fun setDownloadStorageLocation(path: String) {
+        _downloadStorageLocation.value = path
+        prefs?.edit()?.putString(KEY_DL_STORAGE_LOCATION, path)?.apply()
+    }
+
 
     // ─── TMDB API Key ───
     fun getTmdbApiKey(): String = _tmdbApiKey.value

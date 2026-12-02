@@ -132,4 +132,80 @@ object DownloadEngine {
     fun cleanFilename(raw: String): String {
         return raw.replace(Regex("[^a-zA-Z0-9 .\\-_()]"), "").trim().ifBlank { "downloaded_video.mp4" }
     }
+
+    fun maskHostName(url: String): String {
+        return try {
+            val uri = java.net.URI(url)
+            val host = uri.host ?: return "Direct Server"
+            val parts = host.split(".")
+            if (parts.size >= 2) {
+                val sld = parts[parts.size - 2]
+                val masked = if (sld.length > 3) sld.take(2) + "***" + sld.takeLast(1) else "***"
+                (parts.dropLast(2) + listOf(masked, parts.last())).joinToString(".")
+            } else {
+                host
+            }
+        } catch (_: Exception) {
+            "Direct Server"
+        }
+    }
+
+    /**
+     * Auto-pick rules (Section 4):
+     * 1. Excludes non-downloadable embeds
+     * 2. Matches preferred quality (4K, 1080p, 720p, 480p)
+     * 3. Matches preferred language (Hindi, English, Both)
+     * 4. Prefers direct, Custom FTP, or Emby high-speed streams
+     * 5. Filters out microscopic samples or empty files
+     */
+    fun pickBestSource(
+        streams: List<com.sakib.mymoviehouse.data.remote.ResolvedStream>,
+        targetQuality: String = "1080p",
+        targetLanguage: String = "Both",
+    ): com.sakib.mymoviehouse.data.remote.ResolvedStream? {
+        val downloadable = streams.filter { !it.isEmbed && it.playableUrl.startsWith("http", ignoreCase = true) }
+        if (downloadable.isEmpty()) return streams.firstOrNull { !it.isEmbed }
+
+        fun scoreStream(st: com.sakib.mymoviehouse.data.remote.ResolvedStream): Int {
+            var score = 0
+
+            // 1. Quality scoring
+            val qTag = st.qualityBadge.uppercase()
+            when (targetQuality.uppercase()) {
+                "4K" -> if (qTag.contains("4K") || qTag.contains("2160")) score += 120 else if (qTag.contains("1080")) score += 60
+                "1080P" -> if (qTag.contains("1080") || qTag.contains("FHD")) score += 120 else if (qTag.contains("720")) score += 60
+                "720P" -> if (qTag.contains("720") || qTag.contains("HD")) score += 120 else if (qTag.contains("1080")) score += 60
+                "480P" -> if (qTag.contains("480") || qTag.contains("SD")) score += 120
+                else -> score += 50
+            }
+
+            // 2. Language scoring
+            val hasHindi = st.audioLangs.any { it.contains("Hindi", true) || it.contains("hin", true) } ||
+                st.languageLabel.contains("Hindi", true) || st.isDubbed || st.isDualAudio
+            val hasEnglish = st.audioLangs.any { it.contains("English", true) || it.contains("eng", true) } ||
+                st.languageLabel.contains("English", true)
+            val isDual = st.isDualAudio || st.isMultiAudio || (hasHindi && hasEnglish)
+
+            when (targetLanguage.uppercase()) {
+                "HINDI" -> if (hasHindi) score += 150
+                "ENGLISH" -> if (hasEnglish) score += 150
+                "BOTH" -> if (isDual) score += 180 else if (hasHindi || hasEnglish) score += 90
+                else -> score += 50
+            }
+
+            // 3. Reliability & Server Type
+            if (st.isCustomFtp || st.isEmby) score += 80
+            if (st.isDirect) score += 40
+            if (st.addonId.contains("moviebox", true) || st.addonId.contains("dramachi", true)) score += 30
+
+            // 4. Healthy size badge
+            val size = com.sakib.mymoviehouse.data.remote.StreamUrlResolver.parseSizeBytes(st.sizeBadge)
+            if (size in 400_000_000L..15_000_000_000L) score += 50
+
+            return score
+        }
+
+        return downloadable.maxByOrNull { scoreStream(it) } ?: downloadable.firstOrNull()
+    }
 }
+

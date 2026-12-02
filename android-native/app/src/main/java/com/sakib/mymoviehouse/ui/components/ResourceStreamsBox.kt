@@ -27,6 +27,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudQueue
@@ -34,15 +36,27 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.sakib.mymoviehouse.download.DownloadManager
+import com.sakib.mymoviehouse.download.db.DownloadItemEntity
+import com.sakib.mymoviehouse.download.db.DownloadStatus
+import com.sakib.mymoviehouse.ui.theme.GlassColors
+
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -96,7 +110,11 @@ fun ResourceStreamsBox(
     maxListHeight: Dp = 320.dp,
     onRetryAllFailed: (() -> Unit)? = null,
     onAutoPickBest: (() -> Unit)? = null,
+    onDownloadStream: ((ResolvedStream) -> Unit)? = null,
 ) {
+    val context = LocalContext.current
+    val allDownloads by DownloadManager.observeAllDownloads(context).collectAsStateWithLifecycle(emptyList())
+
     var searchQuery by remember { mutableStateOf("") }
     var qualityFilter by remember { mutableStateOf("All") } // All | 4K | 1080p | 720p
     var langFilter by remember { mutableStateOf<String?>(null) }
@@ -106,6 +124,7 @@ fun ResourceStreamsBox(
     val sortedStreams = remember(streams, selectedStreamUrl) {
         StreamUrlResolver.sortStreamsForResourceBox(streams, selectedStreamUrl)
     }
+
 
     val detectedLanguages = remember(sortedStreams) {
         sortedStreams
@@ -550,10 +569,13 @@ fun ResourceStreamsBox(
                                             key = { idx, st -> "rbx_grp_${grpIdx}_${idx}_${st.addonId}_${st.playableUrl}_${st.qualityBadge}" },
                                         ) { _, stream ->
                                             val isSelected = selectedStreamUrl != null && stream.playableUrl == selectedStreamUrl
+                                            val dlItem = allDownloads.firstOrNull { it.streamUrl == stream.playableUrl || it.originalUrl == stream.rawUrl }
                                             ResourceStreamRow(
                                                 stream = stream,
                                                 isSelected = isSelected,
                                                 onClick = { onSelectStream(stream) },
+                                                onDownload = { onDownloadStream?.invoke(stream) },
+                                                downloadItem = dlItem,
                                             )
                                         }
                                     }
@@ -563,10 +585,13 @@ fun ResourceStreamsBox(
                                         key = { idx, st -> "rbx_${idx}_${st.addonId}_${st.playableUrl}_${st.qualityBadge}" },
                                     ) { _, stream ->
                                         val isSelected = selectedStreamUrl != null && stream.playableUrl == selectedStreamUrl
+                                        val dlItem = allDownloads.firstOrNull { it.streamUrl == stream.playableUrl || it.originalUrl == stream.rawUrl }
                                         ResourceStreamRow(
                                             stream = stream,
                                             isSelected = isSelected,
                                             onClick = { onSelectStream(stream) },
+                                            onDownload = { onDownloadStream?.invoke(stream) },
+                                            downloadItem = dlItem,
                                         )
                                     }
                                 }
@@ -768,7 +793,12 @@ private fun ResourceStreamRow(
     stream: ResolvedStream,
     isSelected: Boolean,
     onClick: () -> Unit,
+    onDownload: () -> Unit,
+    downloadItem: DownloadItemEntity?,
 ) {
+    val context = LocalContext.current
+    var showMenu by remember { mutableStateOf(false) }
+
     val parentSourceName = stream.addonLabel.ifBlank { stream.addonId.ifBlank { stream.serverLabel } }
     val cleanLang = stream.languageLabel
         .takeIf { it.isNotBlank() && !it.equals("Unknown", true) && !it.equals("Audio: Unknown", true) }
@@ -864,6 +894,140 @@ private fun ResourceStreamRow(
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                 )
+            }
+
+            // 44-48dp Download Icon Button
+            val isDownloading = downloadItem?.status == DownloadStatus.DOWNLOADING
+            val isQueued = downloadItem?.status == DownloadStatus.QUEUED
+            val isPaused = downloadItem?.status == DownloadStatus.PAUSED
+            val isDone = downloadItem?.status == DownloadStatus.COMPLETED
+            val isFailed = downloadItem?.status == DownloadStatus.FAILED
+            val isUnsupported = stream.isEmbed
+
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when {
+                            isDone -> Color(0xFF10B981).copy(alpha = 0.18f)
+                            isDownloading || isQueued -> GlassColors.AccentCyan.copy(alpha = 0.18f)
+                            isFailed -> PlayerDesignTokens.DangerTint
+                            isUnsupported -> Color.Transparent
+                            else -> PlayerDesignTokens.Surface
+                        }
+                    )
+                    .border(
+                        1.dp,
+                        when {
+                            isDone -> Color(0xFF10B981)
+                            isDownloading || isQueued -> GlassColors.AccentCyan
+                            isFailed -> PlayerDesignTokens.Danger
+                            isUnsupported -> Color.Transparent
+                            else -> PlayerDesignTokens.Border
+                        },
+                        CircleShape
+                    )
+                    .clickable(enabled = !isUnsupported) {
+                        when {
+                            isDownloading || isQueued -> showMenu = true
+                            isPaused -> downloadItem?.let { DownloadManager.resumeDownload(context, it.id) }
+                            isFailed -> downloadItem?.let { DownloadManager.resumeDownload(context, it.id) }
+                            isDone -> onClick()
+                            else -> onDownload()
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    isUnsupported -> {
+                        Icon(
+                            imageVector = Icons.Filled.Block,
+                            contentDescription = "Unsupported embed cannot be downloaded",
+                            tint = PlayerDesignTokens.TextSecondary.copy(alpha = 0.35f),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    isDone -> {
+                        Icon(
+                            imageVector = Icons.Filled.Check,
+                            contentDescription = "Downloaded • Tap to play",
+                            tint = Color(0xFF10B981),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    isDownloading -> {
+                        val progressPct = if (downloadItem != null && downloadItem.totalBytes > 0) {
+                            ((downloadItem.downloadedBytes * 100) / downloadItem.totalBytes).coerceIn(0, 100).toInt()
+                        } else 0
+                        Box(contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(
+                                progress = { progressPct / 100f },
+                                modifier = Modifier.size(28.dp),
+                                color = GlassColors.AccentCyan,
+                                strokeWidth = 2.5.dp,
+                            )
+                            Text(
+                                text = "$progressPct",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                            )
+                        }
+                    }
+                    isQueued -> {
+                        Icon(
+                            imageVector = Icons.Filled.Schedule,
+                            contentDescription = "Queued",
+                            tint = PlayerDesignTokens.Amber,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    isPaused -> {
+                        Icon(
+                            imageVector = Icons.Filled.Pause,
+                            contentDescription = "Paused • Tap to resume",
+                            tint = PlayerDesignTokens.Amber,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    isFailed -> {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "Failed • Tap to retry",
+                            tint = PlayerDesignTokens.Danger,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    else -> {
+                        Icon(
+                            imageVector = Icons.Filled.FileDownload,
+                            contentDescription = "Download source",
+                            tint = PlayerDesignTokens.Amber,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+
+                DropdownMenu(
+                    expanded = showMenu,
+                    onDismissRequest = { showMenu = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Pause Download") },
+                        onClick = {
+                            showMenu = false
+                            downloadItem?.let { DownloadManager.pauseDownload(context, it.id) }
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Cancel & Remove") },
+                        onClick = {
+                            showMenu = false
+                            downloadItem?.let { DownloadManager.cancelDownload(context, it.id, deleteFiles = true) }
+                        },
+                    )
+                }
             }
         }
     }
