@@ -94,6 +94,7 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
     viewModel: SettingsViewModel = viewModel(),
     onOpenLiveTv: () -> Unit = {},
+    onOpenAddons: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val preferredQuality by viewModel.preferredQuality.collectAsStateWithLifecycle()
@@ -475,6 +476,10 @@ fun SettingsScreen(
             }
 
             SettingsGroup.ADDONS_PROVIDERS -> {
+                // Addon Management entry (navigates to existing AddonsScreen)
+                GlassPillButton(onClick = onOpenAddons) {
+                    Text("Addon Management", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
                 addImportTabItems(
                     state = state,
                     viewModel = viewModel,

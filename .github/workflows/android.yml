@@ -1,5 +1,8 @@
 name: Android CI/CD
 
+permissions:
+  contents: write
+
 on:
   push:
     branches: [ "main", "master" ]
@@ -40,3 +43,23 @@ jobs:
       with:
         name: debug-apk
         path: android-native/app/build/outputs/apk/debug/*.apk
+
+    - name: Create GitHub Release with direct APKs
+      if: success()
+      uses: softprops/action-gh-release@v1
+      with:
+        tag_name: v1.0.${{ github.run_number }}
+        name: "My Movie House v1.0.${{ github.run_number }}"
+        draft: false
+        prerelease: false
+        token: ${{ secrets.GITHUB_TOKEN }}
+        files: |
+          android-native/app/build/outputs/apk/debug/*.apk
+        body: |
+          Debug APK build (ABI splits; NOT a universal APK; not a ZIP).
+
+          Pick ONE file matching your phone:
+          - app-arm64-v8a-debug.apk  -> modern 64-bit phones (most current Android phones)
+          - app-armeabi-v7a-debug.apk -> older 32-bit phones
+
+          Tap the .apk asset below to download it directly (not a ZIP). You may need to allow "install unknown apps".

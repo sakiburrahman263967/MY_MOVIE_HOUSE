@@ -28,7 +28,9 @@ import com.sakib.mymoviehouse.data.model.IptvChannel
 import com.sakib.mymoviehouse.data.model.Meta
 import com.sakib.mymoviehouse.data.model.SubtitleTrack
 import com.sakib.mymoviehouse.data.remote.ResolvedStream
+import com.sakib.mymoviehouse.download.db.DownloadItemEntity
 import com.sakib.mymoviehouse.ui.AddonsScreen
+import com.sakib.mymoviehouse.ui.DownloadsScreen
 import com.sakib.mymoviehouse.ui.DUMMY_VIDEO_URL
 import com.sakib.mymoviehouse.ui.DetailScreen
 import com.sakib.mymoviehouse.ui.EmbedPlayerScreen
@@ -157,6 +159,25 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
 
+                            composable(AppNavTab.DOWNLOADS.route) {
+                                DownloadsScreen(
+                                    onOpenSettings = { navigateToTab(AppNavTab.SETTINGS) },
+                                    onPlayOffline = { item: DownloadItemEntity ->
+                                        val local = java.io.File(item.targetFilePath)
+                                        val fileUri = android.net.Uri.fromFile(local).toString()
+                                        val route = buildString {
+                                            append("player?url=").append(Uri.encode(fileUri))
+                                            append("&rawUrl=").append(Uri.encode(fileUri))
+                                            append("&headers=")
+                                            append("&title=").append(Uri.encode(item.title))
+                                            append("&preferLibVlc=true")
+                                            append("&resumeMs=").append(0)
+                                        }
+                                        navController.navigate(route)
+                                    },
+                                )
+                            }
+
                             composable(AppNavTab.ADDONS.route) {
                                 AddonsScreen(
                                     initialTab = requestedAddonsTab,
@@ -167,6 +188,7 @@ class MainActivity : ComponentActivity() {
                             composable(AppNavTab.SETTINGS.route) {
                                 SettingsScreen(
                                     onOpenLiveTv = { navigateToTab(AppNavTab.LIVE_TV) },
+                                    onOpenAddons = { navigateToTab(AppNavTab.ADDONS) },
                                 )
                             }
 

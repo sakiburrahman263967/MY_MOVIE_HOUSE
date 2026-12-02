@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
@@ -43,6 +44,7 @@ enum class AppNavTab(
     SEARCH("search", "Search", Icons.Filled.Search),
     LIVE_TV("livetv", "Live TV", Icons.Filled.LiveTv),
     ADDONS("addons", "Addons", Icons.Filled.Extension),
+    DOWNLOADS("downloads", "Downloads", Icons.Filled.Download),
     SETTINGS("settings", "Settings", Icons.Filled.Settings),
 }
 
@@ -72,7 +74,7 @@ fun LiquidGlassBottomBar(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                AppNavTab.entries.forEach { tab ->
+                AppNavTab.entries.filter { it != AppNavTab.ADDONS }.forEach { tab ->
                     val selected = currentRoute == tab.route
                     Column(
                         modifier = Modifier
