@@ -217,8 +217,8 @@ class DownloadService : Service() {
      * When the cumulative timeout is reached, pause active downloads, flush segment progress
      * to Room, post a "Tap to resume" notification, and cleanly stop foreground service.
      */
-    override fun onTimeout(startId: Int, fgsType: Int) {
-        super.onTimeout(startId, fgsType)
+    override fun onTimeout(startId: Int) {
+        super.onTimeout(startId)
         activeDownloaders.forEach { (id, d) ->
             d.pause()
             DownloadManager.clearProgress(id)

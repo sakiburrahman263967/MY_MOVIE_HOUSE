@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Memory
@@ -309,6 +310,7 @@ fun SettingsScreen(
                         SettingsGroup.ADDONS_PROVIDERS -> Icons.Filled.Extension
                         SettingsGroup.CLOUDSTREAM_SERVERS -> Icons.Filled.Cloud
                         SettingsGroup.LIVE_TV_HOME -> Icons.Filled.LiveTv
+                        SettingsGroup.DOWNLOADS -> Icons.Filled.FileDownload
                     }
                     val openCount = group.sectionIds.count { state.sectionExpandedMap[it] == true }
                     ParentGroupEntryCard(
@@ -607,6 +609,24 @@ fun SettingsScreen(
                     groupedCatalogs = groupedHomeCatalogs,
                     viewModel = viewModel,
                 )
+            }
+
+            SettingsGroup.DOWNLOADS -> {
+                item(key = "sec_downloads_engine") {
+                    val isExp = state.sectionExpandedMap["sec_downloads_engine"] ?: false
+                    SettingsAccordionCard(
+                        title = "1DM Multi-Connection Downloads",
+                        subtitle = "Quality • 1-32 Connections • Wi-Fi Only • Storage Location",
+                        isExpanded = isExp,
+                        onToggle = { viewModel.toggleSectionExpanded("sec_downloads_engine", defaultExpanded = false) },
+                    ) {
+                        Text(
+                            "Multi-connection segmented downloads powered by the on-device engine. Start a download from a movie or series details screen.",
+                            color = GlassColors.TextTertiary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
             }
         }
 

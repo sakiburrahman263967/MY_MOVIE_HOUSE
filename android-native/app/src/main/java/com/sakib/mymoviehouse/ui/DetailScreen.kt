@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,6 +55,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import com.sakib.mymoviehouse.data.local.PrefsStore
@@ -805,7 +808,7 @@ fun DetailScreen(
                                 type = meta?.type ?: "movie",
                                 posterUrl = meta?.poster,
                                 seasonNumber = state.selectedSeason,
-                                episodeNumber = state.selectedEpisodeNumber,
+                                episodeNumber = state.episodes.firstOrNull { it.id == state.selectedEpisodeId }?.episodeNumber,
                                 episodeLabel = state.selectedEpisodeLabel,
                             )
                             DownloadManager.enqueueDownload(context, item)
@@ -1095,7 +1098,7 @@ fun DetailScreen(
                     type = meta?.type ?: "movie",
                     posterUrl = meta?.poster,
                     seasonNumber = state.selectedSeason,
-                    episodeNumber = state.selectedEpisodeNumber,
+                    episodeNumber = state.episodes.firstOrNull { it.id == state.selectedEpisodeId }?.episodeNumber,
                     episodeLabel = state.selectedEpisodeLabel,
                 )
                 DownloadManager.enqueueDownload(context, item)
