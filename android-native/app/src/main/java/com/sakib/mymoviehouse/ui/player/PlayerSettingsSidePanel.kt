@@ -482,7 +482,7 @@ fun PlayerSettingsSidePanel(
                             label = "Gamma",
                             valueText = String.format(Locale.US, "%.2f", eqState.gammaFloat),
                             value = eqState.gammaPct.toFloat(),
-                            range = 25f..250f,
+                            range = 1f..1000f,
                             onValueChange = { onChangeEqParam("g", it.roundToInt()) },
                         )
                         PanelSliderRow(
@@ -716,7 +716,7 @@ fun PlayerSettingsSidePanel(
                                             fontWeight = FontWeight.SemiBold,
                                         )
                                         Text(
-                                            text = if (supported) mSub else "Needs ExoPlayer AudioProcessor/FX",
+                                            text = if (supported) mSub else "Needs Exo",
                                             color = if (supported) PlayerDesignTokens.TextSecondary else PlayerDesignTokens.TextDisabled,
                                             fontSize = 12.sp,
                                         )

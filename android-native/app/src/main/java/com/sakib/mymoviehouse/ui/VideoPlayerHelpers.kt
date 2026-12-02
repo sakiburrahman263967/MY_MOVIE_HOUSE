@@ -31,7 +31,7 @@ data class VideoEqState(
     val brightnessFloat: Float get() = (brightnessPct / 100f).coerceIn(0f, 2f)
     val contrastFloat: Float get() = (contrastPct / 100f).coerceIn(0f, 2f)
     val saturationFloat: Float get() = (saturationPct / 100f).coerceIn(0f, 3f)
-    val gammaFloat: Float get() = (gammaPct / 100f).coerceIn(0.10f, 10f)
+    val gammaFloat: Float get() = (gammaPct / 100f).coerceIn(0.01f, 10f)
     val hueDegFloat: Float get() = hueDeg.coerceIn(-180, 180).toFloat()
     val sharpnessFloat: Float get() = (sharpnessPct / 100f).coerceIn(0f, 1f)
 

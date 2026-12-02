@@ -871,7 +871,7 @@ fun VideoPlayerScreen(
             "b" -> eqState.copy(presetId = "custom", brightnessPct = value.coerceIn(0, 200))
             "c" -> eqState.copy(presetId = "custom", contrastPct = value.coerceIn(0, 200))
             "s" -> eqState.copy(presetId = "custom", saturationPct = value.coerceIn(0, 300))
-            "g" -> eqState.copy(presetId = "custom", gammaPct = value.coerceIn(25, 250))
+            "g" -> eqState.copy(presetId = "custom", gammaPct = value.coerceIn(1, 1000))
             "h" -> eqState.copy(presetId = "custom", hueDeg = value.coerceIn(-180, 180))
             "sh" -> eqState.copy(presetId = "custom", sharpnessPct = value.coerceIn(0, 100))
             else -> eqState
