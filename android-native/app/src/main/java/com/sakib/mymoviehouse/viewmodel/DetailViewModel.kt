@@ -95,6 +95,7 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
     private var currentType: String = "movie"
     private var currentId: String = ""
     private var trailerJob: Job? = null
+    private var lastTrailerQueryKey: String? = null
     private var streamsJob: Job? = null
     private var allowTrailerAutoplay: Boolean = true
 
@@ -108,6 +109,7 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
         currentType = type
         currentId = id
         trailerJob?.cancel()
+        lastTrailerQueryKey = null
         streamsJob?.cancel()
         allowTrailerAutoplay = !isDataSaver && PrefsStore.isAutoplayTrailers()
 
@@ -193,6 +195,13 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
             return
         }
         if (title.isBlank() || title.equals("Untitled", ignoreCase = true)) return
+        val queryKey = "${title.trim().lowercase()}_${year?.take(4).orEmpty()}_${seasonNumber ?: 0}"
+        if (queryKey == lastTrailerQueryKey &&
+            (_uiState.value.isTrailerLoading || !_uiState.value.trailerYtId.isNullOrBlank() || !_uiState.value.trailerDirectUrl.isNullOrBlank())
+        ) {
+            return
+        }
+        lastTrailerQueryKey = queryKey
         trailerJob?.cancel()
         _uiState.value = _uiState.value.copy(isTrailerLoading = true)
         trailerJob = viewModelScope.launch {
@@ -222,6 +231,16 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
         }
     }
 
+    fun onLifecycleResume(isDataSaver: Boolean) {
+        allowTrailerAutoplay = !isDataSaver && PrefsStore.isAutoplayTrailers()
+        _uiState.value = _uiState.value.copy(isTrailerMuted = PrefsStore.isTrailerSoundMuted())
+        if (allowTrailerAutoplay) {
+            resumeTrailerIfReady()
+        } else {
+            stopTrailer()
+        }
+    }
+
     fun resumeTrailerIfReady() {
         if (!allowTrailerAutoplay || !PrefsStore.isAutoplayTrailers() || _uiState.value.hasTrailerEnded) return
         val hasSource = !_uiState.value.trailerYtId.isNullOrBlank() || !_uiState.value.trailerDirectUrl.isNullOrBlank()
@@ -233,6 +252,8 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
     fun stopTrailer() {
         trailerJob?.cancel()
         _uiState.value = _uiState.value.copy(
+            trailerYtId = null,
+            trailerDirectUrl = null,
             isTrailerLoading = false,
             isTrailerPlaying = false,
         )

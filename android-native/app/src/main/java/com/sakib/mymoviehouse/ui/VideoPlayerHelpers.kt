@@ -11,16 +11,49 @@ data class EqPreset(
     val c: Int,
     val s: Int,
     val sh: Int,
+    val g: Int = 100,
     val sepia: Int = 0,
     val hue: Int = 0,
     val gray: Int = 0,
 )
+
+/** Single source of truth for real-time video color/filter processing. */
+data class VideoEqState(
+    val presetId: String = "normal",
+    val intensityPct: Int = 100,
+    val brightnessPct: Int = 100, // 0..200 -> 0.0..2.0 (default 1.0)
+    val contrastPct: Int = 100,   // 0..200 -> 0.0..2.0 (default 1.0)
+    val saturationPct: Int = 100, // 0..300 -> 0.0..3.0 (default 1.0)
+    val gammaPct: Int = 100,      // 10..300 -> 0.10..3.00 (default 1.0)
+    val hueDeg: Int = 0,          // -180..180 (default 0)
+    val sharpnessPct: Int = 0,    // 0..100 (default 0)
+) {
+    val brightnessFloat: Float get() = (brightnessPct / 100f).coerceIn(0f, 2f)
+    val contrastFloat: Float get() = (contrastPct / 100f).coerceIn(0f, 2f)
+    val saturationFloat: Float get() = (saturationPct / 100f).coerceIn(0f, 3f)
+    val gammaFloat: Float get() = (gammaPct / 100f).coerceIn(0.10f, 10f)
+    val hueDegFloat: Float get() = hueDeg.coerceIn(-180, 180).toFloat()
+    val sharpnessFloat: Float get() = (sharpnessPct / 100f).coerceIn(0f, 1f)
+
+    val isNeutral: Boolean
+        get() = brightnessPct == 100 &&
+            contrastPct == 100 &&
+            saturationPct == 100 &&
+            gammaPct == 100 &&
+            hueDeg == 0 &&
+            sharpnessPct == 0
+
+    companion object {
+        fun neutral(): VideoEqState = VideoEqState()
+    }
+}
 
 data class ScaledEqValues(
     val b: Int,
     val c: Int,
     val s: Int,
     val sh: Int,
+    val g: Int,
     val sepia: Int,
     val hue: Int,
     val gray: Int,
@@ -41,16 +74,16 @@ data class VideoQualityOption(
 )
 
 val EQ_PRESETS = listOf(
-    EqPreset("normal", "Normal", b = 100, c = 100, s = 100, sh = 0, sepia = 0, hue = 0, gray = 0),
-    EqPreset("vivid", "Vivid", b = 102, c = 108, s = 115, sh = 0, sepia = 0, hue = 0, gray = 0),
-    EqPreset("cinema", "Cinema", b = 96, c = 108, s = 92, sh = 0, sepia = 4, hue = -2, gray = 0),
-    EqPreset("4k", "4K Ultra HD", b = 102, c = 106, s = 108, sh = 25, sepia = 0, hue = 0, gray = 0),
-    EqPreset("hdr", "HDR Boost", b = 100, c = 112, s = 108, sh = 20, sepia = 0, hue = 0, gray = 0),
-    EqPreset("darkroom", "Dark Room", b = 109, c = 105, s = 103, sh = 0, sepia = 0, hue = 0, gray = 0),
-    EqPreset("day", "Day", b = 105, c = 109, s = 107, sh = 0, sepia = 0, hue = 0, gray = 0),
-    EqPreset("anime", "Anime", b = 103, c = 106, s = 124, sh = 15, sepia = 0, hue = 0, gray = 0),
-    EqPreset("eye", "Eye Comfort", b = 95, c = 100, s = 97, sh = 0, sepia = 7, hue = 0, gray = 0),
-    EqPreset("bw", "B&W", b = 100, c = 111, s = 0, sh = 0, sepia = 0, hue = 0, gray = 100),
+    EqPreset("normal", "Normal", b = 100, c = 100, s = 100, sh = 0, g = 100, hue = 0),
+    EqPreset("vivid", "Vivid", b = 103, c = 110, s = 145, sh = 0, g = 100, hue = 0),
+    EqPreset("cinema", "Cinema", b = 95, c = 112, s = 90, sh = 0, g = 105, hue = 0),
+    EqPreset("4k", "4K Ultra HD", b = 102, c = 115, s = 120, sh = 30, g = 100, hue = 0),
+    EqPreset("hdr", "HDR Boost", b = 105, c = 120, s = 130, sh = 15, g = 90, hue = 0),
+    EqPreset("darkroom", "Dark Room", b = 80, c = 110, s = 100, sh = 0, g = 90, hue = 0),
+    EqPreset("day", "Day", b = 115, c = 105, s = 110, sh = 0, g = 110, hue = 0),
+    EqPreset("anime", "Anime", b = 105, c = 115, s = 150, sh = 15, g = 100, hue = 0),
+    EqPreset("bw", "Black & White", b = 100, c = 100, s = 0, sh = 0, g = 100, hue = 0, gray = 100),
+    EqPreset("eye", "Eye Comfort", b = 96, c = 100, s = 92, sh = 0, g = 106, hue = -2),
 )
 
 fun scalePresetByIntensity(preset: EqPreset, intensityPct: Int): ScaledEqValues {
@@ -61,10 +94,26 @@ fun scalePresetByIntensity(preset: EqPreset, intensityPct: Int): ScaledEqValues 
         b = scale(preset.b, 100),
         c = scale(preset.c, 100),
         s = scale(preset.s, 100),
-        sh = scaleExtra(preset.sh).coerceAtMost(50),
+        sh = scaleExtra(preset.sh).coerceAtMost(100),
+        g = scale(preset.g, 100),
         sepia = scaleExtra(preset.sepia),
         hue = scaleExtra(preset.hue),
         gray = scaleExtra(preset.gray),
+    )
+}
+
+fun scalePresetToEqState(preset: EqPreset, intensityPct: Int): VideoEqState {
+    val clamped = intensityPct.coerceIn(0, 100)
+    val scaled = scalePresetByIntensity(preset, clamped)
+    return VideoEqState(
+        presetId = preset.id,
+        intensityPct = clamped,
+        brightnessPct = scaled.b,
+        contrastPct = scaled.c,
+        saturationPct = scaled.s,
+        gammaPct = scaled.g,
+        hueDeg = scaled.hue,
+        sharpnessPct = scaled.sh,
     )
 }
 

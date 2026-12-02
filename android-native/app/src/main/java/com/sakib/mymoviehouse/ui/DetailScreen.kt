@@ -139,7 +139,7 @@ fun DetailScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> viewModel.pauseTrailer()
-                Lifecycle.Event.ON_RESUME -> viewModel.resumeTrailerIfReady()
+                Lifecycle.Event.ON_RESUME -> viewModel.onLifecycleResume(isDataSaver)
                 else -> Unit
             }
         }
@@ -184,8 +184,8 @@ fun DetailScreen(
                         )
                     }
 
-                    // Auto Trailer Inline Backdrop Overlay
-                    if (!isAzNudeItem && state.isTrailerPlaying && (!state.trailerYtId.isNullOrBlank() || !state.trailerDirectUrl.isNullOrBlank())) {
+                    // Auto Trailer Inline Backdrop Overlay (kept mounted across pause/resume)
+                    if (!isAzNudeItem && !state.hasTrailerEnded && (!state.trailerYtId.isNullOrBlank() || !state.trailerDirectUrl.isNullOrBlank())) {
                         YouTubeTrailerBackdrop(
                             ytId = state.trailerYtId,
                             directUrl = state.trailerDirectUrl,

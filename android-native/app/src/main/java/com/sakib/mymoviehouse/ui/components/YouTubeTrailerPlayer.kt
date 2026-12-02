@@ -49,7 +49,7 @@ fun YouTubeTrailerBackdrop(
     onFailed: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (!isActive || (ytId.isNullOrBlank() && directUrl.isNullOrBlank())) return
+    if (ytId.isNullOrBlank() && directUrl.isNullOrBlank()) return
 
     val context = LocalContext.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
@@ -61,7 +61,7 @@ fun YouTubeTrailerBackdrop(
             ExoPlayer.Builder(context).build().apply {
                 setMediaItem(MediaItem.fromUri(directUrl))
                 prepare()
-                playWhenReady = true
+                playWhenReady = isActive
                 repeatMode = Player.REPEAT_MODE_OFF
             }
         }
@@ -175,12 +175,17 @@ fun YouTubeTrailerBackdrop(
                 }
             },
             update = { wv ->
-                val js = if (isMuted) {
-                    "if(window.ytPlayer && typeof window.ytPlayer.mute==='function'){window.ytPlayer.mute();}"
+                val muteJs = if (isMuted) {
+                    "window.desiredMuted=true;if(window.ytPlayer && typeof window.ytPlayer.mute==='function'){window.ytPlayer.mute();}"
                 } else {
-                    "if(window.ytPlayer && typeof window.ytPlayer.unMute==='function'){window.ytPlayer.unMute();}"
+                    "window.desiredMuted=false;if(window.ytPlayer && typeof window.ytPlayer.unMute==='function'){window.ytPlayer.unMute();}"
                 }
-                wv.evaluateJavascript(js, null)
+                val playJs = if (isActive) {
+                    "window.desiredActive=true;if(window.ytPlayer && typeof window.ytPlayer.playVideo==='function'){window.ytPlayer.playVideo();}"
+                } else {
+                    "window.desiredActive=false;if(window.ytPlayer && typeof window.ytPlayer.pauseVideo==='function'){window.ytPlayer.pauseVideo();}"
+                }
+                wv.evaluateJavascript("$muteJs $playJs", null)
             },
             modifier = modifier,
         )
@@ -207,6 +212,8 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
           <script>
             var ytPlayer = null;
             var startMuted = $muteFlag;
+            window.desiredMuted = startMuted === 1;
+            window.desiredActive = true;
             function onYouTubeIframeAPIReady() {
               ytPlayer = new YT.Player('player', {
                 videoId: '$safeId',
@@ -225,8 +232,8 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
                 },
                 events: {
                   onReady: function(e) {
-                    if (startMuted) { e.target.mute(); } else { e.target.unMute(); }
-                    e.target.playVideo();
+                    if (window.desiredMuted) { e.target.mute(); } else { e.target.unMute(); }
+                    if (window.desiredActive) { e.target.playVideo(); } else { e.target.pauseVideo(); }
                   },
                   onStateChange: function(e) {
                     if (e.data === 0 && window.TrailerBridge) {

@@ -208,10 +208,12 @@ object PrefsStore {
     }
 
     fun getEqPreset(): String = prefs?.getString("mmh_eq_preset", "normal") ?: "normal"
-    fun getEqIntensity(): Int = prefs?.getInt("mmh_eq_intensity", 60) ?: 60
+    fun getEqIntensity(): Int = prefs?.getInt("mmh_eq_intensity", 100) ?: 100
     fun getEqBrightness(): Int = prefs?.getInt("mmh_eq_brightness", 100) ?: 100
     fun getEqContrast(): Int = prefs?.getInt("mmh_eq_contrast", 100) ?: 100
     fun getEqSaturation(): Int = prefs?.getInt("mmh_eq_saturation", 100) ?: 100
+    fun getEqGamma(): Int = prefs?.getInt("mmh_eq_gamma", 100) ?: 100
+    fun getEqHue(): Int = prefs?.getInt("mmh_eq_hue", 0) ?: 0
     fun getEqSharpness(): Int = prefs?.getInt("mmh_eq_sharpness", 0) ?: 0
 
     fun saveEqSettings(
@@ -221,6 +223,8 @@ object PrefsStore {
         contrast: Int,
         saturation: Int,
         sharpness: Int,
+        gamma: Int = 100,
+        hue: Int = 0,
     ) {
         prefs?.edit()
             ?.putString("mmh_eq_preset", preset)
@@ -229,6 +233,8 @@ object PrefsStore {
             ?.putInt("mmh_eq_contrast", contrast)
             ?.putInt("mmh_eq_saturation", saturation)
             ?.putInt("mmh_eq_sharpness", sharpness)
+            ?.putInt("mmh_eq_gamma", gamma)
+            ?.putInt("mmh_eq_hue", hue)
             ?.apply()
     }
 

@@ -80,7 +80,7 @@ object YouTubioClient {
         try {
             withTimeout(8_000L) {
                 val query = buildQuery(cleanTitle, year, seasonNumber)
-                val encodedQuery = URLEncoder.encode(query, StandardCharsets.UTF_8.name())
+                val encodedQuery = URLEncoder.encode(query, StandardCharsets.UTF_8.name()).replace("+", "%20")
                 val catalogUrl = "$BASE_URL/catalog/YouTube/yt_id::ytsearch/search=$encodedQuery.json"
 
                 val catalogResp = HttpClients.getJson<YouTubioCatalogResponse>(catalogUrl)
@@ -97,7 +97,7 @@ object YouTubioClient {
                 }
 
                 val matchedId = bestMeta.id
-                val encodedId = URLEncoder.encode(matchedId, StandardCharsets.UTF_8.name())
+                val encodedId = URLEncoder.encode(matchedId, StandardCharsets.UTF_8.name()).replace("+", "%20")
                 val streamUrl = "$BASE_URL/stream/YouTube/$encodedId.json"
 
                 val streamResp = HttpClients.getJson<YouTubioStreamsResponse>(streamUrl)
@@ -196,9 +196,14 @@ object YouTubioClient {
         }
 
         if (candidates.isEmpty()) {
-            // Fallback to first meta that has trailer in title
-            return metas.firstOrNull { it.name?.contains("trailer", ignoreCase = true) == true }
-                ?: metas.firstOrNull()
+            // Safe fallback: respect negative keywords & <= 6m duration guard
+            val safePool = metas.filter { item ->
+                val name = item.name?.lowercase() ?: return@filter false
+                !negativeKeywords.any { neg -> name.contains(neg) } &&
+                    !hasDurationOverSixMinutes(name, item.description.orEmpty())
+            }
+            return safePool.firstOrNull { it.name?.contains("trailer", ignoreCase = true) == true }
+                ?: safePool.firstOrNull()
         }
 
         // Score candidates: prefer "official", trailer over teaser, matching year
