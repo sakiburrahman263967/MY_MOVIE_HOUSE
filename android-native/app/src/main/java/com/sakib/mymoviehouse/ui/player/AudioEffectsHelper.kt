@@ -170,7 +170,7 @@ object AudioEffectsHelper {
                 runCatching {
                     val eq = MediaPlayer.Equalizer.create()
                     eq.preAmp = -3.0f
-                    val count = eq.bandCount
+                    val count = MediaPlayer.Equalizer.getBandCount()
                     for (i in 0 until count) {
                         val gain = when (i) {
                             0 -> 11.0f // 60Hz (+11 dB)

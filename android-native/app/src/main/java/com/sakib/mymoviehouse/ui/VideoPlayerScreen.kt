@@ -533,7 +533,7 @@ fun VideoPlayerScreen(
     DisposableEffect(exoPlayer, exoAudioSessionId, volumePct, isMuted, audioMode, useLibVlc) {
         val exo = exoPlayer
         if (exo == null || useLibVlc) {
-            onDispose { audioFxHolder.release() }
+            onDispose { exoAudioFxHolder.release() }
         } else {
             val sid = if (exoAudioSessionId != C.AUDIO_SESSION_ID_UNSET && exoAudioSessionId != 0) {
                 exoAudioSessionId
@@ -542,7 +542,7 @@ fun VideoPlayerScreen(
             }
             exo.volume = if (isMuted) 0f else (volumePct / 100f).coerceIn(0f, 1f)
             if (sid != C.AUDIO_SESSION_ID_UNSET && sid != 0) {
-                audioFxHolder.attach(
+                exoAudioFxHolder.attach(
                     sessionId = sid,
                     volumePct = volumePct,
                     isMuted = isMuted,
@@ -550,7 +550,7 @@ fun VideoPlayerScreen(
                 )
             }
             onDispose {
-                audioFxHolder.release()
+                exoAudioFxHolder.release()
             }
         }
     }
