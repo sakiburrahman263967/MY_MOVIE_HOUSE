@@ -477,8 +477,10 @@ fun SettingsScreen(
 
             SettingsGroup.ADDONS_PROVIDERS -> {
                 // Addon Management entry (navigates to existing AddonsScreen)
-                GlassPillButton(onClick = onOpenAddons) {
-                    Text("Addon Management", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                item {
+                    GlassPillButton(onClick = onOpenAddons) {
+                        Text("Addon Management", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
                 addImportTabItems(
                     state = state,
