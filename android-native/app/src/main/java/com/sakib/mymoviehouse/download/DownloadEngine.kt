@@ -32,7 +32,8 @@ object DownloadEngine {
             conn.requestMethod = "HEAD"
             conn.connectTimeout = 12_000
             conn.readTimeout = 12_000
-            headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+            val connection = conn
+            headers.forEach { (k, v) -> connection.setRequestProperty(k, v) }
             conn.connect()
 
             val responseCode = conn.responseCode
@@ -62,7 +63,8 @@ object DownloadEngine {
                 conn.setRequestProperty("Range", "bytes=0-0")
                 conn.connectTimeout = 10_000
                 conn.readTimeout = 10_000
-                headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+                val connection = conn
+                headers.forEach { (k, v) -> connection.setRequestProperty(k, v) }
                 conn.connect()
 
                 val len = parseContentLengthFromRange(conn.getHeaderField("Content-Range"))

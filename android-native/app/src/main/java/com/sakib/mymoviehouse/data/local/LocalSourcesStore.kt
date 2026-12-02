@@ -30,6 +30,16 @@ object LocalSourcesStore {
     private const val KEY_IPTV_CHANNELS = "iptv_channels_cache_v1"
     private const val KEY_DIRECT_SOURCES = "direct_providers_enabled_v1"
 
+    val DEFAULT_ADDONS = listOf(
+        AddonConfig(
+            id = "cinemeta",
+            name = "Cinemeta",
+            manifestUrl = "https://v3-cinemeta.strem.io/manifest.json",
+            enabled = true,
+            builtin = false,
+        ),
+    )
+
     private val gson = Gson()
     private var prefs: SharedPreferences? = null
 
@@ -328,16 +338,6 @@ object LocalSourcesStore {
         PROVIDER_BDIX_FTP,
         PROVIDER_EMBY_SERVERS,
         PROVIDER_CUSTOM_FTP,
-    )
-
-    val DEFAULT_ADDONS = listOf(
-        AddonConfig(
-            id = "cinemeta",
-            name = "Cinemeta",
-            manifestUrl = "https://v3-cinemeta.strem.io/manifest.json",
-            enabled = true,
-            builtin = false,
-        ),
     )
 
     val DEFAULT_FTP_SERVERS = listOf(
