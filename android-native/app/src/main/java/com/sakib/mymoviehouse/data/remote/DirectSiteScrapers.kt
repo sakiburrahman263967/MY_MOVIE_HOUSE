@@ -196,7 +196,7 @@ object DirectSiteScrapers {
         val items = mutableListOf<Meta>()
         val parsedCount = articles.size
         val failedSelector = if (parsedCount == 0) "article" else ""
-        AppLogger.provider("PROVIDERS: Film1K url=$targetUrl status=$httpStatus size=$respSize items=$parsedCount failedSelector='$failedSelector'")
+        AppLogger.addon("PROVIDERS: Film1K url=$targetUrl status=$httpStatus size=$respSize items=$parsedCount failedSelector='$failedSelector'")
 
         for (art in articles) {
             val a = art.selectFirst("a[href]") ?: continue
@@ -261,7 +261,7 @@ object DirectSiteScrapers {
         val items = if (doc != null) parseAzNudeListDocument(doc) else mutableListOf()
         val parsedCount = items.size
         val failedSelector = if (parsedCount == 0) "a.link, .thumb, article" else ""
-        AppLogger.provider("PROVIDERS: AzNude url=$targetUrl status=$httpStatus size=$respSize items=$parsedCount failedSelector='$failedSelector'")
+        AppLogger.addon("PROVIDERS: AzNude url=$targetUrl status=$httpStatus size=$respSize items=$parsedCount failedSelector='$failedSelector'")
 
         // AZNude's /search.html renders results via client-side Google CSE; provide direct slug + letter browse fallback
         if (q.isNotBlank() && items.isEmpty()) {

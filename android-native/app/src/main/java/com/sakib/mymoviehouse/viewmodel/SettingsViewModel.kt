@@ -794,7 +794,7 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
             )
             val isProviderAdult = adultProviderKeywords.any { addonLower.contains(it) || catIdLower.contains(it) }
             val hasAdultGenre = cat.safeGenres.any { it.equals("Adult", true) || it.equals("XXX", true) || it.equals("18+", true) || it.equals("NSFW", true) || it.equals("Erotica", true) }
-            val hasAdultExtra = cat.safeExtra.any { e -> e.options.any { o -> o.equals("Adult", true) || o.equals("18+", true) || o.equals("XXX", true) } }
+            val hasAdultExtra = cat.safeExtra.any { e -> e.options.orEmpty().any { o -> o.equals("Adult", true) || o.equals("18+", true) || o.equals("XXX", true) } }
             return isProviderAdult || hasAdultGenre || hasAdultExtra
         }
     }
