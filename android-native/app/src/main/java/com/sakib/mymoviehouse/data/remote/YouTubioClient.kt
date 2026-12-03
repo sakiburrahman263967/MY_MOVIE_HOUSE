@@ -134,7 +134,9 @@ object YouTubioClient {
                     }
                 }
 
-                if (bestMeta == null || bestMeta.id.isNullOrBlank()) {
+                val currentBestMeta = bestMeta
+                val rawBestId = currentBestMeta?.id
+                if (currentBestMeta == null || rawBestId.isNullOrBlank()) {
                     AppLogger.trailer("YouTubio no matching trailer candidate for '$cleanTitle' catOk=$catSucceeded (${totalCatMs}ms)")
                     if (catSucceeded) {
                         PrefsStore.setTrailerCache(cacheKey, "NONE")
@@ -142,10 +144,13 @@ object YouTubioClient {
                     return@withTimeout null
                 }
 
-                val matchedId = bestMeta.id.trim()
-                val catalogYtId = if (matchedId.startsWith("yt_id:", ignoreCase = true)) {
-                    matchedId.substringAfter(":").trim().takeIf { it.isNotBlank() && !it.contains("::") }
-                } else null
+                val matchedId = rawBestId.trim()
+                val catalogYtId = when {
+                    matchedId.startsWith("yt_id:", ignoreCase = true) ->
+                        matchedId.substringAfter(":").trim().takeIf { it.isNotBlank() && !it.contains("::") }
+                    matchedId.matches(Regex("^[a-zA-Z0-9_-]{8,16}$")) -> matchedId
+                    else -> null
+                }
 
                 val encodedId = URLEncoder.encode(matchedId, StandardCharsets.UTF_8.name()).replace("+", "%20")
                 val streamUrl = "$baseUrl/stream/YouTube/$encodedId.json"
@@ -189,7 +194,7 @@ object YouTubioClient {
                     return@withTimeout null
                 }
 
-                val resolvedTitle = bestMeta.name ?: "$cleanTitle Official Trailer"
+                val resolvedTitle = currentBestMeta.name ?: "$cleanTitle Official Trailer"
                 val directStreamUrl = streams.firstNotNullOfOrNull { it.url?.takeIf { u -> u.startsWith("http") } }
 
                 PrefsStore.setTrailerCache(
@@ -213,7 +218,7 @@ object YouTubioClient {
         }
     }
 
-    private fun fetchCatalogCandidates(
+    private suspend fun fetchCatalogCandidates(
         baseUrl: String,
         query: String,
     ): Triple<Boolean, Long, List<YouTubioMetaItem>> {

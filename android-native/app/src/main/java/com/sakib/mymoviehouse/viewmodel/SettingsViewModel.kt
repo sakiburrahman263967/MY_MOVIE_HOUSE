@@ -524,6 +524,7 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
         _uiState.value = _uiState.value.copy(
             csMasterEnabled = res.masterEnabled ?: !_uiState.value.csMasterEnabled,
         )
+        refreshProviderSnapshot()
     }
 
     fun addCloudStreamRepo(url: String) {
@@ -533,11 +534,27 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
             _uiState.value = _uiState.value.copy(isSubmitting = true, statusMessage = null, isStatusError = false)
             try {
                 val res = repository.addCloudStreamRepo(clean)
-                val providers = repository.fetchUnifiedProviderResources()
+                val (providers, browseable) = coroutineScope {
+                    val p = async { repository.fetchUnifiedProviderResources() }
+                    val c = async {
+                        runCatching { repository.fetchAllCatalogDefinitions() }
+                            .getOrDefault(_uiState.value.allCatalogs)
+                            .filterNot { it.isSearchRequired }
+                            .distinctBy { it.catalogKey }
+                    }
+                    p.await() to c.await()
+                }
+                val effectiveKeys = if (PrefsStore.hasSavedHomeSections()) {
+                    PrefsStore.getEnabledHomeSections().toSet()
+                } else {
+                    browseable.filterNot { isAdultCatalogDef(it) }.take(12).map { it.catalogKey }.toSet()
+                }
                 _uiState.value = _uiState.value.copy(
                     isSubmitting = false,
                     csRepos = res.repos ?: repository.fetchCloudStreamRepos().repos,
                     providerResources = providers,
+                    allCatalogs = browseable,
+                    enabledSectionKeys = effectiveKeys,
                     statusMessage = "Added CloudStream Repo: ${res.repo?.name ?: "Repository"}",
                     isStatusError = false,
                 )

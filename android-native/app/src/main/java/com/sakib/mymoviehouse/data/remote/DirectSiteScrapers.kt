@@ -121,7 +121,10 @@ object DirectSiteScrapers {
         }
 
         if (searchQuery.isNotBlank()) {
-            return tmdbClient.search(searchQuery).filter { it.type == type || type.isBlank() }
+            val tmdbHits = tmdbClient.search(searchQuery).filter { it.type == type || type.isBlank() }
+            if (tmdbHits.isNotEmpty()) return tmdbHits
+            return StremioAddonManager.searchEnabledAddons(searchQuery)
+                .filter { it.type.equals(type, ignoreCase = true) || type.isBlank() }
         }
 
         val isTv = type == "series" || type == "tv"
@@ -153,7 +156,24 @@ object DirectSiteScrapers {
                 "sort_by=${sorts[pluginHash % sorts.size]}&vote_count.gte=100&page=$providerPage"
             }
         }
-        return tmdbClient.discoverForCloudStream(isTv = isTv, queryParams = querySuffix)
+        val tmdbResults = tmdbClient.discoverForCloudStream(isTv = isTv, queryParams = querySuffix)
+        if (tmdbResults.isNotEmpty()) return tmdbResults
+
+        // Zero-TMDB-key fallback: fetch staggered Cinemeta catalog items so added CloudStream catalogs populate on Home
+        val cType = if (isTv) "series" else "movie"
+        val skip = ((reqPage - 1) * 20) + ((pluginHash % 5) * 20)
+        val cinemetaItems = runCatching {
+            HttpClients.getJson<com.sakib.mymoviehouse.data.model.CatalogResponse>(
+                "https://v3-cinemeta.strem.io/catalog/$cType/top/skip=$skip.json"
+            )?.metas.orEmpty()
+        }.getOrDefault(emptyList())
+        return cinemetaItems.take(20).map { m ->
+            m.copy(
+                type = m.type.ifBlank { cType },
+                addonId = "cloudstream-${plugin.pluginKey}",
+                addonName = "[CloudStream] ${plugin.name}",
+            )
+        }
     }
 
     suspend fun scrapeFilm1kCatalog(

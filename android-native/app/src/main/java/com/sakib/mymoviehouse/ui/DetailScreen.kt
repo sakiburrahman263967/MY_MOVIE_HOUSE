@@ -642,7 +642,10 @@ fun DetailScreen(
                                     EpisodeGlassCard(
                                         episode = ep,
                                         selected = state.selectedEpisodeId == ep.id ||
-                                            state.selectedEpisodeLabel?.startsWith("S${ep.seasonNumber}E${ep.episodeNumber} ") == true,
+                                            state.selectedEpisodeLabel?.let { lbl ->
+                                                val prefix = "S${ep.seasonNumber}E${ep.episodeNumber}"
+                                                lbl == prefix || lbl.startsWith("$prefix ") || lbl.startsWith("$prefix •")
+                                            } == true,
                                         onClick = { viewModel.selectEpisode(ep) },
                                         onDownload = {
                                             val bestStream = DownloadEngine.pickBestSource(state.streams, PrefsStore.downloadQuality.value, PrefsStore.downloadAudio.value)
@@ -833,7 +836,10 @@ fun DetailScreen(
                                 seasonNumber = state.selectedSeason,
                                 episodeNumber = state.episodes.firstOrNull {
                                     it.id == state.selectedEpisodeId ||
-                                        state.selectedEpisodeLabel?.startsWith("S${it.seasonNumber}E${it.episodeNumber} ") == true
+                                        state.selectedEpisodeLabel?.let { lbl ->
+                                            val prefix = "S${it.seasonNumber}E${it.episodeNumber}"
+                                            lbl == prefix || lbl.startsWith("$prefix ") || lbl.startsWith("$prefix •")
+                                        } == true
                                 }?.episodeNumber,
                                 episodeLabel = state.selectedEpisodeLabel,
                             )
@@ -1126,7 +1132,10 @@ fun DetailScreen(
                     seasonNumber = state.selectedSeason,
                     episodeNumber = state.episodes.firstOrNull {
                         it.id == state.selectedEpisodeId ||
-                            state.selectedEpisodeLabel?.startsWith("S${it.seasonNumber}E${it.episodeNumber} ") == true
+                            state.selectedEpisodeLabel?.let { lbl ->
+                                val prefix = "S${it.seasonNumber}E${it.episodeNumber}"
+                                lbl == prefix || lbl.startsWith("$prefix ") || lbl.startsWith("$prefix •")
+                            } == true
                     }?.episodeNumber,
                     episodeLabel = state.selectedEpisodeLabel,
                 )

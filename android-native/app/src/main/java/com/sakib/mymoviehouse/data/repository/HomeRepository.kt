@@ -104,80 +104,104 @@ class HomeRepository {
         return HomeResponse(catalogs = rows, rows = rows)
     }
 
-    suspend fun fetchCatalogRows(): List<Catalog> {
-        // Always fetch catalogs directly from the enabled Stremio/Nuvio addons' manifests.
-        // Never requires a TMDB API key and never mixes unrelated default sources into Home.
-        return runCatching { StremioAddonManager.fetchAddonHomeCatalogs() }
-            .getOrDefault(emptyList())
-            .filter { it.safeItems.isNotEmpty() }
+    suspend fun fetchCatalogRows(): List<Catalog> = coroutineScope {
+        val stremioJob = async {
+            runCatching { StremioAddonManager.fetchAddonHomeCatalogs() }
+                .getOrDefault(emptyList())
+                .filter { it.safeItems.isNotEmpty() }
+        }
+        val customCsJob = async {
+            if (!LocalSourcesStore.isCloudStreamMasterEnabled()) return@async emptyList()
+            val repos = runCatching { fetchCloudStreamRepos().repos }.getOrDefault(emptyList())
+            val userRepoDefs = repos.filter { it.enabled && !it.builtin }
+                .flatMap { buildCatalogDefsForRepo(it) }
+                .filterNot { it.isAdult }
+                .take(8)
+            userRepoDefs.map { def ->
+                async {
+                    val items = runCatching {
+                        fetchCatalogItems(def.addonId.orEmpty(), def.type, def.id)
+                    }.getOrDefault(emptyList())
+                    def.copy(items = items)
+                }
+            }.awaitAll().filter { it.safeItems.isNotEmpty() }
+        }
+        (stremioJob.await() + customCsJob.await()).distinctBy { it.catalogKey }
     }
 
-    suspend fun fetchAllCatalogDefinitions(): List<Catalog> {
-        // Strictly return catalog definitions declared in the currently enabled Stremio/Nuvio addons' manifests.
-        return runCatching { StremioAddonManager.fetchCatalogDefinitions() }
-            .getOrDefault(emptyList())
-            .distinctBy { it.catalogKey }
+    suspend fun fetchAllCatalogDefinitions(): List<Catalog> = coroutineScope {
+        val stremioJob = async {
+            runCatching { StremioAddonManager.fetchCatalogDefinitions() }.getOrDefault(emptyList())
+        }
+        val csJob = async {
+            runCatching { fetchCloudStreamCatalogDefinitions() }.getOrDefault(emptyList())
+        }
+        (stremioJob.await() + csJob.await()).distinctBy { it.catalogKey }
     }
 
     suspend fun fetchCloudStreamCatalogDefinitions(): List<Catalog> = coroutineScope {
         if (!LocalSourcesStore.isCloudStreamMasterEnabled()) return@coroutineScope emptyList()
         val repos = runCatching { fetchCloudStreamRepos().repos }.getOrDefault(emptyList())
+        repos.filter { it.enabled }
+            .flatMap { buildCatalogDefsForRepo(it) }
+            .distinctBy { it.catalogKey }
+    }
+
+    private fun buildCatalogDefsForRepo(repo: CloudStreamRepo): List<Catalog> {
         val csCatalogDefs = mutableListOf<Catalog>()
-        for (repo in repos.filter { it.enabled }) {
-            for (plugin in repo.plugins.filter { it.enabled }) {
-                val pName = plugin.name
-                val lowerName = pName.lowercase()
-                val lowerRepo = repo.name.lowercase()
-                val isAdult = plugin.tvTypes.any { it.equals("NSFW", true) } ||
-                    Regex("(film1k|aznude|xnxx|xvideos|jav|cxxx|adult|porn|hentai|cam4|perverzija|desisins|eporner|xhamster)", RegexOption.IGNORE_CASE)
-                        .containsMatchIn("$lowerName $lowerRepo")
+        val lowerRepo = repo.name.lowercase()
+        val groupLabel = "[CloudStream] ${repo.name}"
+        for (plugin in repo.plugins.filter { it.enabled }) {
+            val pName = plugin.name
+            val lowerName = pName.lowercase()
+            val isAdult = plugin.tvTypes.any { it.equals("NSFW", true) } ||
+                Regex("(film1k|aznude|xnxx|xvideos|jav|cxxx|adult|porn|hentai|cam4|perverzija|desisins|eporner|xhamster)", RegexOption.IGNORE_CASE)
+                    .containsMatchIn("$lowerName $lowerRepo")
 
-                val supportsTv = !isAdult && plugin.tvTypes.any {
-                    it.equals("TvSeries", true) || it.equals("Anime", true) || it.equals("AsianDrama", true)
-                }
-                val supportsMovie = plugin.tvTypes.isEmpty() || plugin.tvTypes.any {
-                    it.equals("Movie", true) || it.equals("AnimeMovie", true) || it.equals("NSFW", true)
-                } || !supportsTv
+            val supportsTv = !isAdult && plugin.tvTypes.any {
+                it.equals("TvSeries", true) || it.equals("Anime", true) || it.equals("AsianDrama", true)
+            }
+            val supportsMovie = plugin.tvTypes.isEmpty() || plugin.tvTypes.any {
+                it.equals("Movie", true) || it.equals("AnimeMovie", true) || it.equals("NSFW", true)
+            } || !supportsTv
 
-                val genres = if (isAdult) listOf("Adult") else emptyList()
-                val groupLabel = "[CloudStream] ${repo.name}"
-                val addonId = "cloudstream-${plugin.pluginKey}"
+            val genres = if (isAdult) listOf("Adult") else emptyList()
+            val addonId = "cloudstream-${plugin.pluginKey}"
 
-                if (supportsMovie) {
-                    csCatalogDefs.add(
-                        Catalog(
-                            addonId = addonId,
-                            addonName = "[CloudStream] $pName",
-                            groupName = groupLabel,
-                            repoName = repo.name,
-                            pluginName = pName,
-                            sourceType = "cloudstream",
-                            id = "cs_${plugin.pluginKey}",
-                            type = "movie",
-                            name = if (isAdult) "$pName (18+)" else "$pName • Movies",
-                            genres = genres,
-                        )
+            if (supportsMovie) {
+                csCatalogDefs.add(
+                    Catalog(
+                        addonId = addonId,
+                        addonName = "[CloudStream] $pName",
+                        groupName = groupLabel,
+                        repoName = repo.name,
+                        pluginName = pName,
+                        sourceType = "cloudstream",
+                        id = "cs_${plugin.pluginKey}",
+                        type = "movie",
+                        name = if (isAdult) "$pName (18+)" else "$pName • Movies",
+                        genres = genres,
                     )
-                }
-                if (supportsTv) {
-                    csCatalogDefs.add(
-                        Catalog(
-                            addonId = addonId,
-                            addonName = "[CloudStream] $pName",
-                            groupName = groupLabel,
-                            repoName = repo.name,
-                            pluginName = pName,
-                            sourceType = "cloudstream",
-                            id = "cs_${plugin.pluginKey}_series",
-                            type = "series",
-                            name = "$pName • Series",
-                            genres = genres,
-                        )
+                )
+            }
+            if (supportsTv) {
+                csCatalogDefs.add(
+                    Catalog(
+                        addonId = addonId,
+                        addonName = "[CloudStream] $pName",
+                        groupName = groupLabel,
+                        repoName = repo.name,
+                        pluginName = pName,
+                        sourceType = "cloudstream",
+                        id = "cs_${plugin.pluginKey}_series",
+                        type = "series",
+                        name = "$pName • Series",
+                        genres = genres,
                     )
-                }
+                )
             }
         }
-        csCatalogDefs.distinctBy { it.catalogKey }
+        return csCatalogDefs
     }
 
     suspend fun fetchCatalogItems(
@@ -297,8 +321,17 @@ class HomeRepository {
                         cast = adMeta.safeCast.ifEmpty { tmdbMeta.safeCast },
                         genres = adMeta.safeGenres.ifEmpty { tmdbMeta.safeGenres },
                         director = adMeta.safeDirector.ifEmpty { tmdbMeta.safeDirector },
-                        seasons = (adMeta.safeSeasons + tmdbMeta.safeSeasons).distinctBy { it.seasonNumber },
-                        videos = (primaryVideos + secondaryVideos).distinctBy { "${it.season ?: 1}:${it.episode ?: it.number ?: 0}" },
+                        seasons = (adMeta.safeSeasons + tmdbMeta.safeSeasons)
+                            .sortedByDescending { it.episodeCount }
+                            .distinctBy { it.seasonNumber }
+                            .sortedWith(compareBy<Season> { if (it.seasonNumber > 0) 0 else 1 }.thenBy { it.seasonNumber }),
+                        videos = (primaryVideos + secondaryVideos)
+                            .sortedByDescending {
+                                (if (!it.title.isNullOrBlank() || !it.name.isNullOrBlank()) 2 else 0) +
+                                    (if (!it.thumbnail.isNullOrBlank()) 1 else 0)
+                            }
+                            .distinctBy { "${it.season ?: 1}:${it.episode ?: it.number ?: 0}" }
+                            .sortedWith(compareBy<com.sakib.mymoviehouse.data.model.Video> { it.season ?: 1 }.thenBy { it.episode ?: it.number ?: 0 }),
                         trailers = (adMeta.safeTrailers + tmdbMeta.safeTrailers)
                             .distinctBy { it.source?.trim().orEmpty() }
                             .filter { !it.source.isNullOrBlank() },
@@ -309,22 +342,29 @@ class HomeRepository {
             }
         }
 
-        if (merged != null) {
-            val isSeries = merged.type.equals("series", ignoreCase = true) || merged.type.equals("tv", ignoreCase = true)
-            val imdbCandidate = merged.imdbId?.takeIf { it.startsWith("tt", ignoreCase = true) }
-            if (isSeries && merged.safeVideos.isEmpty() && imdbCandidate != null && !imdbCandidate.equals(id.substringBefore(":"), ignoreCase = true)) {
+        val currentMerged = merged
+        if (currentMerged != null) {
+            val isSeries = currentMerged.type.equals("series", ignoreCase = true) || currentMerged.type.equals("tv", ignoreCase = true)
+            val distinctSeasonsCount = currentMerged.safeVideos.mapNotNull { it.season }.filter { it > 0 }.distinct().size
+            val imdbCandidate = currentMerged.imdbId?.takeIf { it.startsWith("tt", ignoreCase = true) }
+            if (isSeries && distinctSeasonsCount <= 1 && imdbCandidate != null && !imdbCandidate.equals(id.substringBefore(":"), ignoreCase = true)) {
                 val imdbAddonMeta = runCatching { StremioAddonManager.fetchMetaFromAddons("series", imdbCandidate) }.getOrNull()
                 if (imdbAddonMeta != null) {
-                    merged = merged.copy(
-                        poster = merged.poster?.takeIf { it.isNotBlank() } ?: imdbAddonMeta.poster,
-                        background = merged.background?.takeIf { it.isNotBlank() } ?: imdbAddonMeta.background,
-                        description = merged.description?.takeIf { it.isNotBlank() } ?: imdbAddonMeta.description,
-                        genres = merged.safeGenres.ifEmpty { imdbAddonMeta.safeGenres },
-                        cast = merged.safeCast.ifEmpty { imdbAddonMeta.safeCast },
-                        director = merged.safeDirector.ifEmpty { imdbAddonMeta.safeDirector },
-                        seasons = (imdbAddonMeta.safeSeasons + merged.safeSeasons).distinctBy { it.seasonNumber },
-                        videos = imdbAddonMeta.safeVideos.ifEmpty { merged.safeVideos },
-                        trailers = (merged.safeTrailers + imdbAddonMeta.safeTrailers)
+                    merged = currentMerged.copy(
+                        poster = currentMerged.poster?.takeIf { it.isNotBlank() } ?: imdbAddonMeta.poster,
+                        background = currentMerged.background?.takeIf { it.isNotBlank() } ?: imdbAddonMeta.background,
+                        description = currentMerged.description?.takeIf { it.isNotBlank() } ?: imdbAddonMeta.description,
+                        genres = currentMerged.safeGenres.ifEmpty { imdbAddonMeta.safeGenres },
+                        cast = currentMerged.safeCast.ifEmpty { imdbAddonMeta.safeCast },
+                        director = currentMerged.safeDirector.ifEmpty { imdbAddonMeta.safeDirector },
+                        seasons = (imdbAddonMeta.safeSeasons + currentMerged.safeSeasons)
+                            .sortedByDescending { it.episodeCount }
+                            .distinctBy { it.seasonNumber }
+                            .sortedWith(compareBy<Season> { if (it.seasonNumber > 0) 0 else 1 }.thenBy { it.seasonNumber }),
+                        videos = (imdbAddonMeta.safeVideos + currentMerged.safeVideos)
+                            .distinctBy { "${it.season ?: 1}:${it.episode ?: it.number ?: 0}" }
+                            .sortedWith(compareBy<com.sakib.mymoviehouse.data.model.Video> { it.season ?: 1 }.thenBy { it.episode ?: it.number ?: 0 }),
+                        trailers = (currentMerged.safeTrailers + imdbAddonMeta.safeTrailers)
                             .distinctBy { it.source?.trim().orEmpty() }
                             .filter { !it.source.isNullOrBlank() },
                     )
@@ -418,6 +458,29 @@ class HomeRepository {
                             name = v.title ?: v.name ?: "Episode $epNum",
                             overview = v.overview ?: "",
                             stillPath = v.thumbnail ?: addonMeta.poster,
+                            airDate = v.released?.take(10) ?: "",
+                        )
+                    }
+                    .distinctBy { it.episodeNumber }
+                    .sortedBy { it.episodeNumber }
+                if (seasonEps.isNotEmpty()) return seasonEps
+            }
+        }
+
+        for (candidate in candidateIds.filter { it.startsWith("tt", ignoreCase = true) }) {
+            val cinemetaMeta = runCatching { StremioAddonManager.fetchCinemetaMeta("series", candidate) }.getOrNull()
+            if (cinemetaMeta != null && cinemetaMeta.safeVideos.isNotEmpty()) {
+                val seasonEps = cinemetaMeta.safeVideos
+                    .filter { (it.season ?: 1) == seasonNumber }
+                    .mapIndexed { idx, v ->
+                        val epNum = v.episode ?: v.number ?: (idx + 1)
+                        Episode(
+                            id = v.id ?: "$candidate:$seasonNumber:$epNum",
+                            episodeNumber = epNum,
+                            seasonNumber = v.season ?: seasonNumber,
+                            name = v.title ?: v.name ?: "Episode $epNum",
+                            overview = v.overview ?: "",
+                            stillPath = v.thumbnail ?: cinemetaMeta.poster,
                             airDate = v.released?.take(10) ?: "",
                         )
                     }
@@ -535,6 +598,7 @@ class HomeRepository {
             else fetchWithTimeoutStatus(
                 id = "moviebox-tui",
                 name = "MovieBox Sources",
+                timeoutMs = 15_000L,
                 onAddonStatus = onAddonStatus,
                 onStreamsBatch = onStreamsBatch,
             ) {
@@ -636,14 +700,20 @@ class HomeRepository {
         }
 
         val cs3Deferred = async {
-            val loadedCount = CloudstreamPluginLoader.getLoadedPluginKeys().size
-            if (title.isNullOrBlank() || !LocalSourcesStore.isCloudStreamMasterEnabled() || loadedCount == 0) emptyList()
-            else fetchWithTimeoutStatus(
+            val csEnabled = LocalSourcesStore.isCloudStreamMasterEnabled()
+            val repos = if (csEnabled) LocalSourcesStore.getCloudStreamRepos() else emptyList()
+            val hasAnyEnabledCsPlugins = repos.any { r -> r.enabled && r.plugins.any { p -> p.enabled } }
+            val hasLoadedPlugins = CloudstreamPluginLoader.getLoadedPluginKeys().isNotEmpty()
+            if (title.isNullOrBlank() || !csEnabled || (!hasAnyEnabledCsPlugins && !hasLoadedPlugins)) {
+                emptyList()
+            } else fetchWithTimeoutStatus(
                 id = "cs3-dex",
                 name = "CloudStream (.cs3)",
+                timeoutMs = 15_000L,
                 onAddonStatus = onAddonStatus,
                 onStreamsBatch = onStreamsBatch,
             ) {
+                CloudstreamPluginLoader.ensureEnabledPluginsLoaded(repos)
                 CloudstreamPluginLoader.queryLoadedPlugins(
                     title = title,
                     isSeries = isSeries,
@@ -701,6 +771,7 @@ class HomeRepository {
             "moviebox-tui" -> if (title.isBlank()) emptyList() else fetchWithTimeoutStatus(
                 id = "moviebox-tui",
                 name = "MovieBox Sources",
+                timeoutMs = 15_000L,
                 onAddonStatus = onAddonStatus,
                 onStreamsBatch = onStreamsBatch,
             ) {
@@ -778,9 +849,11 @@ class HomeRepository {
             "cs3-dex" -> if (title.isBlank()) emptyList() else fetchWithTimeoutStatus(
                 id = "cs3-dex",
                 name = "CloudStream (.cs3)",
+                timeoutMs = 15_000L,
                 onAddonStatus = onAddonStatus,
                 onStreamsBatch = onStreamsBatch,
             ) {
+                CloudstreamPluginLoader.ensureEnabledPluginsLoaded(LocalSourcesStore.getCloudStreamRepos())
                 CloudstreamPluginLoader.queryLoadedPlugins(
                     title = title,
                     isSeries = isSeries,
@@ -1021,6 +1094,11 @@ class HomeRepository {
             current.add(repo)
             LocalSourcesStore.saveCloudStreamRepos(current)
         }
+        val newCatalogKeys = buildCatalogDefsForRepo(repo)
+            .filterNot { it.isAdult }
+            .map { it.catalogKey }
+        PrefsStore.appendHomeSectionsIfCustomized(newCatalogKeys)
+        AppLogger.addon("addCloudStreamRepo saved name=${repo.name}, plugins=${repo.plugins.size}, autoEnabledCatalogKeys=${newCatalogKeys.size}")
         return CloudStreamActionResponse(
             success = true,
             repo = repo,

@@ -191,7 +191,7 @@ fun YouTubeTrailerBackdrop(
                         }
                     }
 
-                    loadDataWithBaseURL("https://mymoviehouse.app/", html, "text/html", "UTF-8", null)
+                    loadDataWithBaseURL("https://www.youtube.com/", html, "text/html", "UTF-8", null)
                 }
             },
             update = { wv ->
@@ -305,7 +305,7 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
               iframe.id = 'fallbackFrame';
               iframe.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture');
               iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
-              iframe.src = 'https://www.youtube-nocookie.com/embed/$safeId?autoplay=1&mute=' + mFlag + '&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&enablejsapi=1&origin=https%3A%2F%2Fmymoviehouse.app';
+              iframe.src = 'https://www.youtube.com/embed/$safeId?autoplay=1&mute=' + mFlag + '&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&enablejsapi=1&origin=https%3A%2F%2Fwww.youtube.com';
               var fallbackTimer = setTimeout(function() {
                 if (window.TrailerBridge) { window.TrailerBridge.onTrailerEvent('fallbackActive'); }
               }, 2500);
@@ -342,7 +342,7 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
                   playsinline: 1,
                   rel: 0,
                   mute: startMuted,
-                  origin: 'https://mymoviehouse.app'
+                  origin: 'https://www.youtube.com'
                 },
                 events: {
                   onReady: function(e) {

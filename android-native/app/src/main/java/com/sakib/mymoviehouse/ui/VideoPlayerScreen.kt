@@ -1,5 +1,6 @@
 package com.sakib.mymoviehouse.ui
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
@@ -17,6 +18,11 @@ import android.util.Rational
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
@@ -94,6 +100,7 @@ import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -158,14 +165,16 @@ import com.sakib.mymoviehouse.R
 import com.sakib.mymoviehouse.data.local.LocalCloudstreamProxy
 import com.sakib.mymoviehouse.data.local.PrefsStore
 import com.sakib.mymoviehouse.data.model.AddonScanStatus
+import com.sakib.mymoviehouse.data.model.Episode
 import com.sakib.mymoviehouse.data.model.IptvChannel
+import com.sakib.mymoviehouse.data.model.Meta
+import com.sakib.mymoviehouse.data.model.Season
 import com.sakib.mymoviehouse.data.model.SubtitleTrack
 import com.sakib.mymoviehouse.data.model.WatchProgress
 import com.sakib.mymoviehouse.data.remote.HttpClients
 import com.sakib.mymoviehouse.data.remote.ResolvedStream
 import com.sakib.mymoviehouse.data.remote.StreamUrlResolver
 import com.sakib.mymoviehouse.data.repository.HomeRepository
-import com.sakib.mymoviehouse.ui.components.ResourceStreamsBox
 import com.sakib.mymoviehouse.ui.player.AudioEffectsHelper
 import com.sakib.mymoviehouse.ui.player.PlayerSettingsSidePanel
 import com.sakib.mymoviehouse.ui.player.PlayerSettingsTab
@@ -203,6 +212,7 @@ private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
  * - Live GPU TextureView shader/ColorMatrix effects (Presets + Brightness/Contrast/Saturation/Gamma/Hue/Sharpness)
  * - Real Audio DSP: 0-200% Boost, +11dB Bass Boost + Limiter, 8D Rotating Stereo Pan, Big Cinema Hall Reverb + Virtualizer
  */
+@SuppressLint("SetJavaScriptEnabled")
 @OptIn(UnstableApi::class)
 @kotlin.OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -215,6 +225,7 @@ fun VideoPlayerScreen(
     allStreams: List<ResolvedStream> = emptyList(),
     title: String = "My Movie House",
     preferLibVlcInitially: Boolean = false,
+    isEmbedStream: Boolean = false,
     isLiveTv: Boolean = false,
     mediaId: String? = null,
     mediaType: String = "movie",
@@ -234,6 +245,15 @@ fun VideoPlayerScreen(
     val density = LocalDensity.current
 
     val homeRepository = remember { HomeRepository() }
+    val baseSeriesId = remember(mediaId) { extractBaseSeriesId(mediaId) }
+    val initialTargetId = remember(mediaId, mediaType, episodeLabel) {
+        computeEpisodeTargetId(mediaId, mediaType, episodeLabel)
+    }
+
+    var currentStreamTargetId by remember(initialTargetId) { mutableStateOf(initialTargetId) }
+    var currentTitle by remember(title) { mutableStateOf(title) }
+    var currentEpisodeLabel by remember(episodeLabel) { mutableStateOf(episodeLabel) }
+
     var liveRawStreams by remember(allStreams, mediaId) { mutableStateOf(allStreams) }
     var activeStreamUrl by remember(streamUrl) { mutableStateOf(streamUrl) }
     var activeRawUrl by remember(rawUrl, streamUrl) { mutableStateOf(rawUrl) }
@@ -248,19 +268,26 @@ fun VideoPlayerScreen(
     val initialStreamObj = remember(streamUrl, allStreams) {
         allStreams.firstOrNull { it.playableUrl == streamUrl }
     }
+    var activeIsEmbed by remember(streamUrl, isEmbedStream, initialStreamObj) {
+        mutableStateOf(isEmbedStream || initialStreamObj?.isEmbed == true)
+    }
+    var embedLoadProgress by remember(activeStreamUrl, activeIsEmbed) { mutableIntStateOf(0) }
 
     var playerAddonStatuses by remember(mediaId) { mutableStateOf<List<AddonScanStatus>>(emptyList()) }
     var isScanningResources by remember(mediaId) { mutableStateOf(false) }
     var hasManualChoice by remember(mediaId, streamUrl) {
         mutableStateOf(streamUrl != DUMMY_VIDEO_URL && streamUrl.isNotBlank())
     }
-    var resourcesBoxExpanded by remember(mediaId) { mutableStateOf(true) }
-    var resourcesBoxManualOpen by remember(mediaId) { mutableStateOf(false) }
+    var manualPanelTouched by remember(mediaId) { mutableStateOf(false) }
     var resourceReloadNonce by remember { mutableIntStateOf(0) }
 
-    var activeServerLabel by remember(initialStreamObj, isLiveTv) {
+    var activeServerLabel by remember(initialStreamObj, isLiveTv, activeIsEmbed) {
         mutableStateOf(
-            initialStreamObj?.serverLabel ?: if (isLiveTv) "Live TV" else "Direct Stream"
+            initialStreamObj?.serverLabel ?: when {
+                isLiveTv -> "Live TV"
+                activeIsEmbed -> "Web Embed"
+                else -> "Direct Stream"
+            }
         )
     }
     var activeQualityBadge by remember(initialStreamObj) { mutableStateOf(initialStreamObj?.qualityBadge ?: "HD") }
@@ -269,7 +296,7 @@ fun VideoPlayerScreen(
     var reloadNonce by remember { mutableIntStateOf(0) }
     var resumeAnchorMs by remember(streamUrl) { mutableLongStateOf(resumePositionMs) }
 
-    val externalSubtitles = remember(subtitlesJson) { parseSubtitlesJson(subtitlesJson) }
+    var externalSubtitles by remember(subtitlesJson) { mutableStateOf(parseSubtitlesJson(subtitlesJson)) }
     val initialPreferVlc = remember(activeStreamUrl, preferLibVlcInitially, initialStreamObj) {
         initialStreamObj?.preferLibVlc ?: (
             preferLibVlcInitially ||
@@ -284,13 +311,29 @@ fun VideoPlayerScreen(
     var isFullscreen by remember(streamUrl) { mutableStateOf(true) }
     var controlsVisible by remember { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(true) }
-    var isBuffering by remember { mutableStateOf(true) }
-    var playbackError by remember(activeStreamUrl, useLibVlc, reloadNonce) { mutableStateOf<String?>(null) }
+    var isBuffering by remember { mutableStateOf(!activeIsEmbed) }
+    var playbackError by remember(activeStreamUrl, useLibVlc, activeIsEmbed, reloadNonce) { mutableStateOf<String?>(null) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var positionMs by remember { mutableLongStateOf(resumePositionMs) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPositionMs by remember { mutableLongStateOf(0L) }
     var showRemaining by remember { mutableStateOf(false) }
+
+    // Series metadata, seasons & episodes for in-player Episodes drawer + Next Episode
+    var seriesMeta by remember(baseSeriesId) { mutableStateOf<Meta?>(null) }
+    var seriesSeasons by remember(baseSeriesId) { mutableStateOf<List<Season>>(emptyList()) }
+    var selectedPlayerSeason by remember(baseSeriesId, episodeLabel) {
+        mutableIntStateOf(parseSeasonFromLabel(episodeLabel) ?: parseSeasonFromId(mediaId) ?: 1)
+    }
+    var seriesEpisodes by remember(baseSeriesId) { mutableStateOf<List<Episode>>(emptyList()) }
+    var isLoadingEpisodes by remember(baseSeriesId) { mutableStateOf(false) }
+    val isSeries = !isLiveTv && (
+        mediaType.equals("series", ignoreCase = true) ||
+            mediaType.equals("tv", ignoreCase = true) ||
+            !currentEpisodeLabel.isNullOrBlank() ||
+            seriesSeasons.isNotEmpty() ||
+            seriesEpisodes.isNotEmpty()
+        )
 
     // UI2 Right-side Settings Panel & Anchored Volume Popup state
     var showSettingsPanel by remember { mutableStateOf(false) }
@@ -353,6 +396,7 @@ fun VideoPlayerScreen(
             "vp_sub_cc" to PrefsStore.isSectionExpanded("vp_sub_cc", true),
             "vp_sub_style_sync" to PrefsStore.isSectionExpanded("vp_sub_style_sync", false),
             "vp_sub_tracks" to PrefsStore.isSectionExpanded("vp_sub_tracks", false),
+            "vp_ep_list" to PrefsStore.isSectionExpanded("vp_ep_list", true),
             "vp_server_list" to PrefsStore.isSectionExpanded("vp_server_list", true),
             "vp_engine_switch" to PrefsStore.isSectionExpanded("vp_engine_switch", false),
         )
@@ -429,8 +473,8 @@ fun VideoPlayerScreen(
     }
 
     // ─── Engine 1: LibVLC (Hardware MKV/AC3/HEVC/DTS/FTP/Emby) ───
-    val vlcHolder = remember(vlcPlayableUrl, useLibVlc, reloadNonce) {
-        if (!useLibVlc) null
+    val vlcHolder = remember(vlcPlayableUrl, useLibVlc, activeIsEmbed, reloadNonce) {
+        if (activeIsEmbed || !useLibVlc || activeStreamUrl == DUMMY_VIDEO_URL || activeStreamUrl.isBlank()) null
         else {
             val options = arrayListOf(
                 "--aout=opensles",
@@ -458,8 +502,8 @@ fun VideoPlayerScreen(
     val exoAudioProcessor = remember { PotExoAudioProcessor() }
     val exoAudioFxHolder = remember { AudioEffectsHelper.ExoAudioFxSessionHolder() }
 
-    val exoPlayer = remember(activeStreamUrl, useLibVlc, activeHeaders, externalSubtitles, reloadNonce) {
-        if (useLibVlc) null
+    val exoPlayer = remember(activeStreamUrl, useLibVlc, activeIsEmbed, activeHeaders, externalSubtitles, reloadNonce) {
+        if (activeIsEmbed || useLibVlc || activeStreamUrl == DUMMY_VIDEO_URL || activeStreamUrl.isBlank()) null
         else {
             val ua = activeHeaders["User-Agent"] ?: activeHeaders["user-agent"] ?: "MyMovieHouse-Android/2.0 (ExoPlayer)"
             val cleanHeaders = activeHeaders.toMutableMap().apply {
@@ -739,30 +783,205 @@ fun VideoPlayerScreen(
         activeServerLabel = target.serverLabel
         activeQualityBadge = target.qualityBadge
         activeSizeBadge = target.sizeBadge
-        useLibVlc = target.preferLibVlc
+        activeIsEmbed = target.isEmbed
+        if (!target.isEmbed) {
+            useLibVlc = target.preferLibVlc
+        }
         playbackError = null
-        isBuffering = true
+        isBuffering = !target.isEmbed
         reloadNonce++
-        showOsd("Server: ${target.serverLabel} (${target.qualityBadge})")
+        if (!manualPanelTouched && showSettingsPanel && settingsTab == PlayerSettingsTab.SERVERS) {
+            showSettingsPanel = false
+        }
+        showOsd(
+            if (target.isEmbed) "Web Embed: ${target.serverLabel}"
+            else "Server: ${target.serverLabel} (${target.qualityBadge})"
+        )
     }
 
     val switchToStream: (ResolvedStream) -> Unit = { target ->
         applySelectedStream(target, true)
     }
 
-    // Parallel live resources scan when entering player without streams or on Refresh
-    LaunchedEffect(mediaId, mediaType, isLiveTv, resourceReloadNonce) {
-        if (!isLiveTv && !mediaId.isNullOrBlank() && (allStreams.isEmpty() || resourceReloadNonce > 0)) {
+    // Open Servers drawer ONLY on entry when no playable stream was provided yet
+    LaunchedEffect(mediaId, isLiveTv) {
+        if (!isLiveTv && activeStreamUrl == DUMMY_VIDEO_URL && !activeIsEmbed) {
+            settingsTab = PlayerSettingsTab.SERVERS
+            showSettingsPanel = true
+        }
+    }
+
+    // Load Series Metadata & Seasons for in-player Episodes drawer
+    LaunchedEffect(baseSeriesId, isLiveTv, mediaType, episodeLabel) {
+        val wantSeries = !isLiveTv && !baseSeriesId.isNullOrBlank() && (
+            mediaType.equals("series", ignoreCase = true) ||
+                mediaType.equals("tv", ignoreCase = true) ||
+                !episodeLabel.isNullOrBlank()
+            )
+        if (wantSeries && baseSeriesId != null) {
+            val loaded = runCatching { homeRepository.fetchMeta("series", baseSeriesId) }.getOrNull()
+            if (loaded != null) {
+                seriesMeta = loaded
+                val explicitSeasons = loaded.safeSeasons
+                    .filter { it.seasonNumber > 0 }
+                    .distinctBy { it.seasonNumber }
+                    .sortedBy { it.seasonNumber }
+                val derivedSeasons = if (explicitSeasons.isNotEmpty()) explicitSeasons else {
+                    loaded.safeVideos
+                        .mapNotNull { it.season }
+                        .filter { it > 0 }
+                        .distinct()
+                        .sorted()
+                        .map { s -> Season(seasonNumber = s, name = "Season $s") }
+                }
+                seriesSeasons = derivedSeasons
+                val parsedCurSeason = parseSeasonFromLabel(currentEpisodeLabel)
+                    ?: parseSeasonFromId(currentStreamTargetId)
+                if (parsedCurSeason != null && (derivedSeasons.isEmpty() || derivedSeasons.any { it.seasonNumber == parsedCurSeason })) {
+                    selectedPlayerSeason = parsedCurSeason
+                } else if (derivedSeasons.isNotEmpty() && derivedSeasons.none { it.seasonNumber == selectedPlayerSeason }) {
+                    selectedPlayerSeason = derivedSeasons.first().seasonNumber
+                }
+            }
+        }
+    }
+
+    // Load Episodes for selected season in player drawer
+    LaunchedEffect(baseSeriesId, selectedPlayerSeason, seriesMeta, isSeries) {
+        if (isSeries && !baseSeriesId.isNullOrBlank()) {
+            val metaSnapshot = seriesMeta
+            val localEps = metaSnapshot?.safeVideos
+                ?.filter { (it.season ?: 1) == selectedPlayerSeason }
+                ?.mapIndexed { idx, v ->
+                    val epNum = v.episode ?: v.number ?: (idx + 1)
+                    val sBase = metaSnapshot.imdbId?.takeIf { it.startsWith("tt", ignoreCase = true) }
+                        ?: metaSnapshot.id.ifBlank { baseSeriesId }
+                    Episode(
+                        id = v.id?.takeIf { it.isNotBlank() } ?: "$sBase:$selectedPlayerSeason:$epNum",
+                        episodeNumber = epNum,
+                        seasonNumber = v.season ?: selectedPlayerSeason,
+                        name = v.title?.takeIf { it.isNotBlank() }
+                            ?: v.name?.takeIf { it.isNotBlank() }
+                            ?: "Episode $epNum",
+                        overview = v.overview ?: "",
+                        stillPath = v.thumbnail ?: metaSnapshot.poster,
+                        airDate = v.released?.take(10) ?: "",
+                    )
+                }
+                ?.distinctBy { it.episodeNumber }
+                ?.sortedBy { it.episodeNumber }
+                .orEmpty()
+
+            if (localEps.isNotEmpty()) {
+                seriesEpisodes = localEps
+                isLoadingEpisodes = false
+            } else {
+                isLoadingEpisodes = true
+                val fetched = runCatching {
+                    homeRepository.fetchSeasonEpisodes(
+                        id = baseSeriesId,
+                        seasonNumber = selectedPlayerSeason,
+                        imdbId = metaSnapshot?.imdbId,
+                    )
+                }.getOrDefault(emptyList())
+                seriesEpisodes = fetched
+                isLoadingEpisodes = false
+            }
+        }
+    }
+
+    val nextEpisode = remember(seriesEpisodes, currentEpisodeLabel, currentStreamTargetId) {
+        if (seriesEpisodes.isEmpty()) null
+        else {
+            val lbl = currentEpisodeLabel
+            val curEpNum = parseEpisodeFromId(currentStreamTargetId)
+            val idx = seriesEpisodes.indexOfFirst { ep ->
+                val prefix = "S${ep.seasonNumber}E${ep.episodeNumber}"
+                (lbl != null && (lbl == prefix || lbl.startsWith("$prefix ") || lbl.startsWith("$prefix •"))) ||
+                    (lbl == null && curEpNum != null && ep.episodeNumber == curEpNum && ep.seasonNumber == selectedPlayerSeason)
+            }
+            when {
+                idx >= 0 && idx + 1 < seriesEpisodes.size -> seriesEpisodes[idx + 1]
+                idx < 0 && lbl == null && seriesEpisodes.size > 1 -> seriesEpisodes[1]
+                else -> null
+            }
+        }
+    }
+
+    val switchToEpisode: (Episode) -> Unit = { ep ->
+        val baseId = baseSeriesId ?: currentStreamTargetId.orEmpty()
+        if (baseId.isNotBlank()) {
+            saveVodProgressIfEligible(
+                isLiveTv = isLiveTv,
+                mediaId = baseId,
+                mediaType = mediaType,
+                title = currentTitle,
+                posterUrl = posterUrl,
+                backdropUrl = backdropUrl,
+                streamUrl = activeStreamUrl,
+                rawUrl = activeRawUrl,
+                preferLibVlc = useLibVlc,
+                headersJson = if (activeHeaders.isEmpty()) "" else Gson().toJson(activeHeaders),
+                episodeLabel = currentEpisodeLabel,
+                positionMs = positionMs,
+                durationMs = durationMs,
+            )
+            val streamBase = seriesMeta?.imdbId?.takeIf { it.startsWith("tt", ignoreCase = true) }
+                ?: seriesMeta?.id?.ifBlank { baseId }
+                ?: baseId
+            val nextTargetId = "$streamBase:${ep.seasonNumber}:${ep.episodeNumber}"
+            val epLabelText = "S${ep.seasonNumber}E${ep.episodeNumber} • ${ep.name.ifBlank { "Episode ${ep.episodeNumber}" }}"
+            val seriesName = seriesMeta?.displayTitle?.takeIf { it != "Untitled" }
+                ?: currentTitle.substringBefore(" • ").ifBlank { currentTitle }
+
+            currentTitle = "$seriesName • $epLabelText"
+            currentEpisodeLabel = epLabelText
+            selectedPlayerSeason = ep.seasonNumber
+            liveRawStreams = emptyList()
+            playerAddonStatuses = emptyList()
+            hasManualChoice = false
+            activeIsEmbed = false
+            activeStreamUrl = DUMMY_VIDEO_URL
+            activeRawUrl = DUMMY_VIDEO_URL
+            activeHeaders = emptyMap()
+            activeServerLabel = "Loading S${ep.seasonNumber}E${ep.episodeNumber}..."
+            playbackError = null
+            isBuffering = true
+            positionMs = 0L
+            durationMs = 0L
+            resumeAnchorMs = 0L
+            selectedExternalSubUrl = null
+            customCues = emptyList()
+            customSubLabel = null
+            manualPanelTouched = false
+            currentStreamTargetId = nextTargetId
+            resourceReloadNonce++
+            showOsd("Loading S${ep.seasonNumber}E${ep.episodeNumber}...")
+
+            coroutineScope.launch {
+                val subs = runCatching {
+                    homeRepository.fetchSubtitles("series", nextTargetId, seriesMeta)
+                }.getOrDefault(emptyList())
+                if (subs.isNotEmpty()) {
+                    externalSubtitles = subs
+                }
+            }
+        }
+    }
+
+    // Parallel live resources scan when entering player without streams, on Refresh, or on Episode Switch
+    LaunchedEffect(currentStreamTargetId, mediaType, isLiveTv, resourceReloadNonce) {
+        val targetId = currentStreamTargetId
+        if (!isLiveTv && !targetId.isNullOrBlank() && (allStreams.isEmpty() || targetId != initialTargetId || resourceReloadNonce > 0)) {
             isScanningResources = true
-            resourcesBoxExpanded = true
             val batchMutex = Mutex()
             val accumulated = liveRawStreams.toMutableList()
             val statuses = mutableListOf<AddonScanStatus>()
             runCatching {
                 homeRepository.fetchStreamsStreaming(
                     type = mediaType,
-                    id = mediaId,
-                    meta = null,
+                    id = targetId,
+                    meta = seriesMeta,
                     onStreamsBatch = { batch ->
                         val resolvedBatch = batch.mapNotNull { StreamUrlResolver.resolve(it) }
                         if (resolvedBatch.isNotEmpty()) {
@@ -793,11 +1012,16 @@ fun VideoPlayerScreen(
                 )
             }
             isScanningResources = false
+            if (activeStreamUrl == DUMMY_VIDEO_URL && !activeIsEmbed) {
+                isBuffering = false
+                settingsTab = PlayerSettingsTab.SERVERS
+                showSettingsPanel = true
+            }
         }
     }
 
     val retryFailedPlayerSource: (String) -> Unit = { sourceId ->
-        val id = mediaId
+        val id = currentStreamTargetId ?: mediaId
         if (!isLiveTv && !id.isNullOrBlank()) {
             coroutineScope.launch {
                 val mutex = Mutex()
@@ -808,7 +1032,7 @@ fun VideoPlayerScreen(
                         sourceId = sourceId,
                         type = mediaType,
                         id = id,
-                        meta = null,
+                        meta = seriesMeta,
                         onStreamsBatch = { batch ->
                             val resolved = batch.mapNotNull { StreamUrlResolver.resolve(it) }
                             if (resolved.isNotEmpty()) {
@@ -831,16 +1055,6 @@ fun VideoPlayerScreen(
                         },
                     )
                 }
-            }
-        }
-    }
-
-    // Auto-collapse Resources box once smooth playback starts (unless manually opened)
-    LaunchedEffect(isBuffering, isPlaying, isScanningResources, activeStreamUrl, playbackError) {
-        if (!isLiveTv && activeStreamUrl != DUMMY_VIDEO_URL && !isBuffering && isPlaying && playbackError == null && !isScanningResources) {
-            delay(650)
-            if (!resourcesBoxManualOpen) {
-                resourcesBoxExpanded = false
             }
         }
     }
@@ -961,16 +1175,16 @@ fun VideoPlayerScreen(
                 val curDur = mp.length.coerceAtLeast(durationMs)
                 saveVodProgressIfEligible(
                     isLiveTv = isLiveTv,
-                    mediaId = mediaId,
+                    mediaId = baseSeriesId ?: mediaId,
                     mediaType = mediaType,
-                    title = title,
+                    title = currentTitle,
                     posterUrl = posterUrl,
                     backdropUrl = backdropUrl,
                     streamUrl = activeStreamUrl,
                     rawUrl = activeRawUrl,
                     preferLibVlc = true,
                     headersJson = if (activeHeaders.isEmpty()) "" else Gson().toJson(activeHeaders),
-                    episodeLabel = episodeLabel,
+                    episodeLabel = currentEpisodeLabel,
                     positionMs = curPos,
                     durationMs = curDur,
                 )
@@ -1025,16 +1239,16 @@ fun VideoPlayerScreen(
                 val curDur = exo.duration.coerceAtLeast(0L)
                 saveVodProgressIfEligible(
                     isLiveTv = isLiveTv,
-                    mediaId = mediaId,
+                    mediaId = baseSeriesId ?: mediaId,
                     mediaType = mediaType,
-                    title = title,
+                    title = currentTitle,
                     posterUrl = posterUrl,
                     backdropUrl = backdropUrl,
                     streamUrl = activeStreamUrl,
                     rawUrl = activeRawUrl,
                     preferLibVlc = false,
                     headersJson = if (activeHeaders.isEmpty()) "" else Gson().toJson(activeHeaders),
-                    episodeLabel = episodeLabel,
+                    episodeLabel = currentEpisodeLabel,
                     positionMs = curPos,
                     durationMs = curDur,
                 )
@@ -1079,16 +1293,16 @@ fun VideoPlayerScreen(
             if (tick % 12 == 0) {
                 saveVodProgressIfEligible(
                     isLiveTv = isLiveTv,
-                    mediaId = mediaId,
+                    mediaId = baseSeriesId ?: mediaId,
                     mediaType = mediaType,
-                    title = title,
+                    title = currentTitle,
                     posterUrl = posterUrl,
                     backdropUrl = backdropUrl,
                     streamUrl = activeStreamUrl,
                     rawUrl = activeRawUrl,
                     preferLibVlc = useLibVlc,
                     headersJson = if (activeHeaders.isEmpty()) "" else Gson().toJson(activeHeaders),
-                    episodeLabel = episodeLabel,
+                    episodeLabel = currentEpisodeLabel,
                     positionMs = positionMs,
                     durationMs = durationMs,
                 )
@@ -1097,14 +1311,13 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Auto-hide controls after 3.6s — NEVER auto-hides while panel, popup, resources box, or compare is active
+    // Auto-hide controls after 3.6s — NEVER auto-hides while panel, popup, or compare is active
     LaunchedEffect(
         controlsVisible,
         isPlaying,
         isScrubbing,
         showSettingsPanel,
         volumePopupOpen,
-        resourcesBoxManualOpen,
         isComparing,
         overlayPopup,
     ) {
@@ -1113,7 +1326,6 @@ fun VideoPlayerScreen(
             !isScrubbing &&
             !showSettingsPanel &&
             !volumePopupOpen &&
-            !resourcesBoxManualOpen &&
             !isComparing &&
             overlayPopup == PlayerOverlayPopup.NONE
         ) {
@@ -1192,6 +1404,7 @@ fun VideoPlayerScreen(
     val isInPip = activity?.isInPictureInPictureMode == true
 
     val openSettingsAt: (PlayerSettingsTab) -> Unit = { targetTab ->
+        manualPanelTouched = true
         settingsTab = targetTab
         volumePopupOpen = false
         showSettingsPanel = true
@@ -1206,152 +1419,319 @@ fun VideoPlayerScreen(
         val totalWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val totalHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
 
-        // ─── Gesture Layer + Video Surfaces (100% unobstructed fullscreen) ───
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(isLiveTv, durationMs, useLibVlc, vlcHolder, exoPlayer, volumePopupOpen, showSettingsPanel) {
-                    detectTapGestures(
-                        onTap = {
-                            when {
-                                volumePopupOpen -> volumePopupOpen = false
-                                showSettingsPanel -> showSettingsPanel = false
-                                else -> controlsVisible = !controlsVisible
+        // ─── Gesture Layer + Video / Unified Web Embed Surface ───
+        if (activeIsEmbed) {
+            Column(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(PlayerDesignTokens.Surface.copy(alpha = 0.94f))
+                        .statusBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OverlayRoundIconButton(
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        size = 42.dp,
+                        iconSize = 20.dp,
+                        onClick = onBack,
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = currentTitle,
+                            color = PlayerDesignTokens.TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "Web Embed • $activeServerLabel",
+                            color = PlayerDesignTokens.Amber,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (isSeries) {
+                        Surface(
+                            onClick = { openSettingsAt(PlayerSettingsTab.EPISODES) },
+                            shape = RoundedCornerShape(PlayerDesignTokens.RadiusChip),
+                            color = PlayerDesignTokens.SurfaceElevated,
+                            border = BorderStroke(1.dp, PlayerDesignTokens.Border),
+                            modifier = Modifier.height(38.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 11.dp)) {
+                                Text("Episodes", color = PlayerDesignTokens.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    if (sortedStreams.isNotEmpty()) {
+                        Surface(
+                            onClick = { openSettingsAt(PlayerSettingsTab.SERVERS) },
+                            shape = RoundedCornerShape(PlayerDesignTokens.RadiusChip),
+                            color = PlayerDesignTokens.TranslucentRound,
+                            border = BorderStroke(1.dp, PlayerDesignTokens.Amber),
+                            modifier = Modifier.height(38.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 11.dp)) {
+                                Text("Server (${sortedStreams.size})", color = PlayerDesignTokens.Amber, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    OverlayRoundIconButton(
+                        icon = Icons.Filled.OpenInNew,
+                        contentDescription = "Open Externally",
+                        size = 42.dp,
+                        iconSize = 19.dp,
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(activeStreamUrl)))
                             }
                         },
-                        onDoubleTap = { offset ->
-                            if (isLiveTv) {
-                                togglePlayPause()
-                            } else {
-                                val relX = offset.x / totalWidthPx
+                    )
+                    OverlayRoundIconButton(
+                        icon = Icons.Filled.Settings,
+                        contentDescription = "Settings",
+                        size = 42.dp,
+                        iconSize = 19.dp,
+                        tint = PlayerDesignTokens.Amber,
+                        containerColor = PlayerDesignTokens.AmberTint,
+                        borderColor = PlayerDesignTokens.Amber.copy(alpha = 0.7f),
+                        onClick = { openSettingsAt(PlayerSettingsTab.SERVERS) },
+                    )
+                }
+
+                if (embedLoadProgress in 1..99) {
+                    LinearProgressIndicator(
+                        progress = { embedLoadProgress / 100f },
+                        color = PlayerDesignTokens.Amber,
+                        trackColor = Color.White.copy(alpha = 0.15f),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    AndroidView(
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                )
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.mediaPlaybackRequiresUserGesture = false
+                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                settings.setSupportMultipleWindows(false)
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                        embedLoadProgress = newProgress
+                                    }
+                                }
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                    ): Boolean {
+                                        val target = request?.url?.toString().orEmpty()
+                                        return !(target.startsWith("http://") || target.startsWith("https://"))
+                                    }
+                                }
+                                if (activeHeaders.isNotEmpty()) {
+                                    loadUrl(activeStreamUrl, activeHeaders)
+                                } else {
+                                    loadUrl(activeStreamUrl)
+                                }
+                            }
+                        },
+                        update = { webView ->
+                            if (webView.url != activeStreamUrl && activeStreamUrl.startsWith("http", ignoreCase = true)) {
+                                if (activeHeaders.isNotEmpty()) {
+                                    webView.loadUrl(activeStreamUrl, activeHeaders)
+                                } else {
+                                    webView.loadUrl(activeStreamUrl)
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(isLiveTv, durationMs, useLibVlc, vlcHolder, exoPlayer, volumePopupOpen, showSettingsPanel) {
+                        detectTapGestures(
+                            onTap = {
                                 when {
-                                    relX < 0.36f -> {
-                                        seekToMs((positionMs - 10_000L).coerceAtLeast(0L))
-                                        seekPulseText = "-10s"
-                                        seekPulseNonce++
+                                    volumePopupOpen -> volumePopupOpen = false
+                                    showSettingsPanel -> showSettingsPanel = false
+                                    else -> controlsVisible = !controlsVisible
+                                }
+                            },
+                            onDoubleTap = { offset ->
+                                if (isLiveTv) {
+                                    togglePlayPause()
+                                } else {
+                                    val relX = offset.x / totalWidthPx
+                                    when {
+                                        relX < 0.36f -> {
+                                            seekToMs((positionMs - 10_000L).coerceAtLeast(0L))
+                                            seekPulseText = "-10s"
+                                            seekPulseNonce++
+                                        }
+                                        relX > 0.64f -> {
+                                            val maxDur = if (durationMs > 0L) durationMs else Long.MAX_VALUE
+                                            seekToMs((positionMs + 10_000L).coerceAtMost(maxDur))
+                                            seekPulseText = "+10s"
+                                            seekPulseNonce++
+                                        }
+                                        else -> {
+                                            togglePlayPause()
+                                        }
                                     }
-                                    relX > 0.64f -> {
+                                }
+                            },
+                        )
+                    }
+                    .pointerInput(isLiveTv, activeIsEmbed, durationMs, positionMs, useLibVlc, vlcHolder, exoPlayer) {
+                        if (!isLiveTv && !activeIsEmbed) {
+                            var totalDragX = 0f
+                            var dragStartPosMs = 0L
+                            var dragActivated = false
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    totalDragX = 0f
+                                    dragStartPosMs = positionMs
+                                    dragActivated = false
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    totalDragX += dragAmount
+                                    if (!dragActivated && abs(totalDragX) > 14f) {
+                                        dragActivated = true
+                                        isScrubbing = true
+                                    }
+                                    if (dragActivated) {
+                                        val maxSweepMs = if (durationMs > 0L) {
+                                            durationMs.coerceAtMost(180_000L).coerceAtLeast(60_000L)
+                                        } else 90_000L
+                                        val deltaMs = ((totalDragX / totalWidthPx) * maxSweepMs).toLong()
                                         val maxDur = if (durationMs > 0L) durationMs else Long.MAX_VALUE
-                                        seekToMs((positionMs + 10_000L).coerceAtMost(maxDur))
-                                        seekPulseText = "+10s"
+                                        scrubPositionMs = (dragStartPosMs + deltaMs).coerceIn(0L, maxDur)
+                                        val deltaSec = deltaMs / 1000L
+                                        val sign = if (deltaSec >= 0L) "+" else ""
+                                        seekPulseText = "$sign${deltaSec}s (${formatDuration(scrubPositionMs)})"
                                         seekPulseNonce++
                                     }
-                                    else -> {
-                                        togglePlayPause()
+                                },
+                                onDragEnd = {
+                                    if (dragActivated) {
+                                        seekToMs(scrubPositionMs)
                                     }
-                                }
-                            }
-                        },
-                    )
-                }
-                .pointerInput(sortedStreams, activeStreamUrl) {
-                    var totalDragX = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = { totalDragX = 0f },
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            totalDragX += dragAmount
-                        },
-                        onDragEnd = {
-                            if (abs(totalDragX) > 60f && sortedStreams.size > 1) {
-                                val currentIndex = sortedStreams.indexOfFirst { it.playableUrl == activeStreamUrl }
-                                if (currentIndex != -1) {
-                                    val nextIdx = if (totalDragX < 0f) {
-                                        (currentIndex + 1) % sortedStreams.size
+                                    isScrubbing = false
+                                    dragActivated = false
+                                },
+                                onDragCancel = {
+                                    isScrubbing = false
+                                    dragActivated = false
+                                },
+                            )
+                        }
+                    }
+                    .pointerInput(activity, activeIsEmbed) {
+                        if (!activeIsEmbed) {
+                            var dragOnLeft = true
+                            detectVerticalDragGestures(
+                                onDragStart = { startOffset ->
+                                    dragOnLeft = startOffset.x < totalWidthPx * 0.45f
+                                },
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val deltaRatio = (-dragAmount / (totalHeightPx * 0.65f))
+                                    if (dragOnLeft) {
+                                        val current = if (screenBrightness < 0f) 0.55f else screenBrightness
+                                        val updated = (current + deltaRatio).coerceIn(0.05f, 1.0f)
+                                        screenBrightness = updated
+                                        activity?.let { act ->
+                                            val lp = act.window.attributes
+                                            lp.screenBrightness = updated
+                                            act.window.attributes = lp
+                                        }
+                                        gestureHudIsVolume = false
+                                        gestureHudRatio = updated
+                                        gestureHudText = "${(updated * 100).roundToInt()}%"
+                                        gestureHudNonce++
                                     } else {
-                                        (currentIndex - 1 + sortedStreams.size) % sortedStreams.size
+                                        val nextVol = (volumePct + (deltaRatio * 200f).roundToInt()).coerceIn(0, 200)
+                                        volumePct = nextVol
+                                        if (isMuted && nextVol > 0) isMuted = false
+                                        gestureHudIsVolume = true
+                                        gestureHudRatio = nextVol / 200f
+                                        gestureHudText = "$nextVol%"
+                                        gestureHudNonce++
                                     }
-                                    switchToStream(sortedStreams[nextIdx])
-                                }
-                            }
+                                },
+                            )
                         }
-                    )
-                }
-                .pointerInput(activity) {
-                    var dragOnLeft = true
-                    detectVerticalDragGestures(
-                        onDragStart = { startOffset ->
-                            dragOnLeft = startOffset.x < totalWidthPx * 0.45f
-                        },
-                        onVerticalDrag = { change, dragAmount ->
-                            change.consume()
-                            val deltaRatio = (-dragAmount / (totalHeightPx * 0.65f))
-                            if (dragOnLeft) {
-                                val current = if (screenBrightness < 0f) 0.55f else screenBrightness
-                                val updated = (current + deltaRatio).coerceIn(0.05f, 1.0f)
-                                screenBrightness = updated
-                                activity?.let { act ->
-                                    val lp = act.window.attributes
-                                    lp.screenBrightness = updated
-                                    act.window.attributes = lp
-                                }
-                                gestureHudIsVolume = false
-                                gestureHudRatio = updated
-                                gestureHudText = "${(updated * 100).roundToInt()}%"
-                                gestureHudNonce++
-                            } else {
-                                val nextVol = (volumePct + (deltaRatio * 200f).roundToInt()).coerceIn(0, 200)
-                                volumePct = nextVol
-                                if (isMuted && nextVol > 0) isMuted = false
-                                gestureHudIsVolume = true
-                                gestureHudRatio = nextVol / 200f
-                                gestureHudText = "$nextVol%"
-                                gestureHudNonce++
+                    }
+            ) {
+                if (useLibVlc && vlcHolder != null) {
+                    val mp = vlcHolder.second
+                    AndroidView(
+                        factory = { ctx ->
+                            VLCVideoLayout(ctx).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                )
+                                // useTextureView = true enables GPU RenderEffect/ColorMatrix filtering
+                                mp.attachViews(this, null, true, true)
+                                vlcLayoutRef = this
+                                VideoColorEffectApplier.applyToContainer(this, displayedEqState)
                             }
                         },
+                        update = { layout ->
+                            vlcLayoutRef = layout
+                            VideoColorEffectApplier.applyToContainer(layout, displayedEqState)
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else if (exoPlayer != null) {
+                    val resizeMode = when (ASPECT_MODES[aspectIndex]) {
+                        "Fill" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        "16:9", "21:9" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                        "4:3" -> AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT
+                        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                    AndroidView(
+                        factory = { ctx ->
+                            (LayoutInflater.from(ctx).inflate(R.layout.pot_exo_player_view, null) as PlayerView).apply {
+                                player = exoPlayer
+                                useController = false
+                                this.resizeMode = resizeMode
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                )
+                                exoPlayerViewRef = this
+                                VideoColorEffectApplier.applyToContainer(this, displayedEqState)
+                            }
+                        },
+                        update = { view ->
+                            view.player = exoPlayer
+                            view.resizeMode = resizeMode
+                            exoPlayerViewRef = view
+                            VideoColorEffectApplier.applyToContainer(view, displayedEqState)
+                        },
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
-        ) {
-            if (useLibVlc && vlcHolder != null) {
-                val mp = vlcHolder.second
-                AndroidView(
-                    factory = { ctx ->
-                        VLCVideoLayout(ctx).apply {
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                            )
-                            // useTextureView = true enables GPU RenderEffect/ColorMatrix filtering
-                            mp.attachViews(this, null, true, true)
-                            vlcLayoutRef = this
-                            VideoColorEffectApplier.applyToContainer(this, displayedEqState)
-                        }
-                    },
-                    update = { layout ->
-                        vlcLayoutRef = layout
-                        VideoColorEffectApplier.applyToContainer(layout, displayedEqState)
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else if (exoPlayer != null) {
-                val resizeMode = when (ASPECT_MODES[aspectIndex]) {
-                    "Fill" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                    "16:9", "21:9" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                    "4:3" -> AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT
-                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                }
-                AndroidView(
-                    factory = { ctx ->
-                        (LayoutInflater.from(ctx).inflate(R.layout.pot_exo_player_view, null) as PlayerView).apply {
-                            player = exoPlayer
-                            useController = false
-                            this.resizeMode = resizeMode
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                            )
-                            exoPlayerViewRef = this
-                            VideoColorEffectApplier.applyToContainer(this, displayedEqState)
-                        }
-                    },
-                    update = { view ->
-                        view.player = exoPlayer
-                        view.resizeMode = resizeMode
-                        exoPlayerViewRef = view
-                        VideoColorEffectApplier.applyToContainer(view, displayedEqState)
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
             }
         }
 
@@ -1478,15 +1858,8 @@ fun VideoPlayerScreen(
             }
         }
 
-        // ─── Consolidated Resources Box Visibility Guard ───
-        val shouldShowResourcesBox = !isLiveTv &&
-            !isInPip &&
-            playbackError == null &&
-            !showSettingsPanel &&
-            overlayPopup == PlayerOverlayPopup.NONE &&
-            (isScanningResources || activeStreamUrl == DUMMY_VIDEO_URL || (isBuffering && (sortedStreams.isNotEmpty() || playerAddonStatuses.isNotEmpty())) || resourcesBoxManualOpen)
-
-        if (isBuffering && playbackError == null && !isInPip && !shouldShowResourcesBox) {
+        // ─── Buffering Indicator (no intrusive centered Resource popup) ───
+        if (!activeIsEmbed && isBuffering && playbackError == null && !isInPip && !showSettingsPanel) {
             Column(
                 modifier = Modifier.align(Alignment.Center),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1511,7 +1884,11 @@ fun VideoPlayerScreen(
                         .padding(horizontal = 12.dp, vertical = 5.dp),
                 ) {
                     Text(
-                        text = "Buffering $activeServerLabel...",
+                        text = when {
+                            activeStreamUrl == DUMMY_VIDEO_URL && isScanningResources -> "Finding streams..."
+                            activeStreamUrl == DUMMY_VIDEO_URL -> "No stream loaded — open Servers"
+                            else -> "Buffering $activeServerLabel..."
+                        },
                         color = PlayerDesignTokens.Amber,
                         fontSize = PlayerDesignTokens.SmallCaptionFontSize,
                         fontWeight = FontWeight.Bold,
@@ -1618,7 +1995,7 @@ fun VideoPlayerScreen(
 
         // ─── UI1: PotPlayer Overlay (Top Gradient, Unobstructed Center Transport, Bottom Gradient + 44dp Chips) ───
         AnimatedVisibility(
-            visible = controlsVisible && playbackError == null && !isInPip && !showSettingsPanel,
+            visible = controlsVisible && playbackError == null && !isInPip && !showSettingsPanel && !activeIsEmbed,
             enter = fadeIn(tween(180)),
             exit = fadeOut(tween(180)),
             modifier = Modifier.fillMaxSize(),
@@ -1695,7 +2072,7 @@ fun VideoPlayerScreen(
                     // Title (20sp semibold) + Subtitle (13sp: source amber, then quality, size, engine gray)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = title,
+                            text = currentTitle,
                             color = PlayerDesignTokens.TextPrimary,
                             fontSize = PlayerDesignTokens.TitleFontSize,
                             fontWeight = FontWeight.SemiBold,
@@ -1737,6 +2114,49 @@ fun VideoPlayerScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                    }
+
+                    // Next Episode / Episodes chips (for series)
+                    if (isSeries) {
+                        if (nextEpisode != null) {
+                            Surface(
+                                onClick = { switchToEpisode(nextEpisode) },
+                                shape = RoundedCornerShape(PlayerDesignTokens.RadiusChip),
+                                color = PlayerDesignTokens.AmberTint,
+                                border = BorderStroke(1.dp, PlayerDesignTokens.Amber),
+                                modifier = Modifier.height(44.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(Icons.Filled.SkipNext, null, tint = PlayerDesignTokens.Amber, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = "Next Ep",
+                                        color = PlayerDesignTokens.Amber,
+                                        fontSize = PlayerDesignTokens.ChipFontSize,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+                        Surface(
+                            onClick = { openSettingsAt(PlayerSettingsTab.EPISODES) },
+                            shape = RoundedCornerShape(PlayerDesignTokens.RadiusChip),
+                            color = PlayerDesignTokens.TranslucentRound,
+                            border = BorderStroke(1.dp, PlayerDesignTokens.Border),
+                            modifier = Modifier.height(44.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                                Text(
+                                    text = "Episodes",
+                                    color = PlayerDesignTokens.TextPrimary,
+                                    fontSize = PlayerDesignTokens.ChipFontSize,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
                     }
 
                     // Server (N) chip (Amber outline)
@@ -2057,20 +2477,13 @@ fun VideoPlayerScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                // Left Group: Resources, Color/EQ, Audio, CC, Quality, Fit, 1.0x, A-B Loop
+                                // Left Group: Resources (Right Side Drawer), Color/EQ, Audio, CC, Quality, Fit, 1.0x, A-B Loop
                                 if (!isLiveTv) {
                                     BottomBarChip(
                                         icon = Icons.Filled.Dns,
                                         label = "Resources (${sortedStreams.size})",
-                                        active = resourcesBoxManualOpen,
-                                        onClick = {
-                                            volumePopupOpen = false
-                                            resourcesBoxManualOpen = !resourcesBoxManualOpen
-                                            if (resourcesBoxManualOpen) {
-                                                resourcesBoxExpanded = true
-                                                controlsVisible = false
-                                            }
-                                        },
+                                        active = showSettingsPanel && settingsTab == PlayerSettingsTab.SERVERS,
+                                        onClick = { openSettingsAt(PlayerSettingsTab.SERVERS) },
                                     )
                                 }
 
@@ -2305,57 +2718,6 @@ fun VideoPlayerScreen(
             }
         }
 
-        // ─── UI3: Consolidated Self-Scrolling Resources / Streams Box Overlay ───
-        AnimatedVisibility(
-            visible = shouldShowResourcesBox,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(180)),
-            modifier = Modifier
-                .align(Alignment.Center)
-                .fillMaxWidth()
-                .widthIn(max = 760.dp)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 32.dp),
-        ) {
-            ResourceStreamsBox(
-                streams = liveRawStreams,
-                selectedStreamUrl = activeStreamUrl.takeIf { it != DUMMY_VIDEO_URL },
-                addonStatuses = playerAddonStatuses,
-                isLoading = isScanningResources || activeStreamUrl == DUMMY_VIDEO_URL,
-                isExpanded = resourcesBoxExpanded,
-                onToggleExpand = {
-                    val next = !resourcesBoxExpanded
-                    resourcesBoxExpanded = next
-                    if (!next) {
-                        resourcesBoxManualOpen = false
-                        controlsVisible = true
-                    }
-                },
-                onSelectStream = { selected ->
-                    switchToStream(selected)
-                    resourcesBoxManualOpen = false
-                },
-                onRetrySource = retryFailedPlayerSource,
-                onRefreshAll = {
-                    resourceReloadNonce++
-                },
-                onRetryAllFailed = {
-                    playerAddonStatuses.filter { it.status == "error" }.forEach { st ->
-                        retryFailedPlayerSource(st.id)
-                    }
-                },
-                onAutoPickBest = {
-                    sortedStreams.firstOrNull()?.let { best ->
-                        switchToStream(best)
-                        resourcesBoxManualOpen = false
-                    }
-                },
-                title = "Resources",
-                maxListHeight = 230.dp,
-            )
-        }
-
         // ─── UI2: Right-Side Settings Panel (~39% width, 220ms slide-in, video visible on left) ───
         AnimatedVisibility(
             visible = showSettingsPanel && !isInPip,
@@ -2372,6 +2734,7 @@ fun VideoPlayerScreen(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                         ) {
+                            manualPanelTouched = true
                             showSettingsPanel = false
                         }
                 )
@@ -2382,7 +2745,10 @@ fun VideoPlayerScreen(
                     sectionExpandedMap = vpSectionExpanded,
                     onToggleSection = toggleVpSection,
                     onCollapseOrExpandAll = toggleAllVpSections,
-                    onClose = { showSettingsPanel = false },
+                    onClose = {
+                        manualPanelTouched = true
+                        showSettingsPanel = false
+                    },
                     eqState = eqState,
                     isComparing = isComparing,
                     onCompareHoldChange = { isComparing = it },
@@ -2554,6 +2920,17 @@ fun VideoPlayerScreen(
                     onSelectStream = { selected -> switchToStream(selected) },
                     onRetrySource = retryFailedPlayerSource,
                     onRefreshAllSources = { resourceReloadNonce++ },
+                    isEmbedStream = activeIsEmbed,
+                    isSeries = isSeries,
+                    seriesSeasons = seriesSeasons,
+                    selectedSeasonNumber = selectedPlayerSeason,
+                    seriesEpisodes = seriesEpisodes,
+                    isLoadingEpisodes = isLoadingEpisodes,
+                    currentEpisodeLabel = currentEpisodeLabel,
+                    nextEpisode = nextEpisode,
+                    onSelectSeason = { sNum -> selectedPlayerSeason = sNum },
+                    onSelectEpisode = { ep -> switchToEpisode(ep) },
+                    onNextEpisode = { nextEpisode?.let(switchToEpisode) },
                     modifier = Modifier.align(Alignment.CenterEnd),
                 )
             }
@@ -2835,6 +3212,55 @@ private fun formatDuration(ms: Long): String {
     } else {
         String.format(Locale.US, "%02d:%02d", m, s)
     }
+}
+
+private fun extractBaseSeriesId(id: String?): String? {
+    val clean = id?.trim()?.takeIf { it.isNotBlank() } ?: return null
+    return when {
+        clean.startsWith("tt", ignoreCase = true) -> clean.substringBefore(":")
+        (clean.startsWith("tmdb:") || clean.startsWith("mb:") || clean.startsWith("dr:")) && clean.count { it == ':' } >= 2 ->
+            clean.split(":").take(2).joinToString(":")
+        else -> clean
+    }
+}
+
+private fun parseSeasonFromLabel(label: String?): Int? {
+    val m = Regex("""^S(\d+)E\d+""", RegexOption.IGNORE_CASE).find(label.orEmpty().trim()) ?: return null
+    return m.groupValues[1].toIntOrNull()
+}
+
+private fun parseSeasonFromId(id: String?): Int? {
+    val clean = id?.trim() ?: return null
+    val parts = clean.split(":")
+    return when {
+        clean.startsWith("tt", ignoreCase = true) && parts.size >= 3 -> parts[1].toIntOrNull()
+        (clean.startsWith("tmdb:") || clean.startsWith("mb:") || clean.startsWith("dr:")) && parts.size >= 4 -> parts[2].toIntOrNull()
+        else -> null
+    }
+}
+
+private fun parseEpisodeFromId(id: String?): Int? {
+    val clean = id?.trim() ?: return null
+    val parts = clean.split(":")
+    return when {
+        clean.startsWith("tt", ignoreCase = true) && parts.size >= 3 -> parts[2].toIntOrNull()
+        (clean.startsWith("tmdb:") || clean.startsWith("mb:") || clean.startsWith("dr:")) && parts.size >= 4 -> parts[3].toIntOrNull()
+        else -> null
+    }
+}
+
+private fun computeEpisodeTargetId(id: String?, mediaType: String, episodeLabel: String?): String? {
+    val clean = id?.trim()?.takeIf { it.isNotBlank() } ?: return null
+    val isSeries = mediaType.equals("series", ignoreCase = true) ||
+        mediaType.equals("tv", ignoreCase = true) ||
+        !episodeLabel.isNullOrBlank()
+    if (!isSeries) return clean
+    if (parseEpisodeFromId(clean) != null) return clean
+    val m = Regex("""^S(\d+)E(\d+)""", RegexOption.IGNORE_CASE).find(episodeLabel.orEmpty().trim())
+    return if (m != null) {
+        val base = extractBaseSeriesId(clean) ?: clean
+        "$base:${m.groupValues[1]}:${m.groupValues[2]}"
+    } else clean
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

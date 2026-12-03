@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,10 +39,13 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -71,6 +75,8 @@ import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.exoplayer.ExoPlayer
 import com.sakib.mymoviehouse.data.model.AddonScanStatus
+import com.sakib.mymoviehouse.data.model.Episode
+import com.sakib.mymoviehouse.data.model.Season
 import com.sakib.mymoviehouse.data.model.SubtitleTrack
 import com.sakib.mymoviehouse.data.remote.ResolvedStream
 import com.sakib.mymoviehouse.ui.EQ_PRESETS
@@ -87,6 +93,7 @@ enum class PlayerSettingsTab(val label: String) {
     VIDEO_EQ("Video EQ"),
     AUDIO("Audio"),
     SUBTITLES("Subtitles"),
+    EPISODES("Episodes"),
     SERVERS("Servers"),
 }
 
@@ -270,6 +277,18 @@ fun PlayerSettingsSidePanel(
     onSelectStream: (ResolvedStream) -> Unit,
     onRetrySource: (String) -> Unit,
     onRefreshAllSources: () -> Unit,
+    isEmbedStream: Boolean = false,
+    // Series Episodes & Next Episode
+    isSeries: Boolean = false,
+    seriesSeasons: List<Season> = emptyList(),
+    selectedSeasonNumber: Int = 1,
+    seriesEpisodes: List<Episode> = emptyList(),
+    isLoadingEpisodes: Boolean = false,
+    currentEpisodeLabel: String? = null,
+    nextEpisode: Episode? = null,
+    onSelectSeason: (Int) -> Unit = {},
+    onSelectEpisode: (Episode) -> Unit = {},
+    onNextEpisode: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val activeTabSectionIds = when (activeTab) {
@@ -281,6 +300,7 @@ fun PlayerSettingsSidePanel(
         }
         PlayerSettingsTab.AUDIO -> listOf("vp_audio_boost", "vp_audio_modes", "vp_audio_tracks")
         PlayerSettingsTab.SUBTITLES -> listOf("vp_sub_cc", "vp_sub_style_sync", "vp_sub_tracks")
+        PlayerSettingsTab.EPISODES -> listOf("vp_ep_list")
         PlayerSettingsTab.SERVERS -> listOf("vp_server_list", "vp_engine_switch")
     }
     val anyExpandedInTab = activeTabSectionIds.any { sectionExpandedMap[it] == true }
@@ -357,14 +377,17 @@ fun PlayerSettingsSidePanel(
         }
 
         // ─── Sticky Tabs ───
+        val visibleTabs = remember(isSeries) {
+            PlayerSettingsTab.entries.filter { it != PlayerSettingsTab.EPISODES || isSeries }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp)
                 .padding(bottom = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            PlayerSettingsTab.entries.forEach { tab ->
+            visibleTabs.forEach { tab ->
                 val active = activeTab == tab
                 Surface(
                     onClick = { onSelectTab(tab) },
@@ -376,11 +399,11 @@ fun PlayerSettingsSidePanel(
                     ),
                     modifier = Modifier.weight(1f).height(38.dp),
                 ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 3.dp)) {
                         Text(
                             text = tab.label,
                             color = if (active) PlayerDesignTokens.OnAmber else PlayerDesignTokens.TextSecondary,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -401,6 +424,22 @@ fun PlayerSettingsSidePanel(
                 .padding(horizontal = 12.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (isEmbedStream && activeTab != PlayerSettingsTab.SERVERS && activeTab != PlayerSettingsTab.EPISODES) {
+                Surface(
+                    shape = RoundedCornerShape(PlayerDesignTokens.RadiusCard),
+                    color = PlayerDesignTokens.AmberTint,
+                    border = BorderStroke(1.dp, PlayerDesignTokens.Amber.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Web Embed stream active — switch to a direct server in Servers tab for Video EQ, Audio DSP, or native Subtitles.",
+                        color = PlayerDesignTokens.Amber,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+            }
             when (activeTab) {
                 PlayerSettingsTab.VIDEO_EQ -> {
                     val presetName = EQ_PRESETS.firstOrNull { it.id == eqState.presetId }?.name ?: "Custom"
@@ -938,6 +977,157 @@ fun PlayerSettingsSidePanel(
                     }
                 }
 
+                PlayerSettingsTab.EPISODES -> {
+                    if (nextEpisode != null) {
+                        Surface(
+                            onClick = onNextEpisode,
+                            shape = RoundedCornerShape(PlayerDesignTokens.RadiusCard),
+                            color = PlayerDesignTokens.AmberTint,
+                            border = BorderStroke(1.dp, PlayerDesignTokens.Amber),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.SkipNext,
+                                    contentDescription = "Up Next",
+                                    tint = PlayerDesignTokens.Amber,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "UP NEXT",
+                                        color = PlayerDesignTokens.Amber,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Black,
+                                    )
+                                    Text(
+                                        text = "S${nextEpisode.seasonNumber}E${nextEpisode.episodeNumber} • ${nextEpisode.name.ifBlank { "Episode ${nextEpisode.episodeNumber}" }}",
+                                        color = PlayerDesignTokens.TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Filled.PlayArrow,
+                                    contentDescription = "Play Next",
+                                    tint = PlayerDesignTokens.Amber,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    val seasonNums = remember(seriesSeasons, selectedSeasonNumber) {
+                        val list = seriesSeasons.map { it.seasonNumber }.filter { it > 0 }.distinct().sorted()
+                        if (list.isNotEmpty()) list else listOf(selectedSeasonNumber.coerceAtLeast(1))
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        seasonNums.forEach { sNum ->
+                            PanelChoiceChip(
+                                label = "S$sNum",
+                                selected = selectedSeasonNumber == sNum,
+                                onClick = { onSelectSeason(sNum) },
+                            )
+                        }
+                    }
+
+                    PanelAccordionCard(
+                        title = "Season $selectedSeasonNumber Episodes (${seriesEpisodes.size})",
+                        summary = currentEpisodeLabel ?: "Select episode",
+                        isExpanded = sectionExpandedMap["vp_ep_list"] ?: true,
+                        onToggle = { onToggleSection("vp_ep_list") },
+                    ) {
+                        if (isLoadingEpisodes) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CircularProgressIndicator(
+                                    color = PlayerDesignTokens.Amber,
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Loading Season $selectedSeasonNumber episodes...",
+                                    color = PlayerDesignTokens.TextSecondary,
+                                    fontSize = 12.sp,
+                                )
+                            }
+                        } else if (seriesEpisodes.isEmpty()) {
+                            Text(
+                                text = "No episodes listed for Season $selectedSeasonNumber yet.",
+                                color = PlayerDesignTokens.TextSecondary,
+                                fontSize = 12.sp,
+                            )
+                        } else {
+                            seriesEpisodes.forEach { ep ->
+                                val prefix = "S${ep.seasonNumber}E${ep.episodeNumber}"
+                                val isCurrent = currentEpisodeLabel?.let { lbl ->
+                                    lbl == prefix || lbl.startsWith("$prefix ") || lbl.startsWith("$prefix •")
+                                } == true
+                                Surface(
+                                    onClick = { onSelectEpisode(ep) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(PlayerDesignTokens.RadiusCard),
+                                    color = if (isCurrent) PlayerDesignTokens.AmberTint else PlayerDesignTokens.SurfaceElevated,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isCurrent) PlayerDesignTokens.Amber else PlayerDesignTokens.Border,
+                                    ),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = "$prefix • ${ep.name.ifBlank { "Episode ${ep.episodeNumber}" }}",
+                                                color = if (isCurrent) PlayerDesignTokens.Amber else PlayerDesignTokens.TextPrimary,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (ep.overview.isNotBlank()) {
+                                                Text(
+                                                    text = ep.overview,
+                                                    color = PlayerDesignTokens.TextSecondary,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        if (isCurrent) {
+                                            Text(
+                                                text = "PLAYING",
+                                                color = PlayerDesignTokens.Amber,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Black,
+                                                modifier = Modifier.padding(start = 8.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 PlayerSettingsTab.SERVERS -> {
                     PanelAccordionCard(
                         title = "Resources & Servers (${streams.size})",
@@ -1158,6 +1348,46 @@ fun PlayerSettingsSidePanel(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text("Load .SRT/.VTT", color = PlayerDesignTokens.Amber, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                PlayerSettingsTab.EPISODES -> {
+                    Surface(
+                        onClick = { onSelectTab(PlayerSettingsTab.SERVERS) },
+                        shape = RoundedCornerShape(PlayerDesignTokens.RadiusChip),
+                        color = PlayerDesignTokens.SurfaceElevated,
+                        border = BorderStroke(1.dp, PlayerDesignTokens.Border),
+                        modifier = Modifier.weight(1f).height(44.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text("Servers (${streams.size})", color = PlayerDesignTokens.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Surface(
+                        onClick = onNextEpisode,
+                        enabled = nextEpisode != null,
+                        shape = RoundedCornerShape(PlayerDesignTokens.RadiusChip),
+                        color = if (nextEpisode != null) PlayerDesignTokens.Amber else PlayerDesignTokens.SurfaceElevated,
+                        modifier = Modifier.weight(1f).height(44.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.SkipNext,
+                                contentDescription = null,
+                                tint = if (nextEpisode != null) PlayerDesignTokens.OnAmber else PlayerDesignTokens.TextDisabled,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Next Episode",
+                                color = if (nextEpisode != null) PlayerDesignTokens.OnAmber else PlayerDesignTokens.TextDisabled,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
                         }
                     }
                 }

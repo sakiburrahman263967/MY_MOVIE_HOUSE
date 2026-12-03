@@ -40,7 +40,6 @@ import com.sakib.mymoviehouse.ui.AddonsScreen
 import com.sakib.mymoviehouse.ui.DownloadsScreen
 import com.sakib.mymoviehouse.ui.DUMMY_VIDEO_URL
 import com.sakib.mymoviehouse.ui.DetailScreen
-import com.sakib.mymoviehouse.ui.EmbedPlayerScreen
 import com.sakib.mymoviehouse.ui.HomeScreen
 import com.sakib.mymoviehouse.ui.LiveTvScreen
 import com.sakib.mymoviehouse.ui.SearchScreen
@@ -248,44 +247,41 @@ class MainActivity : ComponentActivity() {
                                         livePipSession = null
                                         currentPlayerSubtitles = subtitles
                                         currentPlayerStreams = allStreams
-                                        if (resolved.isEmbed) {
-                                            val route = "embed?url=${Uri.encode(resolved.playableUrl)}&title=${Uri.encode(playTitle)}"
-                                            navController.navigate(route)
-                                        } else {
-                                            val resolvedId = metaObj?.id?.ifBlank { id } ?: id
-                                            val savedProgress = PrefsStore.getWatchProgress(resolvedId)
-                                            val resumeMs = if (savedProgress != null && savedProgress.episodeLabel == episodeLabel) {
-                                                savedProgress.positionMs
-                                            } else 0L
+                                        val resolvedId = metaObj?.id?.ifBlank { id } ?: id
+                                        val savedProgress = PrefsStore.getWatchProgress(resolvedId)
+                                        val resumeMs = if (!resolved.isEmbed && savedProgress != null && savedProgress.episodeLabel == episodeLabel) {
+                                            savedProgress.positionMs
+                                        } else 0L
 
-                                            val route = buildString {
-                                                append("player?url=").append(Uri.encode(resolved.playableUrl))
-                                                append("&rawUrl=").append(Uri.encode(resolved.rawUrl))
-                                                append("&headers=").append(Uri.encode(resolved.headersJson))
-                                                append("&title=").append(Uri.encode(playTitle))
-                                                append("&preferLibVlc=").append(resolved.preferLibVlc)
-                                                append("&live=false")
-                                                append("&mediaId=").append(Uri.encode(resolvedId))
-                                                append("&mediaType=").append(Uri.encode(metaObj?.type ?: type))
-                                                append("&poster=").append(Uri.encode(metaObj?.poster.orEmpty()))
-                                                append("&backdrop=").append(Uri.encode(metaObj?.bestBackdrop.orEmpty()))
-                                                append("&ep=").append(Uri.encode(episodeLabel.orEmpty()))
-                                                append("&resumeMs=").append(resumeMs)
-                                            }
-                                            navController.navigate(route)
+                                        val route = buildString {
+                                            append("player?url=").append(Uri.encode(resolved.playableUrl))
+                                            append("&rawUrl=").append(Uri.encode(resolved.rawUrl))
+                                            append("&headers=").append(Uri.encode(resolved.headersJson))
+                                            append("&title=").append(Uri.encode(playTitle))
+                                            append("&preferLibVlc=").append(resolved.preferLibVlc)
+                                            append("&isEmbed=").append(resolved.isEmbed)
+                                            append("&live=false")
+                                            append("&mediaId=").append(Uri.encode(resolvedId))
+                                            append("&mediaType=").append(Uri.encode(metaObj?.type ?: type))
+                                            append("&poster=").append(Uri.encode(metaObj?.poster.orEmpty()))
+                                            append("&backdrop=").append(Uri.encode(metaObj?.bestBackdrop.orEmpty()))
+                                            append("&ep=").append(Uri.encode(episodeLabel.orEmpty()))
+                                            append("&resumeMs=").append(resumeMs)
                                         }
+                                        navController.navigate(route)
                                     },
                                 )
                             }
 
                             composable(
-                                route = "player?url={url}&rawUrl={rawUrl}&headers={headers}&title={title}&preferLibVlc={preferLibVlc}&live={live}&mediaId={mediaId}&mediaType={mediaType}&poster={poster}&backdrop={backdrop}&ep={ep}&resumeMs={resumeMs}",
+                                route = "player?url={url}&rawUrl={rawUrl}&headers={headers}&title={title}&preferLibVlc={preferLibVlc}&isEmbed={isEmbed}&live={live}&mediaId={mediaId}&mediaType={mediaType}&poster={poster}&backdrop={backdrop}&ep={ep}&resumeMs={resumeMs}",
                                 arguments = listOf(
                                     navArgument("url") { type = NavType.StringType; defaultValue = DUMMY_VIDEO_URL },
                                     navArgument("rawUrl") { type = NavType.StringType; defaultValue = DUMMY_VIDEO_URL },
                                     navArgument("headers") { type = NavType.StringType; defaultValue = "" },
                                     navArgument("title") { type = NavType.StringType; defaultValue = "My Movie House" },
                                     navArgument("preferLibVlc") { type = NavType.BoolType; defaultValue = false },
+                                    navArgument("isEmbed") { type = NavType.BoolType; defaultValue = false },
                                     navArgument("live") { type = NavType.BoolType; defaultValue = false },
                                     navArgument("mediaId") { type = NavType.StringType; defaultValue = "" },
                                     navArgument("mediaType") { type = NavType.StringType; defaultValue = "movie" },
@@ -308,6 +304,7 @@ class MainActivity : ComponentActivity() {
                                 val title = queueChannel?.name
                                     ?: Uri.decode(entry.arguments?.getString("title") ?: "My Movie House")
                                 val preferLibVlc = entry.arguments?.getBoolean("preferLibVlc") ?: false
+                                val isEmbed = !isLive && (entry.arguments?.getBoolean("isEmbed") ?: false)
                                 val mediaId = Uri.decode(entry.arguments?.getString("mediaId") ?: "").ifBlank { null }
                                 val mediaType = Uri.decode(entry.arguments?.getString("mediaType") ?: "movie")
                                 val poster = Uri.decode(entry.arguments?.getString("poster") ?: "").ifBlank { null }
@@ -327,6 +324,7 @@ class MainActivity : ComponentActivity() {
                                     allStreams = if (isLive) emptyList() else currentPlayerStreams,
                                     title = title,
                                     preferLibVlcInitially = preferLibVlc,
+                                    isEmbedStream = isEmbed,
                                     isLiveTv = isLive,
                                     mediaId = mediaId,
                                     mediaType = mediaType,
@@ -361,9 +359,11 @@ class MainActivity : ComponentActivity() {
                             ) { entry ->
                                 val url = Uri.decode(entry.arguments?.getString("url") ?: "")
                                 val title = Uri.decode(entry.arguments?.getString("title") ?: "Embed Player")
-                                EmbedPlayerScreen(
-                                    url = url,
+                                VideoPlayerScreen(
+                                    streamUrl = url,
+                                    rawUrl = url,
                                     title = title,
+                                    isEmbedStream = true,
                                     onBack = { navController.popBackStack() },
                                 )
                             }

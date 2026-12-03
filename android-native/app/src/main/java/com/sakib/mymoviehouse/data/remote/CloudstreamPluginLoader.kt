@@ -207,6 +207,28 @@ object CloudstreamPluginLoader {
         }
     }
 
+    suspend fun ensureEnabledPluginsLoaded(
+        repos: List<com.sakib.mymoviehouse.data.model.CloudStreamRepo>,
+        maxToLoad: Int = 8,
+    ) = coroutineScope {
+        val candidates = repos
+            .filter { it.enabled }
+            .sortedBy { if (it.builtin) 1 else 0 } // Prioritize user-added repos first
+            .flatMap { it.plugins }
+            .filter { it.enabled && !it.url.isNullOrBlank() && !loadedApis.containsKey(it.pluginKey) }
+            .distinctBy { it.pluginKey }
+            .take(maxToLoad)
+        if (candidates.isEmpty()) return@coroutineScope
+
+        candidates.map { plugin ->
+            async {
+                withTimeoutOrNull(6_000L) {
+                    runCatching { downloadAndLoadPlugin(plugin) }
+                }
+            }
+        }.awaitAll()
+    }
+
     suspend fun queryLoadedPlugins(
         title: String,
         isSeries: Boolean,

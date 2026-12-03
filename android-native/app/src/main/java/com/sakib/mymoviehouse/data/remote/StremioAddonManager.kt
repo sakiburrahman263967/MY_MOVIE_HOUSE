@@ -180,9 +180,19 @@ object StremioAddonManager {
 
         val baseId = id.substringBefore(":")
         val isSeries = type.equals("series", ignoreCase = true) || type.equals("tv", ignoreCase = true)
-        if (results.none { it.second.safeVideos.isNotEmpty() } && isSeries && baseId.startsWith("tt", ignoreCase = true)) {
+        val distinctPositiveSeasons = results.flatMap { it.second.safeVideos }
+            .mapNotNull { it.season }
+            .filter { it > 0 }
+            .distinct()
+        val cinemetaLookupId = baseId.takeIf { it.startsWith("tt", ignoreCase = true) }
+            ?: results.firstNotNullOfOrNull { it.second.imdbId?.takeIf { s -> s.startsWith("tt", ignoreCase = true) } }
+        val alreadyHasCinemeta = results.any {
+            it.first.id.equals("cinemeta", ignoreCase = true) ||
+                it.first.manifestUrl.contains("cinemeta", ignoreCase = true)
+        }
+        if (isSeries && cinemetaLookupId != null && !alreadyHasCinemeta && distinctPositiveSeasons.size <= 1) {
             val cinemetaFallback = withTimeoutOrNull(8_000L) {
-                runCatching { client.fetchCinemetaMeta("series", baseId) }.getOrNull()
+                runCatching { client.fetchCinemetaMeta("series", cinemetaLookupId) }.getOrNull()
             }
             if (cinemetaFallback != null) {
                 results.add(
@@ -201,10 +211,27 @@ object StremioAddonManager {
 
         val primaryPair = results.first()
         val primary = primaryPair.second
-        val videosSource = results.maxByOrNull { it.second.safeVideos.size }?.second ?: primary
-        val seasonsSource = results.maxByOrNull { it.second.safeSeasons.size }?.second ?: primary
-        val mergedVideos = videosSource.safeVideos
-        val mergedSeasons = seasonsSource.safeSeasons
+        val mergedVideos = results.flatMap { it.second.safeVideos }
+            .sortedByDescending {
+                val hasTitle = !it.title.isNullOrBlank() || !it.name.isNullOrBlank()
+                val hasThumb = !it.thumbnail.isNullOrBlank()
+                (if (hasTitle) 2 else 0) + (if (hasThumb) 1 else 0)
+            }
+            .distinctBy { "${it.season ?: 1}:${it.episode ?: it.number ?: 0}" }
+            .sortedWith(
+                compareBy<com.sakib.mymoviehouse.data.model.Video> { it.season ?: 1 }
+                    .thenBy { it.episode ?: it.number ?: 0 }
+            )
+        val mergedSeasons = results.flatMap { it.second.safeSeasons }
+            .sortedWith(
+                compareByDescending<com.sakib.mymoviehouse.data.model.Season> { it.episodeCount }
+                    .thenByDescending { if (!it.name.isNullOrBlank()) 1 else 0 }
+            )
+            .distinctBy { it.seasonNumber }
+            .sortedWith(
+                compareBy<com.sakib.mymoviehouse.data.model.Season> { if (it.seasonNumber > 0) 0 else 1 }
+                    .thenBy { it.seasonNumber }
+            )
         val mergedTrailers = results.flatMap { it.second.safeTrailers }
             .distinctBy { it.source?.trim().orEmpty() }
             .filter { !it.source.isNullOrBlank() }
