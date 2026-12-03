@@ -1247,9 +1247,10 @@ internal fun normalizeMetaSeasonsModel(meta: Meta): Meta {
         )
     }.sortedWith(compareBy<Season> { if (it.seasonNumber > 0) 0 else 1 }.thenBy { it.seasonNumber })
 
+    val positiveSeasonCount = mergedSeasons.count { it.seasonNumber > 0 }
     return meta.copy(
         seasons = mergedSeasons,
-        totalSeasons = mergedSeasons.count { it.seasonNumber > 0 }.coerceAtLeast(mergedSeasons.size),
+        totalSeasons = if (positiveSeasonCount > 0) positiveSeasonCount else mergedSeasons.size,
         totalEpisodes = maxOf(meta.totalEpisodes ?: 0, videos.size),
     )
 }
