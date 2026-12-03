@@ -46,7 +46,7 @@ jobs:
 
     - name: Create GitHub Release with direct APKs
       if: success()
-      uses: softprops/action-gh-release@v1
+      uses: softprops/action-gh-release@v2
       with:
         tag_name: v1.0.${{ github.run_number }}
         name: "My Movie House v1.0.${{ github.run_number }}"
