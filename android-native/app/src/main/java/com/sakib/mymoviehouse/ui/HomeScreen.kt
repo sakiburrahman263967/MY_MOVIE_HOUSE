@@ -574,6 +574,7 @@ fun HomeScreen(
                     azLetter = azLetter,
                 )
             },
+            onResetFilters = { viewModel.resetExplorerFilters() },
             onMovieClick = { item ->
                 viewModel.closeCatalogExplorer()
                 onMovieClick(item)
@@ -1205,6 +1206,9 @@ private fun CatalogRowSection(
     onSourceBadgeClick: () -> Unit,
     onSeeMore: () -> Unit,
 ) {
+    val isFilm1k = catalog.addonId?.contains("film1k", true) == true || catalog.name.contains("film1k", true)
+    val isAzNude = catalog.addonId?.contains("aznude", true) == true || catalog.name.contains("aznude", true)
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
             modifier = Modifier
@@ -1214,14 +1218,35 @@ private fun CatalogRowSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = catalog.name.ifBlank { "Featured" },
-                    color = Color.White,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (isFilm1k || isAzNude) {
+                        Box(
+                            modifier = Modifier
+                                .clip(PillShape)
+                                .background(Color(0xFFFF2A6D).copy(alpha = 0.24f))
+                                .border(1.dp, Color(0xFFFF2A6D), PillShape)
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = if (isFilm1k) "★ PINNED #1" else "★ PINNED #2",
+                                color = Color(0xFFFF2A6D),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Black,
+                            )
+                        }
+                    }
+                    Text(
+                        text = catalog.name.ifBlank { "Featured" },
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1385,6 +1410,7 @@ private fun CatalogExplorerModalSheet(
         azSec: String,
         azLetter: String,
     ) -> Unit,
+    onResetFilters: () -> Unit,
     onMovieClick: (Meta) -> Unit,
 ) {
     val isFilm1k = catalog.addonId?.contains("film1k", true) == true || catalog.name.contains("film1k", true)
@@ -1399,7 +1425,7 @@ private fun CatalogExplorerModalSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(620.dp)
+                .height(640.dp)
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -1417,7 +1443,7 @@ private fun CatalogExplorerModalSheet(
                 }
             }
 
-            // Search bar + Page Controls
+            // Search bar + Reset + Go Controls
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1429,6 +1455,13 @@ private fun CatalogExplorerModalSheet(
                         onValueChange = onSearchChanged,
                         placeholder = "Search inside ${catalog.name}...",
                     )
+                }
+                GlassPillButton(
+                    onClick = onResetFilters,
+                    containerColor = GlassColors.GlassFill,
+                    borderColor = GlassColors.GlassBorder,
+                ) {
+                    Text("Reset", color = GlassColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp))
                 }
                 AccentPillButton(
                     onClick = {
@@ -1447,14 +1480,30 @@ private fun CatalogExplorerModalSheet(
                 }
             }
 
-            // Film1K Specific Filter Bar (Country / Year / Classic Era / Category)
+            // Film1K Specific Filter Bars (Country / Era / Category)
             if (isFilm1k) {
+                // Countries
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val fCountries = listOf("all" to "All Countries", "french" to "French", "italian" to "Italian", "spanish" to "Spanish", "american" to "American", "british" to "British", "japanese" to "Japanese")
+                    val fCountries = listOf(
+                        "all" to "All Countries",
+                        "france" to "France",
+                        "italy" to "Italy",
+                        "usa" to "USA",
+                        "uk" to "UK",
+                        "germany" to "Germany",
+                        "spain" to "Spain",
+                        "japan" to "Japan",
+                        "australia" to "Australia",
+                        "brazil" to "Brazil",
+                        "canada" to "Canada",
+                        "denmark" to "Denmark",
+                        "greece" to "Greece",
+                        "india" to "India",
+                    )
                     items(fCountries, key = { "fc_${it.first}" }) { (k, lbl) ->
                         val active = state.film1kCountry == k
                         GlassPillButton(
-                            onClick = { onApplyFilters(1, k, "all", "all", "all", state.azSection, state.azLetter) },
+                            onClick = { onApplyFilters(1, k, state.film1kYear, state.film1kClassic, state.film1kCategory, state.azSection, state.azLetter) },
                             containerColor = if (active) GlassColors.Rose.copy(alpha = 0.28f) else GlassColors.GlassFill,
                             borderColor = if (active) GlassColors.Rose else GlassColors.GlassBorder,
                         ) {
@@ -1462,20 +1511,32 @@ private fun CatalogExplorerModalSheet(
                         }
                     }
                 }
+                // Eras & Years
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val fEras = listOf("all" to "All Years", "2024" to "2024", "2023" to "2023", "1990s" to "1990s Classic", "1980s" to "1980s Classic", "1970s" to "1970s Vintage", "erotic" to "Erotic Drama")
+                    val fEras = listOf(
+                        "all" to "All Eras",
+                        "2024" to "2024",
+                        "2023" to "2023",
+                        "2020s" to "2020s",
+                        "2010s" to "2010s",
+                        "2000s" to "2000s",
+                        "1990s" to "1990s Classic",
+                        "1980s" to "1980s Classic",
+                        "1970s" to "1970s Vintage",
+                        "1960s" to "1960s Retro",
+                        "exploitation" to "Exploitation",
+                    )
                     items(fEras, key = { "fe_${it.first}" }) { (k, lbl) ->
-                        val active = state.film1kYear == k || state.film1kClassic == k || state.film1kCategory == k
+                        val active = state.film1kYear == k || state.film1kClassic == k
                         GlassPillButton(
                             onClick = {
-                                val isClassic = k.endsWith("s")
-                                val isCat = k == "erotic"
+                                val isClassic = k.endsWith("s") || k == "exploitation"
                                 onApplyFilters(
                                     1,
-                                    "all",
-                                    if (!isClassic && !isCat && k != "all") k else "all",
+                                    state.film1kCountry,
+                                    if (!isClassic && k != "all") k else "all",
                                     if (isClassic) k else "all",
-                                    if (isCat) k else "all",
+                                    state.film1kCategory,
                                     state.azSection,
                                     state.azLetter,
                                 )
@@ -1486,12 +1547,42 @@ private fun CatalogExplorerModalSheet(
                         }
                     }
                 }
+                // Categories
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val fCategories = listOf(
+                        "all" to "All Categories",
+                        "action" to "Action",
+                        "comedy" to "Comedy",
+                        "horror" to "Horror",
+                        "mystery" to "Mystery",
+                        "sci-fi" to "Sci-Fi",
+                        "thriller" to "Thriller",
+                        "erotic" to "Erotic Drama",
+                    )
+                    items(fCategories, key = { "fcat_${it.first}" }) { (k, lbl) ->
+                        val active = state.film1kCategory == k
+                        GlassPillButton(
+                            onClick = {
+                                onApplyFilters(1, state.film1kCountry, state.film1kYear, state.film1kClassic, k, state.azSection, state.azLetter)
+                            },
+                            containerColor = if (active) Color(0xFFFFB703).copy(alpha = 0.28f) else GlassColors.GlassFill,
+                            borderColor = if (active) Color(0xFFFFB703) else GlassColors.GlassBorder,
+                        ) {
+                            Text(lbl, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                        }
+                    }
+                }
             }
 
             // AzNude Specific Filter Bar (Section + A-Z Letter)
             if (isAzNude) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val secs = listOf("recent" to "Recent", "movies" to "Movies", "trending" to "Trending", "celebs" to "Celebs")
+                    val secs = listOf(
+                        "recent" to "Recent",
+                        "movies" to "Movies with Posters",
+                        "trending" to "Trending Movies",
+                        "celebs" to "Actresses A-Z",
+                    )
                     items(secs, key = { "azs_${it.first}" }) { (k, lbl) ->
                         val active = state.azSection == k && state.azLetter.isBlank()
                         GlassPillButton(

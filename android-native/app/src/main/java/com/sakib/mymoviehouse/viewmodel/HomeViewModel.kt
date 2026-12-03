@@ -266,12 +266,12 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
                 }
                 HomeCategoryFilter.ADULT -> {
                     val targetDefs = if (_showAllAdultCatalogs.value) {
-                        allAdultDefs
+                        sortFilm1kAzNudePinnedFirst(allAdultDefs)
                     } else {
                         curateTop12Adult(allAdultDefs)
                     }
                     if (targetDefs.isNotEmpty()) hydrateCatalogDefs(targetDefs, homeMap)
-                    else cachedHomeRows.filter { isAdultCatalog(it) }
+                    else sortFilm1kAzNudePinnedFirst(cachedHomeRows.filter { isAdultCatalog(it) })
                 }
                 HomeCategoryFilter.CLOUDSTREAM -> {
                     if (cloudStreamDefs.isEmpty()) {
@@ -305,25 +305,24 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
         }
     }
 
-    private fun curateTop12Adult(defs: List<Catalog>): List<Catalog> {
-        val pinnedKeys = listOf("film1k", "aznude")
-        val pinned = mutableListOf<Catalog>()
+    private fun sortFilm1kAzNudePinnedFirst(defs: List<Catalog>): List<Catalog> {
+        val film1k = mutableListOf<Catalog>()
+        val aznude = mutableListOf<Catalog>()
         val rest = mutableListOf<Catalog>()
 
         for (cat in defs) {
             val hay = "${cat.addonId.orEmpty()} ${cat.name} ${cat.id}".lowercase()
-            if (pinnedKeys.any { hay.contains(it) }) {
-                pinned.add(cat)
-            } else {
-                rest.add(cat)
+            when {
+                hay.contains("film1k") -> film1k.add(cat)
+                hay.contains("aznude") -> aznude.add(cat)
+                else -> rest.add(cat)
             }
         }
-        // Sort pinned to put film1k then aznude first
-        val sortedPinned = pinned.sortedBy { cat ->
-            val hay = "${cat.addonId.orEmpty()} ${cat.name}".lowercase()
-            pinnedKeys.indexOfFirst { hay.contains(it) }.let { if (it >= 0) it else 99 }
-        }
-        return (sortedPinned + rest).take(12)
+        return (film1k + aznude + rest).distinctBy { it.catalogKey }
+    }
+
+    private fun curateTop12Adult(defs: List<Catalog>): List<Catalog> {
+        return sortFilm1kAzNudePinnedFirst(defs).take(12)
     }
 
     private suspend fun hydrateCatalogDefs(
@@ -463,6 +462,20 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
             azLetter = azLetter,
         )
         fetchExplorerPage(page.coerceAtLeast(1))
+    }
+
+    fun resetExplorerFilters() {
+        _explorerState.value = _explorerState.value.copy(
+            searchQuery = "",
+            film1kCountry = "all",
+            film1kYear = "all",
+            film1kClassic = "all",
+            film1kCategory = "all",
+            azSection = "recent",
+            azLetter = "",
+            page = 1,
+        )
+        fetchExplorerPage(1)
     }
 
     private fun fetchExplorerPage(page: Int) {

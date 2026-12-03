@@ -126,7 +126,8 @@ object PrefsStore {
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs = sp
 
-        _tmdbApiKey.value = sp.getString(KEY_TMDB_API_KEY, "") ?: ""
+        val savedTmdb = sp.getString(KEY_TMDB_API_KEY, "") ?: ""
+        _tmdbApiKey.value = if (savedTmdb.isNotBlank()) savedTmdb else "1cf50e6248dc270629e802686245c2c8"
         _watchlist.value = loadWatchlist(sp)
         _continueWatching.value = loadProgress(sp)
         _recentSearches.value = loadRecentSearches(sp)

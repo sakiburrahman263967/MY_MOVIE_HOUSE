@@ -1334,15 +1334,26 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Fullscreen immersive system bars + brightness reset
+    // Fullscreen immersive system bars + short edges cutout + brightness reset
     LaunchedEffect(isFullscreen) {
         activity?.let { act ->
             val controller = WindowCompat.getInsetsController(act.window, act.window.decorView)
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            WindowCompat.setDecorFitsSystemWindows(act.window, false)
             if (isFullscreen) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val lp = act.window.attributes
+                    lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    act.window.attributes = lp
+                }
                 act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 controller.hide(WindowInsetsCompat.Type.systemBars())
             } else {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val lp = act.window.attributes
+                    lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                    act.window.attributes = lp
+                }
                 act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 controller.show(WindowInsetsCompat.Type.systemBars())
             }
@@ -1357,6 +1368,9 @@ fun VideoPlayerScreen(
                 act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 val lp = act.window.attributes
                 lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                }
                 act.window.attributes = lp
                 WindowCompat.getInsetsController(act.window, act.window.decorView)
                     .show(WindowInsetsCompat.Type.systemBars())
@@ -1419,162 +1433,21 @@ fun VideoPlayerScreen(
         val totalWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val totalHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
 
-        // ─── Gesture Layer + Video / Unified Web Embed Surface ───
-        if (activeIsEmbed) {
-            Column(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(PlayerDesignTokens.Surface.copy(alpha = 0.94f))
-                        .statusBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OverlayRoundIconButton(
-                        icon = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        size = 42.dp,
-                        iconSize = 20.dp,
-                        onClick = onBack,
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = currentTitle,
-                            color = PlayerDesignTokens.TextPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "Web Embed • $activeServerLabel",
-                            color = PlayerDesignTokens.Amber,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (isSeries) {
-                        Surface(
-                            onClick = { openSettingsAt(PlayerSettingsTab.EPISODES) },
-                            shape = RoundedCornerShape(PlayerDesignTokens.RadiusChip),
-                            color = PlayerDesignTokens.SurfaceElevated,
-                            border = BorderStroke(1.dp, PlayerDesignTokens.Border),
-                            modifier = Modifier.height(38.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 11.dp)) {
-                                Text("Episodes", color = PlayerDesignTokens.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                    if (sortedStreams.isNotEmpty()) {
-                        Surface(
-                            onClick = { openSettingsAt(PlayerSettingsTab.SERVERS) },
-                            shape = RoundedCornerShape(PlayerDesignTokens.RadiusChip),
-                            color = PlayerDesignTokens.TranslucentRound,
-                            border = BorderStroke(1.dp, PlayerDesignTokens.Amber),
-                            modifier = Modifier.height(38.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 11.dp)) {
-                                Text("Server (${sortedStreams.size})", color = PlayerDesignTokens.Amber, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                    OverlayRoundIconButton(
-                        icon = Icons.Filled.OpenInNew,
-                        contentDescription = "Open Externally",
-                        size = 42.dp,
-                        iconSize = 19.dp,
-                        onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(activeStreamUrl)))
+        // ─── Unified Video Surface: Web Embed, LibVLC, or Media3 ExoPlayer with Touch Gestures ───
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(isLiveTv, activeIsEmbed, durationMs, useLibVlc, vlcHolder, exoPlayer, volumePopupOpen, showSettingsPanel) {
+                    detectTapGestures(
+                        onTap = {
+                            when {
+                                volumePopupOpen -> volumePopupOpen = false
+                                showSettingsPanel -> showSettingsPanel = false
+                                else -> controlsVisible = !controlsVisible
                             }
                         },
-                    )
-                    OverlayRoundIconButton(
-                        icon = Icons.Filled.Settings,
-                        contentDescription = "Settings",
-                        size = 42.dp,
-                        iconSize = 19.dp,
-                        tint = PlayerDesignTokens.Amber,
-                        containerColor = PlayerDesignTokens.AmberTint,
-                        borderColor = PlayerDesignTokens.Amber.copy(alpha = 0.7f),
-                        onClick = { openSettingsAt(PlayerSettingsTab.SERVERS) },
-                    )
-                }
-
-                if (embedLoadProgress in 1..99) {
-                    LinearProgressIndicator(
-                        progress = { embedLoadProgress / 100f },
-                        color = PlayerDesignTokens.Amber,
-                        trackColor = Color.White.copy(alpha = 0.15f),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    AndroidView(
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                layoutParams = ViewGroup.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                )
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.mediaPlaybackRequiresUserGesture = false
-                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                settings.setSupportMultipleWindows(false)
-                                webChromeClient = object : WebChromeClient() {
-                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                        embedLoadProgress = newProgress
-                                    }
-                                }
-                                webViewClient = object : WebViewClient() {
-                                    override fun shouldOverrideUrlLoading(
-                                        view: WebView?,
-                                        request: WebResourceRequest?,
-                                    ): Boolean {
-                                        val target = request?.url?.toString().orEmpty()
-                                        return !(target.startsWith("http://") || target.startsWith("https://"))
-                                    }
-                                }
-                                if (activeHeaders.isNotEmpty()) {
-                                    loadUrl(activeStreamUrl, activeHeaders)
-                                } else {
-                                    loadUrl(activeStreamUrl)
-                                }
-                            }
-                        },
-                        update = { webView ->
-                            if (webView.url != activeStreamUrl && activeStreamUrl.startsWith("http", ignoreCase = true)) {
-                                if (activeHeaders.isNotEmpty()) {
-                                    webView.loadUrl(activeStreamUrl, activeHeaders)
-                                } else {
-                                    webView.loadUrl(activeStreamUrl)
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-            }
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(isLiveTv, durationMs, useLibVlc, vlcHolder, exoPlayer, volumePopupOpen, showSettingsPanel) {
-                        detectTapGestures(
-                            onTap = {
-                                when {
-                                    volumePopupOpen -> volumePopupOpen = false
-                                    showSettingsPanel -> showSettingsPanel = false
-                                    else -> controlsVisible = !controlsVisible
-                                }
-                            },
-                            onDoubleTap = { offset ->
+                        onDoubleTap = { offset ->
+                            if (!activeIsEmbed) {
                                 if (isLiveTv) {
                                     togglePlayPause()
                                 } else {
@@ -1596,142 +1469,201 @@ fun VideoPlayerScreen(
                                         }
                                     }
                                 }
+                            }
+                        },
+                    )
+                }
+                .pointerInput(isLiveTv, activeIsEmbed, durationMs, positionMs, useLibVlc, vlcHolder, exoPlayer) {
+                    if (!isLiveTv && !activeIsEmbed) {
+                        var totalDragX = 0f
+                        var dragStartPosMs = 0L
+                        var dragActivated = false
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                totalDragX = 0f
+                                dragStartPosMs = positionMs
+                                dragActivated = false
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                totalDragX += dragAmount
+                                if (!dragActivated && abs(totalDragX) > 14f) {
+                                    dragActivated = true
+                                    isScrubbing = true
+                                }
+                                if (dragActivated) {
+                                    val maxSweepMs = if (durationMs > 0L) {
+                                        durationMs.coerceAtMost(180_000L).coerceAtLeast(60_000L)
+                                    } else 90_000L
+                                    val deltaMs = ((totalDragX / totalWidthPx) * maxSweepMs).toLong()
+                                    val maxDur = if (durationMs > 0L) durationMs else Long.MAX_VALUE
+                                    scrubPositionMs = (dragStartPosMs + deltaMs).coerceIn(0L, maxDur)
+                                    val deltaSec = deltaMs / 1000L
+                                    val sign = if (deltaSec >= 0L) "+" else ""
+                                    seekPulseText = "$sign${deltaSec}s (${formatDuration(scrubPositionMs)})"
+                                    seekPulseNonce++
+                                }
+                            },
+                            onDragEnd = {
+                                if (dragActivated) {
+                                    seekToMs(scrubPositionMs)
+                                }
+                                isScrubbing = false
+                                dragActivated = false
+                            },
+                            onDragCancel = {
+                                isScrubbing = false
+                                dragActivated = false
                             },
                         )
                     }
-                    .pointerInput(isLiveTv, activeIsEmbed, durationMs, positionMs, useLibVlc, vlcHolder, exoPlayer) {
-                        if (!isLiveTv && !activeIsEmbed) {
-                            var totalDragX = 0f
-                            var dragStartPosMs = 0L
-                            var dragActivated = false
-                            detectHorizontalDragGestures(
-                                onDragStart = {
-                                    totalDragX = 0f
-                                    dragStartPosMs = positionMs
-                                    dragActivated = false
-                                },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    totalDragX += dragAmount
-                                    if (!dragActivated && abs(totalDragX) > 14f) {
-                                        dragActivated = true
-                                        isScrubbing = true
-                                    }
-                                    if (dragActivated) {
-                                        val maxSweepMs = if (durationMs > 0L) {
-                                            durationMs.coerceAtMost(180_000L).coerceAtLeast(60_000L)
-                                        } else 90_000L
-                                        val deltaMs = ((totalDragX / totalWidthPx) * maxSweepMs).toLong()
-                                        val maxDur = if (durationMs > 0L) durationMs else Long.MAX_VALUE
-                                        scrubPositionMs = (dragStartPosMs + deltaMs).coerceIn(0L, maxDur)
-                                        val deltaSec = deltaMs / 1000L
-                                        val sign = if (deltaSec >= 0L) "+" else ""
-                                        seekPulseText = "$sign${deltaSec}s (${formatDuration(scrubPositionMs)})"
-                                        seekPulseNonce++
-                                    }
-                                },
-                                onDragEnd = {
-                                    if (dragActivated) {
-                                        seekToMs(scrubPositionMs)
-                                    }
-                                    isScrubbing = false
-                                    dragActivated = false
-                                },
-                                onDragCancel = {
-                                    isScrubbing = false
-                                    dragActivated = false
-                                },
-                            )
-                        }
-                    }
-                    .pointerInput(activity, activeIsEmbed) {
-                        if (!activeIsEmbed) {
-                            var dragOnLeft = true
-                            detectVerticalDragGestures(
-                                onDragStart = { startOffset ->
-                                    dragOnLeft = startOffset.x < totalWidthPx * 0.45f
-                                },
-                                onVerticalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    val deltaRatio = (-dragAmount / (totalHeightPx * 0.65f))
-                                    if (dragOnLeft) {
-                                        val current = if (screenBrightness < 0f) 0.55f else screenBrightness
-                                        val updated = (current + deltaRatio).coerceIn(0.05f, 1.0f)
-                                        screenBrightness = updated
-                                        activity?.let { act ->
-                                            val lp = act.window.attributes
-                                            lp.screenBrightness = updated
-                                            act.window.attributes = lp
-                                        }
-                                        gestureHudIsVolume = false
-                                        gestureHudRatio = updated
-                                        gestureHudText = "${(updated * 100).roundToInt()}%"
-                                        gestureHudNonce++
-                                    } else {
-                                        val nextVol = (volumePct + (deltaRatio * 200f).roundToInt()).coerceIn(0, 200)
-                                        volumePct = nextVol
-                                        if (isMuted && nextVol > 0) isMuted = false
-                                        gestureHudIsVolume = true
-                                        gestureHudRatio = nextVol / 200f
-                                        gestureHudText = "$nextVol%"
-                                        gestureHudNonce++
-                                    }
-                                },
-                            )
-                        }
-                    }
-            ) {
-                if (useLibVlc && vlcHolder != null) {
-                    val mp = vlcHolder.second
-                    AndroidView(
-                        factory = { ctx ->
-                            VLCVideoLayout(ctx).apply {
-                                layoutParams = ViewGroup.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                )
-                                // useTextureView = true enables GPU RenderEffect/ColorMatrix filtering
-                                mp.attachViews(this, null, true, true)
-                                vlcLayoutRef = this
-                                VideoColorEffectApplier.applyToContainer(this, displayedEqState)
+                }
+                .pointerInput(activity, activeIsEmbed) {
+                    var dragOnLeft = true
+                    detectVerticalDragGestures(
+                        onDragStart = { startOffset ->
+                            dragOnLeft = startOffset.x < totalWidthPx * 0.45f
+                        },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            val deltaRatio = (-dragAmount / (totalHeightPx * 0.65f))
+                            if (dragOnLeft) {
+                                val current = if (screenBrightness < 0f) 0.55f else screenBrightness
+                                val updated = (current + deltaRatio).coerceIn(0.05f, 1.0f)
+                                screenBrightness = updated
+                                activity?.let { act ->
+                                    val lp = act.window.attributes
+                                    lp.screenBrightness = updated
+                                    act.window.attributes = lp
+                                }
+                                gestureHudIsVolume = false
+                                gestureHudRatio = updated
+                                gestureHudText = "${(updated * 100).roundToInt()}%"
+                                gestureHudNonce++
+                            } else {
+                                val nextVol = (volumePct + (deltaRatio * 200f).roundToInt()).coerceIn(0, 200)
+                                volumePct = nextVol
+                                if (isMuted && nextVol > 0) isMuted = false
+                                gestureHudIsVolume = true
+                                gestureHudRatio = nextVol / 200f
+                                gestureHudText = "$nextVol%"
+                                gestureHudNonce++
                             }
                         },
-                        update = { layout ->
-                            vlcLayoutRef = layout
-                            VideoColorEffectApplier.applyToContainer(layout, displayedEqState)
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else if (exoPlayer != null) {
-                    val resizeMode = when (ASPECT_MODES[aspectIndex]) {
-                        "Fill" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                        "16:9", "21:9" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                        "4:3" -> AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT
-                        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    }
-                    AndroidView(
-                        factory = { ctx ->
-                            (LayoutInflater.from(ctx).inflate(R.layout.pot_exo_player_view, null) as PlayerView).apply {
-                                player = exoPlayer
-                                useController = false
-                                this.resizeMode = resizeMode
-                                layoutParams = ViewGroup.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                )
-                                exoPlayerViewRef = this
-                                VideoColorEffectApplier.applyToContainer(this, displayedEqState)
-                            }
-                        },
-                        update = { view ->
-                            view.player = exoPlayer
-                            view.resizeMode = resizeMode
-                            exoPlayerViewRef = view
-                            VideoColorEffectApplier.applyToContainer(view, displayedEqState)
-                        },
-                        modifier = Modifier.fillMaxSize(),
                     )
                 }
+        ) {
+            if (activeIsEmbed) {
+                AndroidView(
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            )
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.mediaPlaybackRequiresUserGesture = false
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            settings.setSupportMultipleWindows(false)
+                            settings.userAgentString =
+                                "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    embedLoadProgress = newProgress
+                                    if (newProgress >= 100) isBuffering = false
+                                }
+                            }
+                            webViewClient = object : WebViewClient() {
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    isBuffering = false
+                                }
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                ): Boolean {
+                                    val target = request?.url?.toString().orEmpty()
+                                    return !(target.startsWith("http://") || target.startsWith("https://"))
+                                }
+                            }
+                            if (activeHeaders.isNotEmpty()) {
+                                loadUrl(activeStreamUrl, activeHeaders)
+                            } else {
+                                loadUrl(activeStreamUrl)
+                            }
+                        }
+                    },
+                    update = { webView ->
+                        if (webView.url != activeStreamUrl && activeStreamUrl.startsWith("http", ignoreCase = true)) {
+                            if (activeHeaders.isNotEmpty()) {
+                                webView.loadUrl(activeStreamUrl, activeHeaders)
+                            } else {
+                                webView.loadUrl(activeStreamUrl)
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (embedLoadProgress in 1..99) {
+                    LinearProgressIndicator(
+                        progress = { embedLoadProgress / 100f },
+                        color = PlayerDesignTokens.Amber,
+                        trackColor = Color.White.copy(alpha = 0.15f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter),
+                    )
+                }
+            } else if (useLibVlc && vlcHolder != null) {
+                val mp = vlcHolder.second
+                AndroidView(
+                    factory = { ctx ->
+                        VLCVideoLayout(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            )
+                            // useTextureView = true enables GPU RenderEffect/ColorMatrix filtering
+                            mp.attachViews(this, null, true, true)
+                            vlcLayoutRef = this
+                            VideoColorEffectApplier.applyToContainer(this, displayedEqState)
+                        }
+                    },
+                    update = { layout ->
+                        vlcLayoutRef = layout
+                        VideoColorEffectApplier.applyToContainer(layout, displayedEqState)
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (exoPlayer != null) {
+                val resizeMode = when (ASPECT_MODES[aspectIndex]) {
+                    "Fill" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    "16:9", "21:9" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                    "4:3" -> AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT
+                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }
+                AndroidView(
+                    factory = { ctx ->
+                        (LayoutInflater.from(ctx).inflate(R.layout.pot_exo_player_view, null) as PlayerView).apply {
+                            player = exoPlayer
+                            useController = false
+                            this.resizeMode = resizeMode
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            )
+                            exoPlayerViewRef = this
+                            VideoColorEffectApplier.applyToContainer(this, displayedEqState)
+                        }
+                    },
+                    update = { view ->
+                        view.player = exoPlayer
+                        view.resizeMode = resizeMode
+                        exoPlayerViewRef = view
+                        VideoColorEffectApplier.applyToContainer(view, displayedEqState)
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
         }
 

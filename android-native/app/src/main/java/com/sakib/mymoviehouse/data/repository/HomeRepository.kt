@@ -142,9 +142,37 @@ class HomeRepository {
     suspend fun fetchCloudStreamCatalogDefinitions(): List<Catalog> = coroutineScope {
         if (!LocalSourcesStore.isCloudStreamMasterEnabled()) return@coroutineScope emptyList()
         val repos = runCatching { fetchCloudStreamRepos().repos }.getOrDefault(emptyList())
-        repos.filter { it.enabled }
+        val repoDefs = repos.filter { it.enabled }
             .flatMap { buildCatalogDefsForRepo(it) }
-            .distinctBy { it.catalogKey }
+
+        val builtInAdultDefs = listOf(
+            Catalog(
+                addonId = "cloudstream-film1k",
+                addonName = "[CloudStream] Film1K",
+                groupName = "[CloudStream] CXXX Adult Repository",
+                repoName = "CXXX Adult Repository",
+                pluginName = "Film1K",
+                sourceType = "cloudstream",
+                id = "cs_film1k",
+                type = "movie",
+                name = "Film1K (18+)",
+                genres = listOf("Adult"),
+            ),
+            Catalog(
+                addonId = "cloudstream-aznude",
+                addonName = "[CloudStream] AzNude",
+                groupName = "[CloudStream] CXXX Adult Repository",
+                repoName = "CXXX Adult Repository",
+                pluginName = "AzNude",
+                sourceType = "cloudstream",
+                id = "cs_aznude",
+                type = "movie",
+                name = "AzNude (18+)",
+                genres = listOf("Adult"),
+            ),
+        )
+
+        (builtInAdultDefs + repoDefs).distinctBy { it.catalogKey }
     }
 
     private fun buildCatalogDefsForRepo(repo: CloudStreamRepo): List<Catalog> {

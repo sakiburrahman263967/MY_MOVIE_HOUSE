@@ -191,7 +191,7 @@ fun YouTubeTrailerBackdrop(
                         }
                     }
 
-                    loadDataWithBaseURL("https://www.youtube.com/", html, "text/html", "UTF-8", null)
+                    loadDataWithBaseURL("https://www.youtube-nocookie.com/", html, "text/html", "UTF-8", null)
                 }
             },
             update = { wv ->
@@ -243,11 +243,12 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
         </head>
         <body>
           <div id="player"></div>
-          <script src="https://www.youtube.com/iframe_api"></script>
+          <script src="https://www.youtube-nocookie.com/iframe_api"></script>
           <script>
             var ytPlayer = null;
             var fallbackIframe = null;
             var isPlayerReady = false;
+            var hasStartedPlaying = false;
             var cuedPlayTriggered = false;
             var fallbackUsed = false;
             var startMuted = $muteFlag;
@@ -284,12 +285,16 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
               } catch (err) {}
             };
 
+            function triggerTrailerFailure(reason) {
+              if (window.TrailerBridge) {
+                window.TrailerBridge.onTrailerEvent('trailerFailed:' + reason);
+                window.TrailerBridge.onTrailerError();
+              }
+            }
+
             function launchFallbackEmbed(reason) {
               if (fallbackUsed) {
-                if (window.TrailerBridge) {
-                  window.TrailerBridge.onTrailerEvent('fallbackExhausted:' + reason);
-                  window.TrailerBridge.onTrailerError();
-                }
+                triggerTrailerFailure(reason);
                 return;
               }
               fallbackUsed = true;
@@ -305,17 +310,16 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
               iframe.id = 'fallbackFrame';
               iframe.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture');
               iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
-              iframe.src = 'https://www.youtube.com/embed/$safeId?autoplay=1&mute=' + mFlag + '&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&enablejsapi=1&origin=https%3A%2F%2Fwww.youtube.com';
+              iframe.src = 'https://www.youtube-nocookie.com/embed/$safeId?autoplay=1&mute=' + mFlag + '&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&enablejsapi=1&origin=https%3A%2F%2Fwww.youtube-nocookie.com';
               var fallbackTimer = setTimeout(function() {
-                if (window.TrailerBridge) { window.TrailerBridge.onTrailerEvent('fallbackActive'); }
-              }, 2500);
+                if (!hasStartedPlaying) { triggerTrailerFailure('fallbackTimeout'); }
+              }, 4000);
               iframe.onload = function() {
-                clearTimeout(fallbackTimer);
                 if (window.TrailerBridge) { window.TrailerBridge.onTrailerEvent('fallbackLoaded'); }
               };
               iframe.onerror = function() {
                 clearTimeout(fallbackTimer);
-                if (window.TrailerBridge) { window.TrailerBridge.onTrailerError(); }
+                triggerTrailerFailure('fallbackIframeError');
               };
               fallbackIframe = iframe;
               document.body.appendChild(iframe);
@@ -325,7 +329,13 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
               if (!isPlayerReady && !fallbackUsed) {
                 launchFallbackEmbed('readyTimeout');
               }
-            }, 6500);
+            }, 4500);
+
+            var playbackWatchdog = setTimeout(function() {
+              if (!hasStartedPlaying) {
+                triggerTrailerFailure('playbackWatchdog');
+              }
+            }, 6000);
 
             function onYouTubeIframeAPIReady() {
               if (window.TrailerBridge) { window.TrailerBridge.onTrailerEvent('apiReady'); }
@@ -342,7 +352,8 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
                   playsinline: 1,
                   rel: 0,
                   mute: startMuted,
-                  origin: 'https://www.youtube.com'
+                  origin: 'https://www.youtube-nocookie.com',
+                  widget_referrer: 'https://www.youtube-nocookie.com'
                 },
                 events: {
                   onReady: function(e) {
@@ -356,6 +367,10 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
                   },
                   onStateChange: function(e) {
                     if (window.TrailerBridge) { window.TrailerBridge.onTrailerEvent('state=' + e.data); }
+                    if (e.data === 1 || e.data === 3) {
+                      hasStartedPlaying = true;
+                      if (playbackWatchdog) { clearTimeout(playbackWatchdog); playbackWatchdog = null; }
+                    }
                     if (e.data === 5 && !cuedPlayTriggered && window.desiredActive) {
                       cuedPlayTriggered = true;
                       try { e.target.playVideo(); } catch (err) {}
@@ -366,10 +381,12 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
                   },
                   onError: function(e) {
                     if (readyTimer) { clearTimeout(readyTimer); readyTimer = null; }
+                    if (playbackWatchdog) { clearTimeout(playbackWatchdog); playbackWatchdog = null; }
                     var code = e && e.data;
                     if (window.TrailerBridge) { window.TrailerBridge.onTrailerEvent('error=' + code); }
-                    if (code === 100) {
-                      if (window.TrailerBridge) { window.TrailerBridge.onTrailerError(); }
+                    // Error 100 = video deleted/private, 101/150 = owner does not allow embedding ("Video unavailable")
+                    if (code === 100 || code === 101 || code === 150) {
+                      triggerTrailerFailure('embedBlocked_' + code);
                     } else {
                       launchFallbackEmbed('ytErr_' + code);
                     }

@@ -736,4 +736,16 @@ val PRESET_CLOUDSTREAM_REPOS = listOf(
         url = "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json",
         badge = "86 Plugins",
     ),
+    CloudStreamPreset(
+        name = "CXXX Adult Repository",
+        description = "AzNude, SxyPrn, Eporner, HQPorner, SpankBang, PornOne & 70+ adult providers.",
+        url = "https://raw.githubusercontent.com/phisher98/CXXX/builds/CXXX.json",
+        badge = "Adult 18+",
+    ),
+    CloudStreamPreset(
+        name = "GizliKeyif Repository",
+        description = "Film1K, AZNude, AllClassicPorn, FapGoat, WatchPorn & adult streaming providers.",
+        url = "https://raw.githubusercontent.com/Kraptor123/Cs-GizliKeyif/builds/repo.json",
+        badge = "Film1K & Adult",
+    ),
 )
