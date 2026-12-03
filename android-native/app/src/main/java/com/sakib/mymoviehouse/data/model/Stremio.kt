@@ -48,6 +48,10 @@ data class Catalog(
         get() = safeExtraRequired.any { it.equals("search", ignoreCase = true) } ||
             safeExtra.any { it.name.equals("search", ignoreCase = true) && it.isRequired == true }
 
+    /** Catalogs with ANY required extra (search OR e.g. genre) are not home-eligible. */
+    val hasRequiredExtra: Boolean
+        get() = safeExtraRequired.isNotEmpty() || safeExtra.any { it.isRequired == true }
+
     val supportsSearch: Boolean
         get() = safeExtraRequired.any { it.equals("search", ignoreCase = true) } ||
             safeExtra.any { it.name.equals("search", ignoreCase = true) } ||

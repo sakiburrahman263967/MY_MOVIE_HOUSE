@@ -133,7 +133,7 @@ class StremioAddonClient {
                 val label = manifest.name?.takeIf { it.isNotBlank() } ?: addon.name
                 val base = baseUrlOf(addon.manifestUrl)
                 val browseableDefs = manifest.safeCatalogs
-                    .filter { !it.isSearchRequired }
+                    .filter { !it.hasRequiredExtra }
                     .distinctBy { "${it.type}:${it.id}" }
                     .take(12)
 
