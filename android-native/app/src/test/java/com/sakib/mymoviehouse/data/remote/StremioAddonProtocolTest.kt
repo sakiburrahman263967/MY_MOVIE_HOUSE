@@ -19,6 +19,7 @@ import org.junit.Test
 class StremioAddonProtocolTest {
 
     private lateinit var server: MockWebServer
+    private val client = StremioAddonClient()
 
     @Before fun setUp() { server = MockWebServer(); server.start() }
     @After fun tearDown() { server.shutdown() }
@@ -31,7 +32,7 @@ class StremioAddonProtocolTest {
             "id":"com.cinemeta","name":"Cinemeta","resources":["catalog","meta","stream"],
             "types":["movie","series"],"catalogs":[{"type":"movie","id":"top","name":"Top"}]
         }""".trimIndent()))
-        val m = StremioAddonClient.fetchManifest(addon("/manifest.json"), forceRefresh = true)
+        val m = client.fetchManifest(addon("/manifest.json"), forceRefresh = true)
         assertNotNull(m); assertEquals("Cinemeta", m?.name); assertTrue(m!!.supportsResource("meta"))
     }
 
@@ -41,7 +42,7 @@ class StremioAddonProtocolTest {
             "resources":[ {"name":"stream","types":["movie","series"],"idPrefixes":["tt","tmdb:"]}, "catalog", "meta" ],
             "catalogs":[]
         }""".trimIndent()))
-        val m = StremioAddonClient.fetchManifest(addon("/manifest.json"), forceRefresh = true)
+        val m = client.fetchManifest(addon("/manifest.json"), forceRefresh = true)
         assertTrue(m!!.supportsResource("stream")); assertTrue(m.supportsResource("catalog"))
         assertEquals(listOf("tt", "tmdb:"), m.idPrefixesForResource("stream"))
     }
@@ -49,7 +50,7 @@ class StremioAddonProtocolTest {
     @Test fun configPathBaseUrlKeepsFullBaseAndNoDoubleSlashes() = runBlocking {
         // token-like segment must NOT be printed; here only used to build request path
         server.enqueue(MockResponse().setBody("""{"id":"cfg","name":"Cfg","resources":[],"catalogs":[]}""".trimIndent()))
-        val m = StremioAddonClient.fetchManifest(addon("/user/TOKEN_SEGMENT/manifest.json"), forceRefresh = true)
+        val m = client.fetchManifest(addon("/user/TOKEN_SEGMENT/manifest.json"), forceRefresh = true)
         assertNotNull(m)
         val reqPath = server.takeRequest().path ?: ""
         assertTrue(reqPath.startsWith("/user/TOKEN_SEGMENT/manifest.json"))
@@ -59,7 +60,7 @@ class StremioAddonProtocolTest {
     @Test fun fourZeroFourOnOneResourceDoesNotFailWholeAddon() = runBlocking {
         server.enqueue(MockResponse().setBody("""{"id":"x","name":"X","resources":[],"catalogs":[]}""".trimIndent())) // manifest ok
         server.enqueue(MockResponse().setResponseCode(404)) // meta 404
-        val m = StremioAddonClient.fetchManifest(addon("/manifest.json"), forceRefresh = true)
+        val m = client.fetchManifest(addon("/manifest.json"), forceRefresh = true)
         assertNotNull(m) // manifest itself still parsed
     }
 }
