@@ -31,6 +31,9 @@ object LocalSourcesStore {
     private const val KEY_IPTV_CHANNELS = "iptv_channels_cache_v1"
     private const val KEY_DIRECT_SOURCES = "direct_providers_enabled_v1"
 
+    private const val KEY_YOUTUBIO_MIGRATED = "youtubio_builtin_migrated_v2"
+    const val YOUTUBIO_MANIFEST_URL = "https://youtubio.elfhosted.com/%7B%7D/manifest.json"
+
     val DEFAULT_ADDONS = listOf(
         AddonConfig(
             id = "cinemeta",
@@ -42,7 +45,7 @@ object LocalSourcesStore {
         AddonConfig(
             id = "youtubio",
             name = "YouTubio",
-            manifestUrl = "https://youtubio.elfhosted.com/manifest.json",
+            manifestUrl = YOUTUBIO_MANIFEST_URL,
             enabled = true,
             builtin = true,
         ),
@@ -59,7 +62,39 @@ object LocalSourcesStore {
 
     fun init(context: Context) {
         if (prefs != null) return
-        prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs = sp
+        if (sp.contains(KEY_ADDONS) && !sp.getBoolean(KEY_YOUTUBIO_MIGRATED, false)) {
+            val current = getAddons().toMutableList()
+            var changed = false
+            for (i in current.indices) {
+                val item = current[i]
+                if (item.manifestUrl.contains("youtubio.elfhosted.com", ignoreCase = true) &&
+                    !item.manifestUrl.contains("%7B%7D", ignoreCase = true) &&
+                    !item.manifestUrl.contains("{}")
+                ) {
+                    current[i] = item.copy(manifestUrl = YOUTUBIO_MANIFEST_URL, builtin = true, enabled = true)
+                    changed = true
+                }
+            }
+            if (current.none { it.id.equals("youtubio", ignoreCase = true) || it.manifestUrl.contains("youtubio", ignoreCase = true) }) {
+                current.add(
+                    AddonConfig(
+                        id = "youtubio",
+                        name = "YouTubio",
+                        manifestUrl = YOUTUBIO_MANIFEST_URL,
+                        enabled = true,
+                        builtin = true,
+                    )
+                )
+                changed = true
+            }
+            if (changed) {
+                sp.edit().putString(KEY_ADDONS, gson.toJson(current)).putBoolean(KEY_YOUTUBIO_MIGRATED, true).apply()
+            } else {
+                sp.edit().putBoolean(KEY_YOUTUBIO_MIGRATED, true).apply()
+            }
+        }
         _addonsFlow.value = getAddons()
         AppLogger.addon("LocalSourcesStore.init -> ${_addonsFlow.value.size} addons loaded")
     }

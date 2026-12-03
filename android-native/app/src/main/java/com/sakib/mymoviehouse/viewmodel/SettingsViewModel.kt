@@ -743,11 +743,33 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
     }
 
     fun toggleCatalogSection(key: String) {
-        val updated = _uiState.value.enabledSectionKeys.toMutableSet()
-        if (!updated.add(key)) {
-            updated.remove(key)
+        val currentList = PrefsStore.getEnabledHomeSections().toMutableList()
+        if (currentList.contains(key)) {
+            currentList.remove(key)
+        } else {
+            currentList.add(key)
         }
-        persistSections(updated)
+        persistSections(currentList.toSet(), currentList)
+    }
+
+    fun moveHomeSectionUp(key: String) {
+        val currentList = PrefsStore.getEnabledHomeSections().toMutableList()
+        val idx = currentList.indexOf(key)
+        if (idx > 0) {
+            val item = currentList.removeAt(idx)
+            currentList.add(idx - 1, item)
+            persistSections(currentList.toSet(), currentList)
+        }
+    }
+
+    fun moveHomeSectionDown(key: String) {
+        val currentList = PrefsStore.getEnabledHomeSections().toMutableList()
+        val idx = currentList.indexOf(key)
+        if (idx >= 0 && idx < currentList.size - 1) {
+            val item = currentList.removeAt(idx)
+            currentList.add(idx + 1, item)
+            persistSections(currentList.toSet(), currentList)
+        }
     }
 
     fun resetDefaultSections() {
@@ -755,16 +777,15 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
             .filterNot { isAdultCatalogDef(it) }
             .take(12)
             .map { it.catalogKey }
-            .toSet()
-        persistSections(defaults)
+        persistSections(defaults.toSet(), defaults)
     }
 
     fun disableAllSections() {
-        persistSections(emptySet())
+        persistSections(emptySet(), emptyList())
     }
 
-    private fun persistSections(keys: Set<String>) {
-        val list = keys.toList()
+    private fun persistSections(keys: Set<String>, orderedList: List<String>? = null) {
+        val list = orderedList ?: keys.toList()
         PrefsStore.setEnabledHomeSections(list)
         _uiState.value = _uiState.value.copy(
             enabledSectionKeys = keys,

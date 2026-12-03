@@ -298,17 +298,25 @@ class StremioAddonClient {
     suspend fun fetchMetaFromAddon(addon: AddonConfig, type: String, id: String): Meta? {
         val manifest = fetchManifest(addon)
         if (manifest != null && !manifest.supportsResource("meta")) return null
-        val prefixes = manifest?.safeIdPrefixes.orEmpty()
+        val prefixes = manifest?.idPrefixesForResource("meta").orEmpty()
         val baseId = when {
             id.startsWith("tt", ignoreCase = true) -> id.substringBefore(":")
             id.count { it == ':' } >= 2 -> id.split(":").take(2).joinToString(":")
             else -> id
         }
-        if (prefixes.isNotEmpty() && prefixes.none { id.startsWith(it) || baseId.startsWith(it) }) {
+        if (prefixes.isNotEmpty() && prefixes.none { id.startsWith(it, ignoreCase = true) || baseId.startsWith(it, ignoreCase = true) }) {
             return null
         }
+        val metaTypes = manifest?.typesForResource("meta").orEmpty()
+        val reqType = when {
+            metaTypes.isEmpty() -> type.ifBlank { "movie" }
+            metaTypes.any { it.equals(type, ignoreCase = true) } -> type
+            type.equals("series", ignoreCase = true) && metaTypes.any { it.equals("tv", ignoreCase = true) } -> "tv"
+            type.equals("tv", ignoreCase = true) && metaTypes.any { it.equals("series", ignoreCase = true) } -> "series"
+            else -> return null
+        }
         val base = baseUrlOf(addon.manifestUrl)
-        val encodedType = URLEncoder.encode(type.ifBlank { "movie" }, StandardCharsets.UTF_8.name())
+        val encodedType = URLEncoder.encode(reqType, StandardCharsets.UTF_8.name())
         val encodedId = URLEncoder.encode(baseId, StandardCharsets.UTF_8.name())
         return try {
             HttpClients.getJson<MetaResponse>("$base/meta/$encodedType/$encodedId.json")?.meta

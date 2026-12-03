@@ -273,7 +273,7 @@ class HomeRepository {
         if (id.startsWith("dr:")) {
             MovieBoxDramachiClient.getDramachiMeta(id)?.let { return normalizeMetaSeasons(it) }
         }
-        val resolved = coroutineScope {
+        var merged = coroutineScope {
             val addonMetaDef = async {
                 runCatching { StremioAddonManager.fetchMetaFromAddons(type, id) }.getOrNull()
             }
@@ -285,45 +285,58 @@ class HomeRepository {
             val adMeta = addonMetaDef.await()
             val tmdbMeta = tmdbDef.await()
             when {
-                adMeta != null && tmdbMeta != null -> adMeta.copy(
-                    tmdbId = adMeta.tmdbId ?: tmdbMeta.tmdbId,
-                    imdbId = adMeta.imdbId ?: tmdbMeta.imdbId,
-                    poster = adMeta.poster ?: tmdbMeta.poster,
-                    background = adMeta.background ?: tmdbMeta.background,
-                    description = adMeta.description?.takeIf { it.isNotBlank() } ?: tmdbMeta.description,
-                    cast = adMeta.safeCast.ifEmpty { tmdbMeta.safeCast },
-                    genres = adMeta.safeGenres.ifEmpty { tmdbMeta.safeGenres },
-                    director = adMeta.safeDirector.ifEmpty { tmdbMeta.safeDirector },
-                    seasons = (adMeta.safeSeasons + tmdbMeta.safeSeasons).distinctBy { it.seasonNumber },
-                    videos = (adMeta.safeVideos + tmdbMeta.safeVideos).distinctBy { "${it.season}:${it.episode}" },
-                )
+                adMeta != null && tmdbMeta != null -> {
+                    val primaryVideos = if (adMeta.safeVideos.size >= tmdbMeta.safeVideos.size) adMeta.safeVideos else tmdbMeta.safeVideos
+                    val secondaryVideos = if (adMeta.safeVideos.size >= tmdbMeta.safeVideos.size) tmdbMeta.safeVideos else adMeta.safeVideos
+                    adMeta.copy(
+                        tmdbId = adMeta.tmdbId ?: tmdbMeta.tmdbId,
+                        imdbId = adMeta.imdbId ?: tmdbMeta.imdbId,
+                        poster = adMeta.poster ?: tmdbMeta.poster,
+                        background = adMeta.background ?: tmdbMeta.background,
+                        description = adMeta.description?.takeIf { it.isNotBlank() } ?: tmdbMeta.description,
+                        cast = adMeta.safeCast.ifEmpty { tmdbMeta.safeCast },
+                        genres = adMeta.safeGenres.ifEmpty { tmdbMeta.safeGenres },
+                        director = adMeta.safeDirector.ifEmpty { tmdbMeta.safeDirector },
+                        seasons = (adMeta.safeSeasons + tmdbMeta.safeSeasons).distinctBy { it.seasonNumber },
+                        videos = (primaryVideos + secondaryVideos).distinctBy { "${it.season ?: 1}:${it.episode ?: it.number ?: 0}" },
+                        trailers = (adMeta.safeTrailers + tmdbMeta.safeTrailers)
+                            .distinctBy { it.source?.trim().orEmpty() }
+                            .filter { !it.source.isNullOrBlank() },
+                    )
+                }
                 adMeta != null -> adMeta
                 else -> tmdbMeta
             }
-        }?.let { normalizeMetaSeasons(it) }
+        }
+
+        if (merged != null) {
+            val isSeries = merged.type.equals("series", ignoreCase = true) || merged.type.equals("tv", ignoreCase = true)
+            val imdbCandidate = merged.imdbId?.takeIf { it.startsWith("tt", ignoreCase = true) }
+            if (isSeries && merged.safeVideos.isEmpty() && imdbCandidate != null && !imdbCandidate.equals(id.substringBefore(":"), ignoreCase = true)) {
+                val imdbAddonMeta = runCatching { StremioAddonManager.fetchMetaFromAddons("series", imdbCandidate) }.getOrNull()
+                if (imdbAddonMeta != null) {
+                    merged = merged.copy(
+                        poster = merged.poster?.takeIf { it.isNotBlank() } ?: imdbAddonMeta.poster,
+                        background = merged.background?.takeIf { it.isNotBlank() } ?: imdbAddonMeta.background,
+                        description = merged.description?.takeIf { it.isNotBlank() } ?: imdbAddonMeta.description,
+                        genres = merged.safeGenres.ifEmpty { imdbAddonMeta.safeGenres },
+                        cast = merged.safeCast.ifEmpty { imdbAddonMeta.safeCast },
+                        director = merged.safeDirector.ifEmpty { imdbAddonMeta.safeDirector },
+                        seasons = (imdbAddonMeta.safeSeasons + merged.safeSeasons).distinctBy { it.seasonNumber },
+                        videos = imdbAddonMeta.safeVideos.ifEmpty { merged.safeVideos },
+                        trailers = (merged.safeTrailers + imdbAddonMeta.safeTrailers)
+                            .distinctBy { it.source?.trim().orEmpty() }
+                            .filter { !it.source.isNullOrBlank() },
+                    )
+                }
+            }
+        }
+
+        val resolved = merged?.let { normalizeMetaSeasons(it) }
         return resolved ?: throw IllegalStateException("Metadata not found for \"$id\".")
     }
 
-    private fun normalizeMetaSeasons(meta: Meta): Meta {
-        if (meta.safeSeasons.isNotEmpty() || meta.safeVideos.isEmpty()) return meta
-        val grouped = meta.safeVideos
-            .groupBy { it.season ?: 1 }
-            .toSortedMap()
-        val derived = grouped.map { (seasonNum, eps) ->
-            Season(
-                seasonNumber = seasonNum,
-                name = if (seasonNum == 0) "Specials" else "Season $seasonNum",
-                episodeCount = eps.size,
-                poster = eps.firstOrNull { !it.thumbnail.isNullOrBlank() }?.thumbnail ?: meta.poster,
-                airDate = eps.firstOrNull { !it.released.isNullOrBlank() }?.released?.take(10),
-            )
-        }
-        return meta.copy(
-            seasons = derived,
-            totalSeasons = meta.totalSeasons ?: derived.count { it.seasonNumber > 0 }.coerceAtLeast(derived.size),
-            totalEpisodes = meta.totalEpisodes ?: meta.safeVideos.size,
-        )
-    }
+    private fun normalizeMetaSeasons(meta: Meta): Meta = normalizeMetaSeasonsModel(meta)
 
     suspend fun fetchSimilar(type: String, id: String): List<Meta> {
         if (DirectSiteScrapers.isCustomScrapedId(id) || id.startsWith("mb:") || id.startsWith("dr:") || PrefsStore.getTmdbApiKey().isBlank()) {
@@ -355,7 +368,7 @@ class HomeRepository {
         if (PrefsStore.getTmdbApiKey().isNotBlank()) tmdbClient.fetchPersonCredits(nameOrId)
         else PersonCreditsResponse()
 
-    suspend fun fetchSeasonEpisodes(id: String, seasonNumber: Int): List<Episode> {
+    suspend fun fetchSeasonEpisodes(id: String, seasonNumber: Int, imdbId: String? = null): List<Episode> {
         val baseId = when {
             id.startsWith("tt", ignoreCase = true) -> id.substringBefore(":")
             id.count { it == ':' } >= 2 -> id.split(":").take(2).joinToString(":")
@@ -375,32 +388,50 @@ class HomeRepository {
                         stillPath = v.thumbnail ?: m.poster,
                         airDate = v.released?.take(10) ?: "",
                     )
-                }.sortedBy { it.episodeNumber }
+                }.distinctBy { it.episodeNumber }.sortedBy { it.episodeNumber }
             }
         }
-        val addonMeta = runCatching { StremioAddonManager.fetchMetaFromAddons("series", id) }.getOrNull()
-            ?: runCatching { StremioAddonManager.fetchMetaFromAddons("tv", id) }.getOrNull()
-        if (addonMeta != null && metaIdMatches(addonMeta.id, id, baseId) && addonMeta.safeVideos.isNotEmpty()) {
-            return addonMeta.safeVideos
-                .filter { (it.season ?: 1) == seasonNumber }
-                .filter { videoBelongsToSeries(it.id, baseId) }
-                .mapIndexed { idx, v ->
-                    val epNum = v.episode ?: v.number ?: (idx + 1)
-                    Episode(
-                        id = v.id ?: "$baseId:$seasonNumber:$epNum",
-                        episodeNumber = epNum,
-                        seasonNumber = v.season ?: seasonNumber,
-                        name = v.title ?: v.name ?: "Episode $epNum",
-                        overview = v.overview ?: "",
-                        stillPath = v.thumbnail ?: addonMeta.poster,
-                        airDate = v.released?.take(10) ?: "",
-                    )
-                }
-                .sortedBy { it.episodeNumber }
+
+        val candidateIds = buildList {
+            add(baseId)
+            val cleanImdb = imdbId?.substringBefore(":")?.trim()
+            if (!cleanImdb.isNullOrBlank() && !cleanImdb.equals(baseId, ignoreCase = true)) {
+                add(cleanImdb)
+            }
         }
+
+        for (candidate in candidateIds) {
+            val addonMeta = runCatching { StremioAddonManager.fetchMetaFromAddons("series", candidate) }.getOrNull()
+                ?: runCatching { StremioAddonManager.fetchMetaFromAddons("tv", candidate) }.getOrNull()
+            if (addonMeta != null && addonMeta.safeVideos.isNotEmpty()) {
+                val validIds = (candidateIds + listOfNotNull(addonMeta.id.substringBefore(":"), addonMeta.imdbId))
+                    .filter { it.isNotBlank() }
+                val seasonEps = addonMeta.safeVideos
+                    .filter { (it.season ?: 1) == seasonNumber }
+                    .filter { videoBelongsToSeries(it.id, validIds) }
+                    .mapIndexed { idx, v ->
+                        val epNum = v.episode ?: v.number ?: (idx + 1)
+                        Episode(
+                            id = v.id ?: "$candidate:$seasonNumber:$epNum",
+                            episodeNumber = epNum,
+                            seasonNumber = v.season ?: seasonNumber,
+                            name = v.title ?: v.name ?: "Episode $epNum",
+                            overview = v.overview ?: "",
+                            stillPath = v.thumbnail ?: addonMeta.poster,
+                            airDate = v.released?.take(10) ?: "",
+                        )
+                    }
+                    .distinctBy { it.episodeNumber }
+                    .sortedBy { it.episodeNumber }
+                if (seasonEps.isNotEmpty()) return seasonEps
+            }
+        }
+
         if (PrefsStore.getTmdbApiKey().isNotBlank()) {
-            val eps = tmdbClient.fetchSeasonEpisodes("series", baseId, seasonNumber)
-            if (eps.isNotEmpty()) return eps
+            for (candidate in candidateIds) {
+                val eps = runCatching { tmdbClient.fetchSeasonEpisodes("series", candidate, seasonNumber) }.getOrDefault(emptyList())
+                if (eps.isNotEmpty()) return eps
+            }
         }
         return emptyList()
     }
@@ -413,16 +444,8 @@ class HomeRepository {
         if (!LocalSourcesStore.isDirectProviderEnabled(LocalSourcesStore.PROVIDER_MOVIEBOX) && !id.startsWith("mb:")) {
             return emptyList()
         }
-        val isSeries = type == "series" || type == "tv"
-        val parts = id.split(":")
-        val season = if (isSeries) {
-            val sIdx = if (id.startsWith("tmdb:") || id.startsWith("mb:")) 2 else 1
-            parts.getOrNull(sIdx)?.toIntOrNull() ?: 1
-        } else 0
-        val episode = if (isSeries) {
-            val eIdx = if (id.startsWith("tmdb:") || id.startsWith("mb:")) 3 else 2
-            parts.getOrNull(eIdx)?.toIntOrNull() ?: 1
-        } else 0
+        val isSeries = type.equals("series", true) || type.equals("tv", true)
+        val (_, season, episode) = extractSeriesTarget(id, isSeries)
         val title = meta?.displayTitle?.takeIf { it != "Untitled" } ?: return emptyList()
         val year = meta.displayYear.takeIf { it.length >= 4 }
         return runCatching {
@@ -477,20 +500,8 @@ class HomeRepository {
             return@coroutineScope inspectable
         }
 
-        val isSeries = type == "series" || type == "tv"
-        val parts = id.split(":")
-        val baseId = if ((id.startsWith("tmdb:") || id.startsWith("mb:") || id.startsWith("dr:")) && parts.size >= 2) {
-            "${parts[0]}:${parts[1]}"
-        } else parts.firstOrNull().orEmpty()
-
-        val season = if (isSeries) {
-            val sIdx = if (id.startsWith("tmdb:") || id.startsWith("mb:") || id.startsWith("dr:")) 2 else 1
-            parts.getOrNull(sIdx)?.toIntOrNull() ?: 1
-        } else 0
-        val episode = if (isSeries) {
-            val eIdx = if (id.startsWith("tmdb:") || id.startsWith("mb:") || id.startsWith("dr:")) 3 else 2
-            parts.getOrNull(eIdx)?.toIntOrNull() ?: 1
-        } else 0
+        val isSeries = type.equals("series", true) || type.equals("tv", true)
+        val (baseId, season, episode) = extractSeriesTarget(id, isSeries)
 
         val resolvedMeta = meta ?: runCatching { fetchMeta(type, baseId) }.getOrNull()
         val imdbBase = resolvedMeta?.imdbId?.takeIf { it.startsWith("tt") }
@@ -673,19 +684,8 @@ class HomeRepository {
             ) { DirectSiteScrapers.getCustomStreams(id) }
         }
 
-        val isSeries = type == "series" || type == "tv"
-        val parts = id.split(":")
-        val baseId = if ((id.startsWith("tmdb:") || id.startsWith("mb:") || id.startsWith("dr:")) && parts.size >= 2) {
-            "${parts[0]}:${parts[1]}"
-        } else parts.firstOrNull().orEmpty()
-        val season = if (isSeries) {
-            val sIdx = if (id.startsWith("tmdb:") || id.startsWith("mb:") || id.startsWith("dr:")) 2 else 1
-            parts.getOrNull(sIdx)?.toIntOrNull() ?: 1
-        } else 0
-        val episode = if (isSeries) {
-            val eIdx = if (id.startsWith("tmdb:") || id.startsWith("mb:") || id.startsWith("dr:")) 3 else 2
-            parts.getOrNull(eIdx)?.toIntOrNull() ?: 1
-        } else 0
+        val isSeries = type.equals("series", true) || type.equals("tv", true)
+        val (baseId, season, episode) = extractSeriesTarget(id, isSeries)
 
         val resolvedMeta = meta ?: runCatching { fetchMeta(type, baseId) }.getOrNull()
         val imdbBase = resolvedMeta?.imdbId?.takeIf { it.startsWith("tt") } ?: baseId.takeIf { it.startsWith("tt") }
@@ -1135,16 +1135,76 @@ class HomeRepository {
         fetchIptvChannels().categories
 }
 
-private fun metaIdMatches(metaId: String?, requestedId: String, baseId: String): Boolean {
-    if (metaId.isNullOrBlank()) return false
-    val m = metaId.trim()
-    return m == requestedId || m == baseId || m.substringBefore(':') == baseId.substringBefore(':')
+internal fun normalizeMetaSeasonsModel(meta: Meta): Meta {
+    val videos = meta.safeVideos
+    val existingSeasons = meta.safeSeasons
+    if (videos.isEmpty()) {
+        if (existingSeasons.isEmpty()) return meta
+        val sortedExisting = existingSeasons
+            .filter { it.seasonNumber > 0 || it.episodeCount > 0 || !it.name.isNullOrBlank() }
+            .distinctBy { it.seasonNumber }
+            .sortedWith(compareBy<Season> { if (it.seasonNumber > 0) 0 else 1 }.thenBy { it.seasonNumber })
+        return meta.copy(seasons = sortedExisting)
+    }
+
+    val grouped = videos.groupBy { it.season ?: 1 }
+    val existingByNum = existingSeasons.associateBy { it.seasonNumber }
+    val allSeasonNums = (grouped.keys + existingByNum.keys).distinct()
+    val mergedSeasons = allSeasonNums.mapNotNull { seasonNum ->
+        val eps = grouped[seasonNum].orEmpty()
+        val existing = existingByNum[seasonNum]
+        if (seasonNum == 0 && eps.isEmpty() && (existing == null || existing.episodeCount <= 0)) {
+            return@mapNotNull null
+        }
+        Season(
+            seasonNumber = seasonNum,
+            name = existing?.name?.takeIf { it.isNotBlank() }
+                ?: if (seasonNum == 0) "Specials" else "Season $seasonNum",
+            episodeCount = if (eps.isNotEmpty()) eps.size else (existing?.episodeCount ?: 0),
+            poster = existing?.poster?.takeIf { it.isNotBlank() }
+                ?: eps.firstOrNull { !it.thumbnail.isNullOrBlank() }?.thumbnail
+                ?: meta.poster,
+            airDate = existing?.airDate?.takeIf { it.isNotBlank() }
+                ?: eps.firstOrNull { !it.released.isNullOrBlank() }?.released?.take(10),
+        )
+    }.sortedWith(compareBy<Season> { if (it.seasonNumber > 0) 0 else 1 }.thenBy { it.seasonNumber })
+
+    return meta.copy(
+        seasons = mergedSeasons,
+        totalSeasons = mergedSeasons.count { it.seasonNumber > 0 }.coerceAtLeast(mergedSeasons.size),
+        totalEpisodes = maxOf(meta.totalEpisodes ?: 0, videos.size),
+    )
 }
 
-private fun videoBelongsToSeries(videoId: String?, baseId: String): Boolean {
+internal fun extractSeriesTarget(id: String, isSeries: Boolean): Triple<String, Int, Int> {
+    val parts = id.split(":")
+    if (!isSeries) {
+        return Triple(id, 0, 0)
+    }
+    if (parts.size >= 3) {
+        val last = parts.last().toIntOrNull()
+        val secondLast = parts[parts.size - 2].toIntOrNull()
+        if (last != null && secondLast != null && secondLast in 0..500 && last in 0..5000) {
+            return Triple(parts.dropLast(2).joinToString(":"), secondLast, last)
+        }
+    }
+    val base = if (parts.size >= 2 && (id.startsWith("tmdb:", true) || id.startsWith("mb:", true) || id.startsWith("dr:", true))) {
+        "${parts[0]}:${parts[1]}"
+    } else {
+        parts.firstOrNull().orEmpty()
+    }
+    return Triple(base, 1, 1)
+}
+
+private fun videoBelongsToSeries(videoId: String?, candidateBaseIds: List<String>): Boolean {
     if (videoId.isNullOrBlank()) return true // synthetic id will be rebuilt as baseId:season:episode
     val v = videoId.trim()
     if (!v.contains(':')) return true
     val prefix = v.substringBefore(':')
-    return prefix == baseId.substringBefore(':') || prefix.equals(baseId, ignoreCase = true)
+    return candidateBaseIds.any { cid ->
+        val cPrefix = cid.substringBefore(':')
+        prefix.equals(cPrefix, ignoreCase = true) ||
+            prefix.equals(cid, ignoreCase = true) ||
+            v.startsWith("$cid:", ignoreCase = true)
+    }
 }

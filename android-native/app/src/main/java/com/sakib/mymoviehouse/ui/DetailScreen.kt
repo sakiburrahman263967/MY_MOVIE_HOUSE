@@ -668,6 +668,29 @@ fun DetailScreen(
 
                                 }
                             }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "No episodes loaded for Season ${state.selectedSeason}",
+                                    color = GlassColors.TextTertiary,
+                                    fontSize = 12.sp,
+                                )
+                                GlassPillButton(onClick = { viewModel.selectSeason(state.selectedSeason) }) {
+                                    Text(
+                                        text = "Retry",
+                                        color = GlassColors.AccentHover,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -808,7 +831,10 @@ fun DetailScreen(
                                 type = meta?.type ?: "movie",
                                 posterUrl = meta?.poster,
                                 seasonNumber = state.selectedSeason,
-                                episodeNumber = state.episodes.firstOrNull { it.id == state.selectedEpisodeId }?.episodeNumber,
+                                episodeNumber = state.episodes.firstOrNull {
+                                    it.id == state.selectedEpisodeId ||
+                                        state.selectedEpisodeLabel?.startsWith("S${it.seasonNumber}E${it.episodeNumber} ") == true
+                                }?.episodeNumber,
                                 episodeLabel = state.selectedEpisodeLabel,
                             )
                             DownloadManager.enqueueDownload(context, item)
@@ -1098,7 +1124,10 @@ fun DetailScreen(
                     type = meta?.type ?: "movie",
                     posterUrl = meta?.poster,
                     seasonNumber = state.selectedSeason,
-                    episodeNumber = state.episodes.firstOrNull { it.id == state.selectedEpisodeId }?.episodeNumber,
+                    episodeNumber = state.episodes.firstOrNull {
+                        it.id == state.selectedEpisodeId ||
+                            state.selectedEpisodeLabel?.startsWith("S${it.seasonNumber}E${it.episodeNumber} ") == true
+                    }?.episodeNumber,
                     episodeLabel = state.selectedEpisodeLabel,
                 )
                 DownloadManager.enqueueDownload(context, item)

@@ -12,8 +12,10 @@ import com.sakib.mymoviehouse.data.model.Meta
 import com.sakib.mymoviehouse.data.model.PersonCreditsResponse
 import com.sakib.mymoviehouse.data.model.PersonInfo
 import com.sakib.mymoviehouse.data.model.SubtitleTrack
+import com.sakib.mymoviehouse.data.model.TrailerSource
 import com.sakib.mymoviehouse.data.remote.ApiErrorParser
 import com.sakib.mymoviehouse.data.remote.ResolvedStream
+import com.sakib.mymoviehouse.data.remote.ResolvedTrailer
 import com.sakib.mymoviehouse.data.remote.StreamUrlResolver
 import com.sakib.mymoviehouse.data.remote.YouTubioClient
 import com.sakib.mymoviehouse.data.repository.HomeRepository
@@ -99,6 +101,7 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
     private var lastTrailerQueryKey: String? = null
     private var lastTrailerTitleKey: String? = null
     private var streamsJob: Job? = null
+    private var episodesJob: Job? = null
     private var allowTrailerAutoplay: Boolean = true
 
     fun load(
@@ -114,22 +117,28 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
         lastTrailerQueryKey = null
         lastTrailerTitleKey = null
         streamsJob?.cancel()
+        episodesJob?.cancel()
         allowTrailerAutoplay = !isDataSaver && PrefsStore.isAutoplayTrailers()
 
         val isAzNude = id.startsWith("cs:aznude:")
+        val isInitSeries = type.equals("series", true) || type.equals("tv", true)
         _uiState.value = DetailUiState(
             meta = initialPreview,
             isMetaLoading = true,
             isSavedInWatchlist = PrefsStore.isInWatchlist(id),
-            isStreamsLoading = type != "series",
+            isStreamsLoading = !isInitSeries,
             isAzNudeLoading = isAzNude,
             isTrailerMuted = PrefsStore.isTrailerSoundMuted(),
             isResourcesBoxExpanded = true,
         )
 
-        // Schedule trailer after ~800ms debounce if preview available
+        // Schedule trailer after ~400ms debounce if preview available
         if (!isAzNude && initialPreview != null && allowTrailerAutoplay) {
-            scheduleTrailerFetch(initialPreview.displayTitle, initialPreview.displayYear, seasonNumber = null)
+            scheduleTrailerFetch(
+                title = initialPreview.displayTitle,
+                year = initialPreview.displayYear,
+                seasonNumber = if (isInitSeries) 1 else null,
+            )
         }
 
         viewModelScope.launch {
@@ -175,13 +184,14 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
                 isAzNudeLoading = false,
             )
 
-            // Trigger trailer with official loaded title & year
+            // Trigger trailer with official loaded title, year & Cinemeta trailer fallback
             if (!isAzNude && allowTrailerAutoplay && !_uiState.value.hasTrailerEnded) {
-                val sNum = if (resolvedType == "series" || resolvedType == "tv") 1 else null
+                val isSeriesLoaded = resolvedType.equals("series", true) || resolvedType.equals("tv", true)
+                val sNum = if (isSeriesLoaded) 1 else null
                 scheduleTrailerFetch(loadedMeta.displayTitle, loadedMeta.displayYear, seasonNumber = sNum)
             }
 
-            if (resolvedType == "series" || resolvedType == "tv") {
+            if (resolvedType.equals("series", true) || resolvedType.equals("tv", true)) {
                 val firstSeason = loadedMeta.safeSeasons.firstOrNull { it.seasonNumber > 0 }?.seasonNumber
                     ?: loadedMeta.safeSeasons.firstOrNull()?.seasonNumber
                     ?: 1
@@ -226,6 +236,7 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
             AppLogger.trailer("fetching trailer title='$cleanTitle' year=${year?.take(4)} season=$seasonNumber")
             val resolved = runCatching { YouTubioClient.resolveTrailer(cleanTitle, year, seasonNumber) }.getOrNull()
                 ?: runCatching { repository.fetchTmdbTrailerFallback(currentType, currentId, cleanTitle, year) }.getOrNull()
+                ?: extractMetaTrailerFallback(_uiState.value.meta?.safeTrailers.orEmpty(), cleanTitle)
             AppLogger.trailer("fetch finished title='$cleanTitle' ytId=${resolved?.ytId} directHost=${AppLogger.maskUrl(resolved?.streamUrl)}")
             _uiState.value = _uiState.value.copy(
                 trailerYtId = resolved?.ytId,
@@ -236,6 +247,29 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
                 hasTrailerEnded = false,
             )
         }
+    }
+
+    private fun extractMetaTrailerFallback(
+        trailers: List<TrailerSource>,
+        title: String,
+    ): ResolvedTrailer? {
+        val preferred = trailers
+            .filter { !it.source.isNullOrBlank() }
+            .sortedByDescending { if (it.type.equals("Trailer", ignoreCase = true)) 1 else 0 }
+        for (item in preferred) {
+            val raw = item.source?.trim().orEmpty()
+            val ytId = when {
+                raw.matches(Regex("^[a-zA-Z0-9_-]{6,20}$")) -> raw
+                raw.contains("v=") -> raw.substringAfter("v=").substringBefore("&").trim()
+                raw.contains("youtu.be/") -> raw.substringAfter("youtu.be/").substringBefore("?").trim()
+                else -> ""
+            }
+            if (ytId.matches(Regex("^[a-zA-Z0-9_-]{6,20}$"))) {
+                AppLogger.trailer("Cinemeta trailers fallback hit ytId=$ytId for '$title'")
+                return ResolvedTrailer(ytId = ytId, title = "$title Official Trailer", streamUrl = null)
+            }
+        }
+        return null
     }
 
     fun toggleTrailerMute() {
@@ -387,34 +421,55 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
     }
 
     fun selectSeason(seasonNumber: Int) {
-        val metaId = _uiState.value.meta?.id?.ifBlank { currentId } ?: currentId
+        val currentMeta = _uiState.value.meta
+        val metaId = currentMeta?.id?.ifBlank { currentId } ?: currentId
+        val streamBase = currentMeta?.imdbId?.takeIf { it.startsWith("tt", ignoreCase = true) } ?: metaId
+        episodesJob?.cancel()
+
+        val localEps = currentMeta?.safeVideos
+            ?.filter { (it.season ?: 1) == seasonNumber }
+            ?.mapIndexed { idx, v ->
+                val epNum = v.episode ?: v.number ?: (idx + 1)
+                Episode(
+                    id = v.id?.takeIf { it.isNotBlank() } ?: "$streamBase:$seasonNumber:$epNum",
+                    episodeNumber = epNum,
+                    seasonNumber = v.season ?: seasonNumber,
+                    name = v.title?.takeIf { it.isNotBlank() }
+                        ?: v.name?.takeIf { it.isNotBlank() }
+                        ?: "Episode $epNum",
+                    overview = v.overview ?: "",
+                    stillPath = v.thumbnail ?: currentMeta.poster,
+                    airDate = v.released?.take(10) ?: "",
+                )
+            }
+            ?.distinctBy { it.episodeNumber }
+            ?.sortedBy { it.episodeNumber }
+            .orEmpty()
+
+        if (localEps.isNotEmpty()) {
+            _uiState.value = _uiState.value.copy(
+                selectedSeason = seasonNumber,
+                isEpisodesLoading = false,
+                episodes = localEps,
+            )
+            selectEpisode(localEps.first())
+            return
+        }
+
         _uiState.value = _uiState.value.copy(
             selectedSeason = seasonNumber,
             isEpisodesLoading = true,
             episodes = emptyList(),
         )
 
-        viewModelScope.launch {
-            val epsFromRepo = runCatching { repository.fetchSeasonEpisodes(metaId, seasonNumber) }
-                .getOrDefault(emptyList())
-            val eps = epsFromRepo.ifEmpty {
-                _uiState.value.meta?.safeVideos
-                    ?.filter { (it.season ?: 1) == seasonNumber }
-                    ?.mapIndexed { idx, v ->
-                        val epNum = v.episode ?: v.number ?: (idx + 1)
-                        Episode(
-                            id = v.id ?: "$metaId:$seasonNumber:$epNum",
-                            episodeNumber = epNum,
-                            seasonNumber = v.season ?: seasonNumber,
-                            name = v.title ?: v.name ?: "Episode $epNum",
-                            overview = v.overview ?: "",
-                            stillPath = v.thumbnail,
-                            airDate = v.released?.take(10) ?: "",
-                        )
-                    }
-                    ?.sortedBy { it.episodeNumber }
-                    .orEmpty()
-            }
+        episodesJob = viewModelScope.launch {
+            val eps = runCatching {
+                repository.fetchSeasonEpisodes(
+                    id = metaId,
+                    seasonNumber = seasonNumber,
+                    imdbId = currentMeta?.imdbId,
+                )
+            }.getOrDefault(emptyList())
 
             val firstEp = eps.firstOrNull()
             _uiState.value = _uiState.value.copy(
@@ -425,14 +480,16 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
             if (firstEp != null) {
                 selectEpisode(firstEp)
             } else {
-                loadStreams("series", "$metaId:$seasonNumber:1", label = "S${seasonNumber}E1")
+                loadStreams("series", "$streamBase:$seasonNumber:1", label = "S${seasonNumber}E1")
             }
         }
     }
 
     fun selectEpisode(episode: Episode) {
-        val metaId = _uiState.value.meta?.id?.ifBlank { currentId } ?: currentId
-        val streamId = "$metaId:${episode.seasonNumber}:${episode.episodeNumber}"
+        val currentMeta = _uiState.value.meta
+        val metaId = currentMeta?.id?.ifBlank { currentId } ?: currentId
+        val streamBase = currentMeta?.imdbId?.takeIf { it.startsWith("tt", ignoreCase = true) } ?: metaId
+        val streamId = "$streamBase:${episode.seasonNumber}:${episode.episodeNumber}"
         val label = "S${episode.seasonNumber}E${episode.episodeNumber} • ${episode.name}"
         loadStreams("series", streamId, label = label)
     }

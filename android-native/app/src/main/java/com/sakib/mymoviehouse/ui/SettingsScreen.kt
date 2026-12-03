@@ -2060,10 +2060,18 @@ private fun LazyListScope.homeCatalogTabItems(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            if (enabled) {
-                                Icon(Icons.Filled.CheckCircle, "Enabled", tint = GlassColors.Emerald, modifier = Modifier.size(20.dp))
-                            } else {
-                                Switch(checked = false, onCheckedChange = { viewModel.toggleCatalogSection(cat.catalogKey) })
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (enabled) {
+                                    GlassPillButton(onClick = { viewModel.moveHomeSectionUp(cat.catalogKey) }) {
+                                        Text("▲", color = GlassColors.AccentCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp))
+                                    }
+                                    GlassPillButton(onClick = { viewModel.moveHomeSectionDown(cat.catalogKey) }) {
+                                        Text("▼", color = GlassColors.AccentCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp))
+                                    }
+                                    Icon(Icons.Filled.CheckCircle, "Enabled", tint = GlassColors.Emerald, modifier = Modifier.size(20.dp))
+                                } else {
+                                    Switch(checked = false, onCheckedChange = { viewModel.toggleCatalogSection(cat.catalogKey) })
+                                }
                             }
                         }
                     }

@@ -12,6 +12,10 @@ import com.sakib.mymoviehouse.data.model.Meta
 import com.sakib.mymoviehouse.data.model.PlayableStream
 import com.sakib.mymoviehouse.data.model.Stream
 import com.sakib.mymoviehouse.util.AppLogger
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Local Stremio & Nuvio Addon Manager (100% on-device via OkHttp + SharedPreferences).
@@ -161,13 +165,82 @@ object StremioAddonManager {
         return client.fetchCatalogItems(addon, type, catalogId, extra)
     }
 
-    suspend fun fetchMetaFromAddons(type: String, id: String): Meta? {
+    suspend fun fetchMetaFromAddons(type: String, id: String): Meta? = coroutineScope {
         val enabledAddons = LocalSourcesStore.getAddons().filter { it.enabled }
-        for (addon in enabledAddons) {
-            val res = client.fetchMetaFromAddon(addon, type, id)
-            if (res != null) return res
+        val results = enabledAddons.map { addon ->
+            async {
+                val res = withTimeoutOrNull(8_000L) {
+                    runCatching { client.fetchMetaFromAddon(addon, type, id) }.getOrNull()
+                }
+                addon to res
+            }
+        }.awaitAll().mapNotNull { (addon, meta) ->
+            meta?.let { addon to it }
+        }.toMutableList()
+
+        val baseId = id.substringBefore(":")
+        val isSeries = type.equals("series", ignoreCase = true) || type.equals("tv", ignoreCase = true)
+        if (results.none { it.second.safeVideos.isNotEmpty() } && isSeries && baseId.startsWith("tt", ignoreCase = true)) {
+            val cinemetaFallback = withTimeoutOrNull(8_000L) {
+                runCatching { client.fetchCinemetaMeta("series", baseId) }.getOrNull()
+            }
+            if (cinemetaFallback != null) {
+                results.add(
+                    AddonConfig(
+                        id = "cinemeta",
+                        name = "Cinemeta",
+                        manifestUrl = "https://v3-cinemeta.strem.io/manifest.json",
+                        enabled = true,
+                        builtin = true,
+                    ) to cinemetaFallback
+                )
+            }
         }
-        return null
+
+        if (results.isEmpty()) return@coroutineScope null
+
+        val primaryPair = results.first()
+        val primary = primaryPair.second
+        val videosSource = results.maxByOrNull { it.second.safeVideos.size }?.second ?: primary
+        val seasonsSource = results.maxByOrNull { it.second.safeSeasons.size }?.second ?: primary
+        val mergedVideos = videosSource.safeVideos
+        val mergedSeasons = seasonsSource.safeSeasons
+        val mergedTrailers = results.flatMap { it.second.safeTrailers }
+            .distinctBy { it.source?.trim().orEmpty() }
+            .filter { !it.source.isNullOrBlank() }
+
+        val merged = primary.copy(
+            imdbId = primary.imdbId?.takeIf { it.isNotBlank() }
+                ?: results.firstNotNullOfOrNull { it.second.imdbId?.takeIf { s -> s.isNotBlank() } },
+            tmdbId = primary.tmdbId ?: results.firstNotNullOfOrNull { it.second.tmdbId },
+            poster = primary.poster?.takeIf { it.isNotBlank() }
+                ?: results.firstNotNullOfOrNull { it.second.poster?.takeIf { s -> s.isNotBlank() } },
+            background = primary.background?.takeIf { it.isNotBlank() }
+                ?: primary.backdrop?.takeIf { it.isNotBlank() }
+                ?: results.firstNotNullOfOrNull {
+                    it.second.background?.takeIf { s -> s.isNotBlank() }
+                        ?: it.second.backdrop?.takeIf { s -> s.isNotBlank() }
+                },
+            description = primary.description?.takeIf { it.isNotBlank() }
+                ?: results.firstNotNullOfOrNull { it.second.description?.takeIf { s -> s.isNotBlank() } },
+            genres = primary.safeGenres.ifEmpty {
+                results.firstNotNullOfOrNull { it.second.safeGenres.takeIf { g -> g.isNotEmpty() } }.orEmpty()
+            },
+            cast = primary.safeCast.ifEmpty {
+                results.firstNotNullOfOrNull { it.second.safeCast.takeIf { c -> c.isNotEmpty() } }.orEmpty()
+            },
+            director = primary.safeDirector.ifEmpty {
+                results.firstNotNullOfOrNull { it.second.safeDirector.takeIf { d -> d.isNotEmpty() } }.orEmpty()
+            },
+            seasons = mergedSeasons,
+            videos = mergedVideos,
+            trailers = mergedTrailers,
+        )
+
+        val seasonSummary = mergedVideos.groupBy { it.season ?: 1 }.toSortedMap()
+            .entries.joinToString(",") { (s, list) -> "S$s=${list.size}" }
+        AppLogger.addon("META merged id=$id type=$type addonsHit=${results.size} primary=${primaryPair.first.name} videos=${mergedVideos.size} seasons=[$seasonSummary] trailers=${mergedTrailers.size}")
+        merged
     }
 
     suspend fun searchEnabledAddons(query: String): List<Meta> =
@@ -182,12 +255,8 @@ object StremioAddonManager {
     suspend fun searchCinemeta(query: String): List<Meta> =
         searchEnabledAddons(query)
 
-    suspend fun fetchCinemetaMeta(type: String, id: String): Meta? {
-        val cinemetaAddon = LocalSourcesStore.getAddons().firstOrNull {
-            it.enabled && (it.id.equals("cinemeta", ignoreCase = true) || it.manifestUrl.contains("cinemeta", ignoreCase = true))
-        } ?: return null
-        return client.fetchMetaFromAddon(cinemetaAddon, type, id)
-    }
+    suspend fun fetchCinemetaMeta(type: String, id: String): Meta? =
+        client.fetchCinemetaMeta(type, id)
 
     suspend fun fetchRawStreams(type: String, streamId: String): List<Stream> =
         client.fetchRawStreamsFromAddons(LocalSourcesStore.getAddons(), type, streamId)

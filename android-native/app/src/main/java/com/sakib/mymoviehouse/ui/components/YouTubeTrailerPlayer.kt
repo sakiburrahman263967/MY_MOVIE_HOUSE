@@ -191,7 +191,7 @@ fun YouTubeTrailerBackdrop(
                         }
                     }
 
-                    loadDataWithBaseURL("https://www.youtube.com", html, "text/html", "UTF-8", null)
+                    loadDataWithBaseURL("https://mymoviehouse.app/", html, "text/html", "UTF-8", null)
                 }
             },
             update = { wv ->
@@ -204,17 +204,17 @@ fun YouTubeTrailerBackdrop(
                 if (prevMuted != isMuted) {
                     AppLogger.trailer("YT update muteOnly ytId=$ytId muted=$isMuted")
                     scripts += if (isMuted) {
-                        "window.desiredMuted=true;if(window.ytPlayer&&typeof window.ytPlayer.mute==='function'){window.ytPlayer.mute();}"
+                        "window.desiredMuted=true;if(window.applyTrailerMute){window.applyTrailerMute(true);}"
                     } else {
-                        "window.desiredMuted=false;if(window.ytPlayer&&typeof window.ytPlayer.unMute==='function'){window.ytPlayer.unMute();}"
+                        "window.desiredMuted=false;if(window.applyTrailerMute){window.applyTrailerMute(false);}"
                     }
                 }
                 if (prevActive != isActive) {
                     AppLogger.trailer("YT update activeState ytId=$ytId active=$isActive")
                     scripts += if (isActive) {
-                        "window.desiredActive=true;if(window.ytPlayer&&typeof window.ytPlayer.playVideo==='function'){window.ytPlayer.playVideo();}"
+                        "window.desiredActive=true;if(window.applyTrailerActive){window.applyTrailerActive(true);}"
                     } else {
-                        "window.desiredActive=false;if(window.ytPlayer&&typeof window.ytPlayer.pauseVideo==='function'){window.ytPlayer.pauseVideo();}"
+                        "window.desiredActive=false;if(window.applyTrailerActive){window.applyTrailerActive(false);}"
                     }
                 }
                 wv.tag = isMuted to isActive
@@ -237,8 +237,8 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
           <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
           <style>
             * { margin: 0; padding: 0; box-sizing: border-box; }
-            html, body { width: 100%; height: 100%; overflow: hidden; background: #070A12; }
-            #player { position: absolute; top: 50%; left: 50%; width: 130%; height: 130%; transform: translate(-50%, -50%); pointer-events: none; }
+            html, body { width: 100%; height: 100%; overflow: hidden; background: transparent; }
+            #player, #fallbackFrame { position: absolute; top: 50%; left: 50%; width: 130%; height: 130%; transform: translate(-50%, -50%); pointer-events: none; border: 0; background: transparent; }
           </style>
         </head>
         <body>
@@ -246,17 +246,87 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
           <script src="https://www.youtube.com/iframe_api"></script>
           <script>
             var ytPlayer = null;
+            var fallbackIframe = null;
             var isPlayerReady = false;
             var cuedPlayTriggered = false;
+            var fallbackUsed = false;
             var startMuted = $muteFlag;
             window.desiredMuted = startMuted === 1;
             window.desiredActive = true;
-            var readyTimer = setTimeout(function() {
-              if (!isPlayerReady && window.TrailerBridge) {
-                window.TrailerBridge.onTrailerEvent('readyTimeout');
-                window.TrailerBridge.onTrailerError();
+
+            window.applyTrailerMute = function(muted) {
+              try {
+                if (ytPlayer && typeof ytPlayer.mute === 'function') {
+                  if (muted) ytPlayer.mute(); else ytPlayer.unMute();
+                }
+                if (fallbackIframe && fallbackIframe.contentWindow) {
+                  fallbackIframe.contentWindow.postMessage(JSON.stringify({
+                    event: 'command',
+                    func: muted ? 'mute' : 'unMute',
+                    args: []
+                  }), '*');
+                }
+              } catch (err) {}
+            };
+
+            window.applyTrailerActive = function(active) {
+              try {
+                if (ytPlayer && typeof ytPlayer.playVideo === 'function') {
+                  if (active) ytPlayer.playVideo(); else ytPlayer.pauseVideo();
+                }
+                if (fallbackIframe && fallbackIframe.contentWindow) {
+                  fallbackIframe.contentWindow.postMessage(JSON.stringify({
+                    event: 'command',
+                    func: active ? 'playVideo' : 'pauseVideo',
+                    args: []
+                  }), '*');
+                }
+              } catch (err) {}
+            };
+
+            function launchFallbackEmbed(reason) {
+              if (fallbackUsed) {
+                if (window.TrailerBridge) {
+                  window.TrailerBridge.onTrailerEvent('fallbackExhausted:' + reason);
+                  window.TrailerBridge.onTrailerError();
+                }
+                return;
               }
-            }, 9000);
+              fallbackUsed = true;
+              if (window.TrailerBridge) { window.TrailerBridge.onTrailerEvent('launchFallback:' + reason); }
+              try {
+                if (ytPlayer && typeof ytPlayer.destroy === 'function') { ytPlayer.destroy(); }
+              } catch (err) {}
+              ytPlayer = null;
+              var container = document.getElementById('player');
+              if (container) { container.style.display = 'none'; }
+              var mFlag = window.desiredMuted ? 1 : 0;
+              var iframe = document.createElement('iframe');
+              iframe.id = 'fallbackFrame';
+              iframe.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture');
+              iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+              iframe.src = 'https://www.youtube-nocookie.com/embed/$safeId?autoplay=1&mute=' + mFlag + '&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&enablejsapi=1&origin=https%3A%2F%2Fmymoviehouse.app';
+              var fallbackTimer = setTimeout(function() {
+                if (window.TrailerBridge) { window.TrailerBridge.onTrailerEvent('fallbackActive'); }
+              }, 2500);
+              iframe.onload = function() {
+                clearTimeout(fallbackTimer);
+                if (window.TrailerBridge) { window.TrailerBridge.onTrailerEvent('fallbackLoaded'); }
+              };
+              iframe.onerror = function() {
+                clearTimeout(fallbackTimer);
+                if (window.TrailerBridge) { window.TrailerBridge.onTrailerError(); }
+              };
+              fallbackIframe = iframe;
+              document.body.appendChild(iframe);
+            }
+
+            var readyTimer = setTimeout(function() {
+              if (!isPlayerReady && !fallbackUsed) {
+                launchFallbackEmbed('readyTimeout');
+              }
+            }, 6500);
+
             function onYouTubeIframeAPIReady() {
               if (window.TrailerBridge) { window.TrailerBridge.onTrailerEvent('apiReady'); }
               ytPlayer = new YT.Player('player', {
@@ -272,7 +342,7 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
                   playsinline: 1,
                   rel: 0,
                   mute: startMuted,
-                  origin: 'https://www.youtube.com'
+                  origin: 'https://mymoviehouse.app'
                 },
                 events: {
                   onReady: function(e) {
@@ -296,9 +366,12 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
                   },
                   onError: function(e) {
                     if (readyTimer) { clearTimeout(readyTimer); readyTimer = null; }
-                    if (window.TrailerBridge) {
-                      window.TrailerBridge.onTrailerEvent('error=' + (e && e.data));
-                      window.TrailerBridge.onTrailerError();
+                    var code = e && e.data;
+                    if (window.TrailerBridge) { window.TrailerBridge.onTrailerEvent('error=' + code); }
+                    if (code === 100) {
+                      if (window.TrailerBridge) { window.TrailerBridge.onTrailerError(); }
+                    } else {
+                      launchFallbackEmbed('ytErr_' + code);
                     }
                   }
                 }

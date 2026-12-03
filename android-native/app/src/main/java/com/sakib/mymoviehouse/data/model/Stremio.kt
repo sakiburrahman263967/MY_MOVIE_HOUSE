@@ -99,6 +99,7 @@ data class Meta(
     val embed: String? = null,
     val addonId: String? = null,
     val addonName: String? = null,
+    val trailers: List<TrailerSource> = emptyList(),
 ) {
     val displayTitle: String
         get() = name?.takeIf { it.isNotBlank() } ?: title?.takeIf { it.isNotBlank() } ?: "Untitled"
@@ -114,12 +115,18 @@ data class Meta(
     val safeDirector: List<String> get() = (director as? List<String>).orEmpty()
     val safeVideos: List<Video> get() = (videos as? List<Video>).orEmpty()
     val safeSeasons: List<Season> get() = (seasons as? List<Season>).orEmpty()
+    val safeTrailers: List<TrailerSource> get() = (trailers as? List<TrailerSource>).orEmpty()
 
     val bestBackdrop: String?
         get() = background?.takeIf { it.isNotBlank() }
             ?: backdrop?.takeIf { it.isNotBlank() }
             ?: poster?.takeIf { it.isNotBlank() }
 }
+
+data class TrailerSource(
+    val source: String? = null,
+    val type: String? = null,
+)
 
 data class CastMember(
     val name: String = "",

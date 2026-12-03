@@ -306,16 +306,24 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
     }
 
     private fun curateTop12Adult(defs: List<Catalog>): List<Catalog> {
-        val priorityHints = listOf(
-            "film1k", "aznude", "xnxx", "xvideos", "javguru", "javmost",
-            "perverzija", "eporner", "actionview", "desisins", "allporn", "hentai"
-        )
-        val sorted = defs.sortedBy { cat ->
-            val hay = "${cat.addonId.orEmpty()} ${cat.name}".lowercase()
-            val idx = priorityHints.indexOfFirst { hay.contains(it) }
-            if (idx >= 0) idx else 100
+        val pinnedKeys = listOf("film1k", "aznude")
+        val pinned = mutableListOf<Catalog>()
+        val rest = mutableListOf<Catalog>()
+
+        for (cat in defs) {
+            val hay = "${cat.addonId.orEmpty()} ${cat.name} ${cat.id}".lowercase()
+            if (pinnedKeys.any { hay.contains(it) }) {
+                pinned.add(cat)
+            } else {
+                rest.add(cat)
+            }
         }
-        return sorted.take(12)
+        // Sort pinned to put film1k then aznude first
+        val sortedPinned = pinned.sortedBy { cat ->
+            val hay = "${cat.addonId.orEmpty()} ${cat.name}".lowercase()
+            pinnedKeys.indexOfFirst { hay.contains(it) }.let { if (it >= 0) it else 99 }
+        }
+        return (sortedPinned + rest).take(12)
     }
 
     private suspend fun hydrateCatalogDefs(
