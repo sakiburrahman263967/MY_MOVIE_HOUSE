@@ -502,13 +502,16 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
     }
 
     private fun isAdultCatalog(cat: Catalog): Boolean {
-        val text = "${cat.addonId.orEmpty()} ${cat.addonName.orEmpty()} ${cat.name} ${cat.id}".lowercase()
-        val adultKeywords = listOf(
-            "cxxx", "adult", "porn", "xvideo", "xnxx", "jav", "superjav",
+        val addonLower = "${cat.addonId.orEmpty()} ${cat.addonName.orEmpty()} ${cat.groupName.orEmpty()}".lowercase()
+        val catIdLower = cat.id.lowercase()
+        val adultProviderKeywords = listOf(
+            "cxxx", "porn", "xvideo", "xnxx", "jav", "superjav",
             "hentai", "cam4", "ptube", "eporner", "xhamster", "perverzija",
-            "actionview", "desisins", "film1k", "aznude", "erotic", "nude", "nsfw"
+            "actionview", "desisins", "film1k", "aznude", "faphouse", "adulttime", "javguru", "erotic", "nsfw"
         )
-        return adultKeywords.any { text.contains(it) } ||
-            cat.safeGenres.any { it.contains("adult", true) || it.contains("erotica", true) || it.contains("nsfw", true) }
+        val isProviderAdult = adultProviderKeywords.any { addonLower.contains(it) || catIdLower.contains(it) }
+        val hasAdultGenre = cat.safeGenres.any { it.equals("Adult", true) || it.equals("XXX", true) || it.equals("18+", true) || it.equals("NSFW", true) || it.equals("Erotica", true) }
+        val hasAdultExtra = cat.safeExtra.any { e -> e.options.any { o -> o.equals("Adult", true) || o.equals("18+", true) || o.equals("XXX", true) } }
+        return isProviderAdult || hasAdultGenre || hasAdultExtra
     }
 }

@@ -31,6 +31,12 @@ object PrefsStore {
     private const val KEY_PREF_QUALITY = "preferred_quality"
     private const val KEY_PREF_AUDIO = "preferred_audio_lang"
     private const val KEY_CUSTOM_PLATFORMS = "custom_streaming_platforms_json"
+    private const val KEY_ADULT_CONFIRMED = "adult_age_confirmed"
+
+    fun isAdultConfirmed(): Boolean = prefs?.getBoolean(KEY_ADULT_CONFIRMED, false) == true
+    fun setAdultConfirmed(confirmed: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_ADULT_CONFIRMED, confirmed)?.apply()
+    }
 
     // Download settings keys
     private const val KEY_DL_QUALITY = "dl_preferred_quality"

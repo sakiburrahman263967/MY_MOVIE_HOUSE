@@ -188,11 +188,16 @@ object DirectSiteScrapers {
         val html = HttpClients.getString(
             url = targetUrl,
             headers = mapOf("User-Agent" to CHROME_UA),
-        ) ?: return emptyList()
-
-        val doc = Jsoup.parse(html, targetUrl)
-        val articles = doc.select("article")
+        )
+        val respSize = html?.length ?: 0
+        val httpStatus = if (html != null) 200 else 500
+        val doc = html?.let { Jsoup.parse(it, targetUrl) }
+        val articles = doc?.select("article") ?: emptyList()
         val items = mutableListOf<Meta>()
+        val parsedCount = articles.size
+        val failedSelector = if (parsedCount == 0) "article" else ""
+        AppLogger.provider("PROVIDERS: Film1K url=$targetUrl status=$httpStatus size=$respSize items=$parsedCount failedSelector='$failedSelector'")
+
         for (art in articles) {
             val a = art.selectFirst("a[href]") ?: continue
             val link = a.absUrl("href").takeIf { it.startsWith("http") } ?: a.attr("href")
@@ -250,7 +255,13 @@ object DirectSiteScrapers {
             url = targetUrl,
             headers = mapOf("User-Agent" to CHROME_UA),
         )
-        val items = if (!html.isNullOrBlank()) parseAzNudeListDocument(Jsoup.parse(html, targetUrl)) else mutableListOf()
+        val respSize = html?.length ?: 0
+        val httpStatus = if (html != null) 200 else 500
+        val doc = html?.let { Jsoup.parse(it, targetUrl) }
+        val items = if (doc != null) parseAzNudeListDocument(doc) else mutableListOf()
+        val parsedCount = items.size
+        val failedSelector = if (parsedCount == 0) "a.link, .thumb, article" else ""
+        AppLogger.provider("PROVIDERS: AzNude url=$targetUrl status=$httpStatus size=$respSize items=$parsedCount failedSelector='$failedSelector'")
 
         // AZNude's /search.html renders results via client-side Google CSE; provide direct slug + letter browse fallback
         if (q.isNotBlank() && items.isEmpty()) {
