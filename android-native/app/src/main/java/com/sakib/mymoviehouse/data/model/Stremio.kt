@@ -52,6 +52,21 @@ data class Catalog(
         get() = safeExtraRequired.any { it.equals("search", ignoreCase = true) } ||
             safeExtra.any { it.name.equals("search", ignoreCase = true) } ||
             id.contains("search", ignoreCase = true)
+
+    val isAdult: Boolean
+        get() {
+            val addonLower = "${addonId.orEmpty()} ${addonName.orEmpty()} ${groupName.orEmpty()}".lowercase()
+            val catIdLower = id.lowercase()
+            val adultProviderKeywords = listOf(
+                "cxxx", "porn", "xvideo", "xnxx", "jav", "superjav",
+                "hentai", "cam4", "ptube", "eporner", "xhamster", "perverzija",
+                "actionview", "desisins", "film1k", "aznude", "faphouse", "adulttime", "javguru", "erotic", "nsfw"
+            )
+            val isProviderAdult = adultProviderKeywords.any { addonLower.contains(it) || catIdLower.contains(it) }
+            val hasAdultGenre = safeGenres.any { it.equals("Adult", true) || it.equals("XXX", true) || it.equals("18+", true) || it.equals("NSFW", true) || it.equals("Erotica", true) }
+            val hasAdultExtra = safeExtra.any { e -> e.options.orEmpty().any { o -> o.equals("Adult", true) || o.equals("18+", true) || o.equals("XXX", true) } }
+            return isProviderAdult || hasAdultGenre || hasAdultExtra
+        }
 }
 
 /** Stremio / TMDB meta item (movie or series). */
