@@ -3,6 +3,7 @@ package com.sakib.mymoviehouse.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.sakib.mymoviehouse.data.local.LocalCloudstreamProxy
+import com.sakib.mymoviehouse.data.local.LocalSourcesStore
 import com.sakib.mymoviehouse.data.model.AddIptvPlaylistRequest
 import com.sakib.mymoviehouse.data.model.AddonHealthItem
 import com.sakib.mymoviehouse.data.model.AddonInfo
@@ -12,11 +13,13 @@ import com.sakib.mymoviehouse.data.model.EmbyServerConfig
 import com.sakib.mymoviehouse.data.model.IptvPlaylist
 import com.sakib.mymoviehouse.data.remote.ApiErrorParser
 import com.sakib.mymoviehouse.data.repository.HomeRepository
+import com.sakib.mymoviehouse.util.AppLogger
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 enum class AddonsTab(val label: String) {
@@ -59,6 +62,13 @@ class AddonsViewModel(private val repository: HomeRepository = HomeRepository())
 
     init {
         loadAll()
+        viewModelScope.launch {
+            LocalSourcesStore.addonsFlow
+                .drop(1)
+                .collect {
+                    _uiState.value = _uiState.value.copy(addons = repository.fetchAddons())
+                }
+        }
     }
 
     fun selectTab(tab: AddonsTab) {
@@ -115,6 +125,7 @@ class AddonsViewModel(private val repository: HomeRepository = HomeRepository())
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isSubmitting = true, statusMessage = null, isError = false)
             try {
+                AppLogger.addon("AddonsViewModel.addAddon -> host=${AppLogger.maskUrl(trimmed)}")
                 val added = repository.addAddon(trimmed, name)
                 val updated = repository.fetchAddons()
                 _uiState.value = _uiState.value.copy(
@@ -124,6 +135,7 @@ class AddonsViewModel(private val repository: HomeRepository = HomeRepository())
                     isError = false,
                 )
             } catch (e: Exception) {
+                AppLogger.addonError("AddonsViewModel.addAddon failed: ${e.localizedMessage}", e)
                 _uiState.value = _uiState.value.copy(
                     isSubmitting = false,
                     statusMessage = ApiErrorParser.format(e, "Failed to install addon"),
@@ -135,14 +147,16 @@ class AddonsViewModel(private val repository: HomeRepository = HomeRepository())
 
     fun toggleAddon(id: String) {
         runCatching {
-            repository.toggleAddon(id)
+            val toggled = repository.toggleAddon(id)
+            AppLogger.addon("AddonsViewModel.toggleAddon -> id=$id enabled=${toggled.enabled}")
             _uiState.value = _uiState.value.copy(addons = repository.fetchAddons())
         }
     }
 
     fun removeAddon(id: String) {
         runCatching {
-            repository.removeAddon(id)
+            val removed = repository.removeAddon(id)
+            AppLogger.addon("AddonsViewModel.removeAddon -> id=$id removed=$removed")
             _uiState.value = _uiState.value.copy(
                 addons = repository.fetchAddons(),
                 statusMessage = "Addon removed.",

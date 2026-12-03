@@ -1,12 +1,18 @@
 package com.sakib.mymoviehouse
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -14,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -45,6 +52,7 @@ import com.sakib.mymoviehouse.ui.components.LivePipSession
 import com.sakib.mymoviehouse.ui.components.LiveTvPipOverlay
 import com.sakib.mymoviehouse.ui.theme.LiquidGlassBackground
 import com.sakib.mymoviehouse.ui.theme.LiquidGlassTheme
+import com.sakib.mymoviehouse.util.AppLogger
 import com.sakib.mymoviehouse.viewmodel.AddonsTab
 import com.sakib.mymoviehouse.viewmodel.HomeViewModel
 
@@ -55,6 +63,23 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             LiquidGlassTheme {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val notifLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.RequestPermission(),
+                    ) { granted ->
+                        AppLogger.dl("POST_NOTIFICATIONS permission result granted=$granted")
+                    }
+                    LaunchedEffect(Unit) {
+                        val granted = ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.POST_NOTIFICATIONS,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (!granted) {
+                            AppLogger.dl("Requesting runtime POST_NOTIFICATIONS permission on API ${Build.VERSION.SDK_INT}")
+                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
+                }
                 val navController = rememberNavController()
                 val backStackEntry by navController.currentBackStackEntryAsState()
                 val currentRoute = backStackEntry?.destination?.route

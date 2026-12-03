@@ -10,6 +10,7 @@ import com.sakib.mymoviehouse.data.model.Meta
 import com.sakib.mymoviehouse.data.model.PersonCreditsResponse
 import com.sakib.mymoviehouse.data.model.PersonInfo
 import com.sakib.mymoviehouse.data.model.Season
+import com.sakib.mymoviehouse.util.AppLogger
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -539,6 +540,74 @@ class TmdbClient {
         val data = HttpClients.getJson<JsonObject>(url) ?: return emptyList()
         val results = data.getAsJsonArray("results") ?: return emptyList()
         return parseTmdbList(results)
+    }
+
+    suspend fun fetchTrailerYouTubeKey(
+        type: String,
+        rawId: String,
+        title: String?,
+        year: String?,
+    ): ResolvedTrailer? {
+        if (apiKey.isBlank()) return null
+        val isTv = type.equals("series", true) || type.equals("tv", true)
+        val tmdbType = if (isTv) "tv" else "movie"
+        var numericId = resolveNumericTmdbId(type, rawId)
+        if (numericId == null && !title.isNullOrBlank()) {
+            val cleanTitle = title.trim()
+            val y = year?.take(4)?.takeIf { it.length == 4 }
+            val yearParam = if (y != null) {
+                if (isTv) "&first_air_date_year=$y" else "&year=$y"
+            } else ""
+            val searchUrl = "$TMDB_BASE/search/$tmdbType?api_key=$apiKey&query=${enc(cleanTitle)}$yearParam"
+            val (sOk, _, sBody) = HttpClients.timedGetString(searchUrl)
+            if (sOk && !sBody.isNullOrBlank()) {
+                val sObj = runCatching { HttpClients.gson.fromJson(sBody, JsonObject::class.java) }.getOrNull()
+                numericId = sObj?.getAsJsonArray("results")?.firstOrNull()?.asJsonObject?.int("id")
+            }
+        }
+        if (numericId == null) return null
+
+        val videosUrl = "$TMDB_BASE/$tmdbType/$numericId/videos?api_key=$apiKey"
+        val (ok, elapsed, body) = HttpClients.timedGetString(videosUrl)
+        if (!ok || body.isNullOrBlank()) {
+            AppLogger.trailer("TMDB videos failed status=$body type=$tmdbType tmdbId=$numericId (${elapsed}ms)")
+            return null
+        }
+
+        val root = runCatching { HttpClients.gson.fromJson(body, JsonObject::class.java) }.getOrNull()
+            ?: return null
+        val results = root.getAsJsonArray("results") ?: return null
+        val candidates = results.mapNotNull { el ->
+            val obj = el.asJsonObject
+            val site = obj.str("site").orEmpty()
+            val key = obj.str("key").orEmpty()
+            if (!site.equals("YouTube", ignoreCase = true) || key.isBlank()) return@mapNotNull null
+            val vType = obj.str("type").orEmpty()
+            val vName = obj.str("name").orEmpty()
+            val official = runCatching { obj.get("official")?.takeIf { !it.isJsonNull }?.asBoolean == true }.getOrDefault(false)
+            val lang = obj.str("iso_639_1").orEmpty()
+            val lowerName = vName.lowercase()
+            if (lowerName.contains("reaction") || lowerName.contains("parody") || lowerName.contains("fan made")) {
+                return@mapNotNull null
+            }
+            var score = 0
+            when {
+                vType.equals("Trailer", ignoreCase = true) -> score += 40
+                vType.equals("Teaser", ignoreCase = true) -> score += 20
+                vType.equals("Clip", ignoreCase = true) -> score += 5
+            }
+            if (official) score += 25
+            if (lowerName.contains("official trailer")) score += 15
+            if (lang.equals("en", ignoreCase = true)) score += 5
+            Triple(key, vName.ifBlank { "${title.orEmpty()} Official Trailer".trim() }, score)
+        }
+        val best = candidates.maxByOrNull { it.third } ?: return null
+        AppLogger.trailer("TMDB fallback hit ytId=${best.first} type=$tmdbType tmdbId=$numericId (${elapsed}ms)")
+        return ResolvedTrailer(
+            ytId = best.first,
+            title = best.second,
+            streamUrl = null,
+        )
     }
 
     private fun interleaveResults(movieJson: JsonObject?, tvJson: JsonObject?): List<Meta> {

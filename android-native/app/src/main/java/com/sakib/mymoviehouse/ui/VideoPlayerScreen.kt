@@ -559,7 +559,7 @@ fun VideoPlayerScreen(
     LaunchedEffect(volumePct, isMuted, audioMode, useLibVlc, vlcHolder) {
         if (useLibVlc) {
             vlcHolder?.second?.let { mp ->
-                runCatching { mp.volume = if (isMuted) 0 else volumePct.coerceIn(0, 200) }
+                runCatching { mp.setVolume(if (isMuted) 0 else volumePct.coerceIn(0, 200)) }
                 AudioEffectsHelper.applyLibVlcAudioMode(
                     mediaPlayer = mp,
                     audioMode = AudioEffectsHelper.effectiveMode(audioMode, useLibVlc = true),
@@ -584,7 +584,7 @@ fun VideoPlayerScreen(
     LaunchedEffect(subtitleOffsetSec, useLibVlc, vlcHolder) {
         if (useLibVlc) {
             vlcHolder?.second?.let { mp ->
-                runCatching { mp.spuDelay = (subtitleOffsetSec * 1_000_000f).toLong() }
+                runCatching { mp.setSpuDelay((subtitleOffsetSec * 1_000_000f).toLong()) }
             }
         }
     }
@@ -592,22 +592,28 @@ fun VideoPlayerScreen(
     LaunchedEffect(aspectIndex, useLibVlc, vlcHolder) {
         if (useLibVlc) {
             vlcHolder?.second?.let { mp ->
-                mp.setVideoScale(
-                    when (ASPECT_MODES[aspectIndex]) {
-                        "Fill" -> MediaPlayer.ScaleType.SURFACE_FILL
-                        "16:9" -> MediaPlayer.ScaleType.SURFACE_16_9
-                        "4:3" -> MediaPlayer.ScaleType.SURFACE_4_3
-                        "21:9" -> MediaPlayer.ScaleType.SURFACE_235_1
-                        else -> MediaPlayer.ScaleType.SURFACE_FIT_SCREEN
-                    }
-                )
+                val mode = ASPECT_MODES[aspectIndex]
+                if (mode == "21:9") {
+                    mp.setAspectRatio("235:100")
+                    mp.setVideoScale(MediaPlayer.ScaleType.SURFACE_BEST_FIT)
+                } else {
+                    mp.setAspectRatio(null)
+                    mp.setVideoScale(
+                        when (mode) {
+                            "Fill" -> MediaPlayer.ScaleType.SURFACE_FILL
+                            "16:9" -> MediaPlayer.ScaleType.SURFACE_16_9
+                            "4:3" -> MediaPlayer.ScaleType.SURFACE_4_3
+                            else -> MediaPlayer.ScaleType.SURFACE_FIT_SCREEN
+                        }
+                    )
+                }
             }
         }
     }
 
     LaunchedEffect(playbackSpeed, useLibVlc, vlcHolder, exoPlayer) {
         if (useLibVlc) {
-            vlcHolder?.second?.rate = playbackSpeed
+            vlcHolder?.second?.setRate(playbackSpeed)
         } else {
             exoPlayer?.setPlaybackSpeed(playbackSpeed)
         }
@@ -657,7 +663,7 @@ fun VideoPlayerScreen(
         val maxDur = if (durationMs > 0L) durationMs else Long.MAX_VALUE
         val safeTarget = target.coerceIn(0L, maxDur)
         if (useLibVlc) {
-            vlcHolder?.second?.time = safeTarget
+            vlcHolder?.second?.setTime(safeTarget)
         } else {
             exoPlayer?.seekTo(safeTarget)
         }
@@ -687,7 +693,7 @@ fun VideoPlayerScreen(
         if (useLibVlc) {
             vlcHolder?.second?.let { mp ->
                 mp.pause()
-                mp.time = 0L
+                mp.setTime(0L)
             }
         } else {
             exoPlayer?.let { exo ->
@@ -763,7 +769,7 @@ fun VideoPlayerScreen(
                                     accumulated.addAll(fresh)
                                     liveRawStreams = accumulated.toList()
                                     if (!hasManualChoice && activeStreamUrl == DUMMY_VIDEO_URL) {
-                                        autoPickCandidate = StreamUrlResolver.sortStreams(accumulated).firstOrNull()
+                                        autoPickCandidate = StreamUrlResolver.sortStreams(accumulated).firstOrNull { it.isPlayable }
                                     }
                                 }
                             }
@@ -905,14 +911,14 @@ fun VideoPlayerScreen(
                         playbackError = null
                         val len = mp.length
                         if (len > 0) durationMs = len
-                        runCatching { mp.volume = if (isMuted) 0 else volumePct.coerceIn(0, 200) }
+                        runCatching { mp.setVolume(if (isMuted) 0 else volumePct.coerceIn(0, 200)) }
                         AudioEffectsHelper.applyLibVlcAudioMode(
                             mp,
                             AudioEffectsHelper.effectiveMode(audioMode, useLibVlc = true),
                         )
                         if (!seekedInitial && resumeAnchorMs > 0L && !isLiveTv) {
                             seekedInitial = true
-                            mp.time = resumeAnchorMs
+                            mp.setTime(resumeAnchorMs)
                         }
                         applyVideoEffectsNow()
                     }
@@ -2469,7 +2475,7 @@ fun VideoPlayerScreen(
                         customCues = emptyList()
                         customSubLabel = null
                         subtitleEnabled = false
-                        if (useLibVlc) vlcHolder?.second?.spuTrack = -1
+                        if (useLibVlc) vlcHolder?.second?.setSpuTrack(-1)
                         else exoPlayer?.let { exo ->
                             exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
                                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
@@ -2486,7 +2492,7 @@ fun VideoPlayerScreen(
                                 val parsed = parseSrtOrVtt(txt)
                                 customCues = parsed
                                 customSubLabel = "${formatLanguageName(sub.name)} (${parsed.size} cues)"
-                                if (useLibVlc) vlcHolder?.second?.spuTrack = -1
+                                if (useLibVlc) vlcHolder?.second?.setSpuTrack(-1)
                                 else exoPlayer?.let { exo ->
                                     exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
                                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
@@ -2511,7 +2517,7 @@ fun VideoPlayerScreen(
                         customCues = emptyList()
                         customSubLabel = null
                         subtitleEnabled = true
-                        vlcHolder?.second?.spuTrack = trackId
+                        vlcHolder?.second?.setSpuTrack(trackId)
                         showOsd("Subtitles: $trackName")
                     },
                     onSelectEmbeddedExoSub = { trackGroup, trackIndex, trackName ->

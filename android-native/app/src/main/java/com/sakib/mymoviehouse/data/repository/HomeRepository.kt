@@ -36,9 +36,11 @@ import com.sakib.mymoviehouse.data.remote.FtpDirectoryScanner
 import com.sakib.mymoviehouse.data.remote.IptvClient
 import com.sakib.mymoviehouse.data.remote.LoadedCs3PluginInfo
 import com.sakib.mymoviehouse.data.remote.MovieBoxDramachiClient
+import com.sakib.mymoviehouse.data.remote.ResolvedTrailer
 import com.sakib.mymoviehouse.data.remote.StreamUrlResolver
 import com.sakib.mymoviehouse.data.remote.StremioAddonManager
 import com.sakib.mymoviehouse.data.remote.TmdbClient
+import com.sakib.mymoviehouse.util.AppLogger
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -330,6 +332,18 @@ class HomeRepository {
         return tmdbClient.fetchSimilar(type, id)
     }
 
+    suspend fun fetchTmdbTrailerFallback(
+        type: String,
+        id: String,
+        title: String?,
+        year: String?,
+    ): ResolvedTrailer? {
+        if (DirectSiteScrapers.isCustomScrapedId(id) || PrefsStore.getTmdbApiKey().isBlank()) {
+            return null
+        }
+        return tmdbClient.fetchTrailerYouTubeKey(type, id, title, year)
+    }
+
     suspend fun fetchAzNudeDetail(id: String): AzNudePageDetail? =
         DirectSiteScrapers.scrapeAzNudeDetail(id)
 
@@ -446,20 +460,21 @@ class HomeRepository {
             val t0 = System.currentTimeMillis()
             onAddonStatus(AddonScanStatus(id = "cs-direct", name = "Direct Site Extractor", status = "loading"))
             val res = runCatching { DirectSiteScrapers.getCustomStreams(id) }.getOrDefault(emptyList())
-            val playable = res.filter { StreamUrlResolver.isValidPlayableStream(it) }
+            val inspectable = res.filter { StreamUrlResolver.isInspectableStream(it) }
+            AppLogger.streams("source=cs-direct count=${inspectable.size} (${System.currentTimeMillis() - t0}ms)")
             onAddonStatus(
                 AddonScanStatus(
                     id = "cs-direct",
                     name = "Direct Site Extractor",
-                    status = if (playable.isNotEmpty()) "ok" else "empty",
-                    count = playable.size,
+                    status = if (inspectable.isNotEmpty()) "ok" else "empty",
+                    count = inspectable.size,
                     latencyMs = System.currentTimeMillis() - t0,
                 )
             )
-            if (playable.isNotEmpty()) {
-                onStreamsBatch?.invoke(playable)
+            if (inspectable.isNotEmpty()) {
+                onStreamsBatch?.invoke(inspectable)
             }
-            return@coroutineScope playable
+            return@coroutineScope inspectable
         }
 
         val isSeries = type == "series" || type == "tv"
@@ -627,14 +642,18 @@ class HomeRepository {
             }
         }
 
-        (ftpDeferred.await() +
+        val merged = (ftpDeferred.await() +
             embyBdixDeferred.await() +
             movieBoxDeferred.await() +
             dramachiDeferred.await() +
             cs3Deferred.await() +
             stremioDeferred.await())
-            .filter { StreamUrlResolver.isValidPlayableStream(it) }
-            .distinctBy { it.url ?: it.rawUrl ?: it.externalUrl }
+            .filter { StreamUrlResolver.isInspectableStream(it) }
+            .distinctBy {
+                "${it.addonId.orEmpty()}|${it.url.orEmpty()}|${it.rawUrl.orEmpty()}|${it.externalUrl.orEmpty()}|${it.infoHash.orEmpty()}|${it.ytId.orEmpty()}|${it.name.orEmpty()}|${it.title.orEmpty()}"
+            }
+        AppLogger.streams("fetchStreamsStreaming merged=${merged.size} for id=$id")
+        merged
     }
 
     suspend fun retrySingleStreamSource(
@@ -791,40 +810,46 @@ class HomeRepository {
         onAddonStatus(AddonScanStatus(id = id, name = name, status = "loading"))
         return try {
             val res = withTimeout(timeoutMs) { block() }
-            val playable = res.filter { StreamUrlResolver.isValidPlayableStream(it) }
+            val inspectable = res.filter { StreamUrlResolver.isInspectableStream(it) }
+            val ms = System.currentTimeMillis() - t0
+            AppLogger.streams("source=$id status=${if (inspectable.isNotEmpty()) "ok" else "empty"} raw=${res.size} kept=${inspectable.size} (${ms}ms)")
             onAddonStatus(
                 AddonScanStatus(
                     id = id,
                     name = name,
-                    status = if (playable.isNotEmpty()) "ok" else "empty",
-                    count = playable.size,
-                    latencyMs = System.currentTimeMillis() - t0,
+                    status = if (inspectable.isNotEmpty()) "ok" else "empty",
+                    count = inspectable.size,
+                    latencyMs = ms,
                 )
             )
-            if (playable.isNotEmpty()) {
-                onStreamsBatch?.invoke(playable)
+            if (inspectable.isNotEmpty()) {
+                onStreamsBatch?.invoke(inspectable)
             }
-            playable
+            inspectable
         } catch (_: TimeoutCancellationException) {
+            val ms = System.currentTimeMillis() - t0
+            AppLogger.streams("source=$id timed out (${timeoutMs / 1000}s)")
             onAddonStatus(
                 AddonScanStatus(
                     id = id,
                     name = name,
                     status = "error",
                     count = 0,
-                    latencyMs = System.currentTimeMillis() - t0,
+                    latencyMs = ms,
                     error = "Timed out (${timeoutMs / 1000}s)",
                 )
             )
             emptyList()
         } catch (e: Exception) {
+            val ms = System.currentTimeMillis() - t0
+            AppLogger.streamsError("source=$id failed", e)
             onAddonStatus(
                 AddonScanStatus(
                     id = id,
                     name = name,
                     status = "error",
                     count = 0,
-                    latencyMs = System.currentTimeMillis() - t0,
+                    latencyMs = ms,
                     error = e.localizedMessage ?: "Failed",
                 )
             )
@@ -901,7 +926,9 @@ class HomeRepository {
     fun toggleProviderResource(item: ProviderResourceItem) {
         when {
             item.id.startsWith("stremio:") -> {
-                LocalSourcesStore.toggleAddon(item.id.removePrefix("stremio:"))
+                val addonId = item.id.removePrefix("stremio:")
+                val toggled = LocalSourcesStore.toggleAddon(addonId)
+                StremioAddonManager.invalidateManifestCache(toggled?.manifestUrl)
             }
             item.id.startsWith("cs:") && item.repoId != null && item.pluginKey != null -> {
                 toggleCloudStreamPlugin(item.repoId, item.pluginKey)
@@ -920,7 +947,10 @@ class HomeRepository {
         val csIds = items.filter { it.id.startsWith("cs:") }
             .map { it.id }.toSet()
 
-        if (stremioIds.isNotEmpty()) LocalSourcesStore.setAddonsEnabledBatch(stremioIds, enabled)
+        if (stremioIds.isNotEmpty()) {
+            LocalSourcesStore.setAddonsEnabledBatch(stremioIds, enabled)
+            StremioAddonManager.invalidateManifestCache(null)
+        }
         if (directIds.isNotEmpty()) LocalSourcesStore.setDirectProvidersEnabledBatch(directIds, enabled)
         if (csIds.isNotEmpty()) LocalSourcesStore.setCloudStreamPluginsEnabledBatch(csIds, enabled)
     }

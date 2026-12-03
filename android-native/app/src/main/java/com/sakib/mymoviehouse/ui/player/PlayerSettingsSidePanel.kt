@@ -764,7 +764,7 @@ fun PlayerSettingsSidePanel(
                                     TrackSelectionRow(
                                         label = formatLanguageName(t.name).ifBlank { "Audio ${t.id}" },
                                         selected = sel,
-                                        onClick = { vlcPlayer?.audioTrack = t.id },
+                                        onClick = { vlcPlayer?.setAudioTrack(t.id) },
                                     )
                                 }
                             }

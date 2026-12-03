@@ -15,6 +15,7 @@ import com.sakib.mymoviehouse.data.model.IptvPlaylist
 import com.sakib.mymoviehouse.data.model.ProviderResourceItem
 import com.sakib.mymoviehouse.data.remote.ApiErrorParser
 import com.sakib.mymoviehouse.data.repository.HomeRepository
+import com.sakib.mymoviehouse.util.AppLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -313,16 +314,34 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isSubmitting = true, statusMessage = null, isStatusError = false)
             try {
+                AppLogger.addon("SettingsViewModel.installAddon -> host=${AppLogger.maskUrl(clean)}")
                 val installed = repository.addAddon(clean, name)
-                val providers = repository.fetchUnifiedProviderResources()
+                val (providers, browseable) = coroutineScope {
+                    val p = async { repository.fetchUnifiedProviderResources() }
+                    val c = async {
+                        runCatching { repository.fetchAllCatalogDefinitions() }
+                            .getOrDefault(emptyList())
+                            .filterNot { it.isSearchRequired }
+                            .distinctBy { it.catalogKey }
+                    }
+                    p.await() to c.await()
+                }
+                val effectiveKeys = if (PrefsStore.hasSavedHomeSections()) {
+                    PrefsStore.getEnabledHomeSections().toSet()
+                } else {
+                    browseable.filterNot { isAdultCatalogDef(it) }.take(12).map { it.catalogKey }.toSet()
+                }
                 _uiState.value = _uiState.value.copy(
                     isSubmitting = false,
                     addons = repository.fetchAddons(),
                     providerResources = providers,
+                    allCatalogs = browseable,
+                    enabledSectionKeys = effectiveKeys,
                     statusMessage = "Installed addon: ${installed.name}",
                     isStatusError = false,
                 )
             } catch (e: Exception) {
+                AppLogger.addonError("SettingsViewModel.installAddon failed: ${e.localizedMessage}", e)
                 _uiState.value = _uiState.value.copy(
                     isSubmitting = false,
                     statusMessage = ApiErrorParser.format(e, "Addon install failed"),
@@ -348,10 +367,15 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
             try {
                 val updated = repository.refreshAddons()
                 val health = repository.fetchAddonsHealth()
+                val browseable = runCatching { repository.fetchAllCatalogDefinitions() }
+                    .getOrDefault(_uiState.value.allCatalogs)
+                    .filterNot { it.isSearchRequired }
+                    .distinctBy { it.catalogKey }
                 _uiState.value = _uiState.value.copy(
                     isRefreshingAddons = false,
                     addons = updated,
                     addonHealthMap = health.associateBy { it.id },
+                    allCatalogs = browseable,
                     statusMessage = "Refreshed ${updated.size} addons directly from device.",
                     isStatusError = false,
                 )
@@ -393,12 +417,30 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
 
     private fun refreshProviderSnapshot(message: String? = null) {
         viewModelScope.launch {
-            val providers = runCatching { repository.fetchUnifiedProviderResources() }
-                .getOrDefault(_uiState.value.providerResources)
+            val (providers, browseable) = coroutineScope {
+                val p = async {
+                    runCatching { repository.fetchUnifiedProviderResources() }
+                        .getOrDefault(_uiState.value.providerResources)
+                }
+                val c = async {
+                    runCatching { repository.fetchAllCatalogDefinitions() }
+                        .getOrDefault(_uiState.value.allCatalogs)
+                        .filterNot { it.isSearchRequired }
+                        .distinctBy { it.catalogKey }
+                }
+                p.await() to c.await()
+            }
+            val effectiveKeys = if (PrefsStore.hasSavedHomeSections()) {
+                PrefsStore.getEnabledHomeSections().toSet()
+            } else {
+                browseable.filterNot { isAdultCatalogDef(it) }.take(12).map { it.catalogKey }.toSet()
+            }
             _uiState.value = _uiState.value.copy(
                 addons = repository.fetchAddons(),
                 csRepos = repository.fetchCloudStreamRepos().repos,
                 providerResources = providers,
+                allCatalogs = browseable,
+                enabledSectionKeys = effectiveKeys,
                 statusMessage = message,
                 isStatusError = false,
             )

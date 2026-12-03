@@ -14,7 +14,7 @@ interface DownloadDao {
     @Query("SELECT * FROM download_items ORDER BY createdAt DESC")
     fun getAllDownloads(): Flow<List<DownloadItemEntity>>
 
-    @Query("SELECT * FROM download_items WHERE status IN ('QUEUED', 'PROBING', 'DOWNLOADING', 'PAUSED') ORDER BY createdAt ASC")
+    @Query("SELECT * FROM download_items WHERE status IN ('QUEUED', 'PROBING', 'DOWNLOADING', 'PAUSED', 'FAILED') ORDER BY createdAt ASC")
     fun getActiveDownloads(): Flow<List<DownloadItemEntity>>
 
     @Query("SELECT * FROM download_items WHERE status = 'COMPLETED' ORDER BY updatedAt DESC")
@@ -34,6 +34,27 @@ interface DownloadDao {
 
     @Query("UPDATE download_items SET status = :status, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateStatus(id: String, status: DownloadStatus, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE download_items SET status = 'FAILED', errorMessage = :errorMessage, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateFailed(id: String, errorMessage: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE download_items SET errorMessage = NULL, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun clearError(id: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query(
+        "UPDATE download_items SET totalBytes = :totalBytes, acceptRanges = :acceptRanges, " +
+            "etag = :etag, lastModified = :lastModified, streamUrl = :streamUrl, " +
+            "updatedAt = :updatedAt WHERE id = :id"
+    )
+    suspend fun updateProbeMetadata(
+        id: String,
+        totalBytes: Long,
+        acceptRanges: Boolean,
+        etag: String?,
+        lastModified: String?,
+        streamUrl: String,
+        updatedAt: Long = System.currentTimeMillis(),
+    )
 
     @Query("UPDATE download_items SET downloadedBytes = :downloaded, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateProgress(id: String, downloaded: Long, updatedAt: Long = System.currentTimeMillis())

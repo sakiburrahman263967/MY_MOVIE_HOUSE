@@ -13,6 +13,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -46,6 +47,37 @@ class SegmentDownloaderTest {
 
         override suspend fun updateStatus(id: String, status: DownloadStatus, updatedAt: Long) {
             items[id]?.let { items[id] = it.copy(status = status, updatedAt = updatedAt) }
+        }
+
+        override suspend fun updateFailed(id: String, errorMessage: String, updatedAt: Long) {
+            items[id]?.let {
+                items[id] = it.copy(status = DownloadStatus.FAILED, errorMessage = errorMessage, updatedAt = updatedAt)
+            }
+        }
+
+        override suspend fun clearError(id: String, updatedAt: Long) {
+            items[id]?.let { items[id] = it.copy(errorMessage = null, updatedAt = updatedAt) }
+        }
+
+        override suspend fun updateProbeMetadata(
+            id: String,
+            totalBytes: Long,
+            acceptRanges: Boolean,
+            etag: String?,
+            lastModified: String?,
+            streamUrl: String,
+            updatedAt: Long,
+        ) {
+            items[id]?.let {
+                items[id] = it.copy(
+                    totalBytes = totalBytes,
+                    acceptRanges = acceptRanges,
+                    etag = etag,
+                    lastModified = lastModified,
+                    streamUrl = streamUrl,
+                    updatedAt = updatedAt,
+                )
+            }
         }
 
         override suspend fun updateProgress(id: String, downloaded: Long, updatedAt: Long) {
@@ -330,5 +362,106 @@ class SegmentDownloaderTest {
         assertTrue(success)
         assertTrue(target.exists())
         assertEquals(payload, target.readText())
+    }
+
+    @Test
+    fun testHead405FallsBackToGetRangeAndPreservesHeaders() = runBlocking {
+        val payloadBytes = ByteArray(1024 * 12) { (it % 127).toByte() }
+        val len = payloadBytes.size.toLong()
+        var sawCustomToken = true
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.getHeader("X-Emby-Token") != "secret-token-value") {
+                    sawCustomToken = false
+                    return MockResponse().setResponseCode(403)
+                }
+                if (request.method == "HEAD") {
+                    return MockResponse().setResponseCode(405)
+                }
+                val range = request.getHeader("Range")
+                if (range != null && range.startsWith("bytes=")) {
+                    val parts = range.removePrefix("bytes=").split("-")
+                    val start = parts[0].toInt()
+                    val end = (parts.getOrNull(1)?.toIntOrNull() ?: (payloadBytes.size - 1))
+                        .coerceAtMost(payloadBytes.size - 1)
+                    val chunk = payloadBytes.sliceArray(start..end)
+                    return MockResponse()
+                        .setResponseCode(206)
+                        .setHeader("Accept-Ranges", "bytes")
+                        .setHeader("Content-Type", "video/mp4")
+                        .setHeader("Content-Range", "bytes $start-$end/$len")
+                        .setBody(okio.Buffer().write(chunk))
+                }
+                return MockResponse().setResponseCode(200).setBody(okio.Buffer().write(payloadBytes))
+            }
+        }
+
+        val target = File(tempDir, "fallback_range.mp4")
+        val part = File(tempDir, "fallback_range.mp4.part")
+        val item = DownloadItemEntity(
+            id = "test-item-head405",
+            title = "Fallback Range Video",
+            type = "movie",
+            streamUrl = server.url("/fallback.mp4").toString(),
+            originalUrl = server.url("/fallback.mp4").toString(),
+            quality = "1080p",
+            language = "en",
+            headersJson = """{"X-Emby-Token":"secret-token-value"}""",
+            targetFilePath = target.absolutePath,
+            partFilePath = part.absolutePath,
+            totalBytes = -1L,
+        )
+        fakeDao.insertOrUpdateDownload(item)
+
+        val progressUpdates = mutableListOf<Long>()
+        val downloader = SegmentDownloader(fakeDao)
+        val success = downloader.download(
+            item = item,
+            maxConnections = 2,
+            onProgress = { downloaded, _, _ -> progressUpdates.add(downloaded) },
+        )
+
+        assertTrue(sawCustomToken)
+        assertTrue(success)
+        assertEquals(len, fakeDao.items[item.id]?.totalBytes)
+        assertEquals(DownloadStatus.COMPLETED, fakeDao.items[item.id]?.status)
+        assertTrue(progressUpdates.isNotEmpty())
+        assertEquals(len, target.length())
+    }
+
+    @Test
+    fun testHtmlResponseFailsWithReadableErrorReason() = runBlocking {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "text/html; charset=utf-8")
+                    .setBody("<html><body>Embed landing page</body></html>")
+            }
+        }
+
+        val target = File(tempDir, "bad_html.mp4")
+        val part = File(tempDir, "bad_html.mp4.part")
+        val item = DownloadItemEntity(
+            id = "test-item-html",
+            title = "HTML Error Video",
+            type = "movie",
+            streamUrl = server.url("/embed").toString(),
+            originalUrl = server.url("/embed").toString(),
+            quality = "1080p",
+            language = "en",
+            targetFilePath = target.absolutePath,
+            partFilePath = part.absolutePath,
+        )
+        fakeDao.insertOrUpdateDownload(item)
+
+        val downloader = SegmentDownloader(fakeDao)
+        val success = downloader.download(item, maxConnections = 2)
+
+        assertFalse(success)
+        val stored = fakeDao.items[item.id]
+        assertEquals(DownloadStatus.FAILED, stored?.status)
+        assertTrue(stored?.errorMessage?.contains("HTML", ignoreCase = true) == true)
     }
 }

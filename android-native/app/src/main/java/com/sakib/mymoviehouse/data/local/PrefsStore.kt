@@ -71,6 +71,9 @@ object PrefsStore {
     private val _customPlatforms = MutableStateFlow<List<PlatformPreset>>(emptyList())
     val customPlatforms: StateFlow<List<PlatformPreset>> = _customPlatforms.asStateFlow()
 
+    private val _homeSectionsFlow = MutableStateFlow<List<String>>(emptyList())
+    val homeSectionsFlow: StateFlow<List<String>> = _homeSectionsFlow.asStateFlow()
+
     // Download StateFlows
     private val _downloadQuality = MutableStateFlow("1080p")
     val downloadQuality: StateFlow<String> = _downloadQuality.asStateFlow()
@@ -124,6 +127,7 @@ object PrefsStore {
         _preferredQuality.value = sp.getString(KEY_PREF_QUALITY, "auto") ?: "auto"
         _preferredAudio.value = sp.getString(KEY_PREF_AUDIO, "auto") ?: "auto"
         _customPlatforms.value = loadCustomPlatforms(sp)
+        _homeSectionsFlow.value = getEnabledHomeSections()
 
         _downloadQuality.value = sp.getString(KEY_DL_QUALITY, "1080p") ?: "1080p"
         _downloadAudio.value = sp.getString(KEY_DL_AUDIO, "Both") ?: "Both"
@@ -332,11 +336,22 @@ object PrefsStore {
     }
 
     fun setEnabledHomeSections(keys: List<String>) {
-        prefs?.edit()?.putString(KEY_HOME_SECTIONS, gson.toJson(keys))?.apply()
+        val snapshot = keys.distinct()
+        prefs?.edit()?.putString(KEY_HOME_SECTIONS, gson.toJson(snapshot))?.apply()
+        _homeSectionsFlow.value = snapshot
+    }
+
+    fun appendHomeSectionsIfCustomized(newKeys: List<String>) {
+        if (!hasSavedHomeSections() || newKeys.isEmpty()) return
+        val current = getEnabledHomeSections()
+        val missing = newKeys.filter { it.isNotBlank() && it !in current }
+        if (missing.isEmpty()) return
+        setEnabledHomeSections(current + missing)
     }
 
     fun clearEnabledHomeSections() {
         prefs?.edit()?.remove(KEY_HOME_SECTIONS)?.apply()
+        _homeSectionsFlow.value = emptyList()
     }
 
     // ─── Playback Defaults & PotPlayer EQ / Subtitle Preferences ───
@@ -411,16 +426,19 @@ object PrefsStore {
         prefs?.edit()?.putBoolean("trailer_sound_muted", muted)?.apply()
     }
 
-    // ─── 24h Trailer Cache (TTL 24 hours) ───
+    // ─── Trailer Cache (24h for hits, 5m for verified empty results) ───
     fun getTrailerCache(cacheKey: String): String? {
         val sp = prefs ?: return null
         val timeKey = "trailer_ts_$cacheKey"
         val valKey = "trailer_val_$cacheKey"
         val timestamp = sp.getLong(timeKey, 0L)
-        if (timestamp == 0L || System.currentTimeMillis() - timestamp > 24 * 60 * 60 * 1000L) {
+        if (timestamp == 0L) return null
+        val cachedVal = sp.getString(valKey, null) ?: return null
+        val ttlMs = if (cachedVal == "NONE") 5 * 60 * 1000L else 24 * 60 * 60 * 1000L
+        if (System.currentTimeMillis() - timestamp > ttlMs) {
             return null
         }
-        return sp.getString(valKey, null)
+        return cachedVal
     }
 
     fun setTrailerCache(cacheKey: String, trailerData: String) {

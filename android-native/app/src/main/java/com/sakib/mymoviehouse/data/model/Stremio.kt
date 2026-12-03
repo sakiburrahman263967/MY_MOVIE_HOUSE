@@ -181,12 +181,16 @@ data class Stream(
     val latencyMs: Long = 0L,
     @SerializedName("addonName") val addonName: String? = null,
     @SerializedName("addonId") val addonId: String? = null,
+    val ytId: String? = null,
+    val fileIdx: Int? = null,
     val behaviorHints: BehaviorHints? = null,
 )
 
 data class BehaviorHints(
     val notWebReady: Boolean? = null,
     val filename: String? = null,
+    val videoSize: Long? = null,
+    val bingeGroup: String? = null,
     val audioCodec: String? = null,
     val audio: String? = null,
     val audioCodecName: String? = null,
@@ -320,6 +324,32 @@ data class AddonManifest(
                 else -> false
             }
         }
+    }
+
+    fun typesForResource(resourceName: String): List<String> {
+        val raw = resources ?: return safeTypes
+        for (entry in raw) {
+            if (entry is Map<*, *> && entry["name"]?.toString()?.equals(resourceName, ignoreCase = true) == true) {
+                val perRes = (entry["types"] as? List<*>)
+                    ?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } }
+                    .orEmpty()
+                if (perRes.isNotEmpty()) return perRes
+            }
+        }
+        return safeTypes
+    }
+
+    fun idPrefixesForResource(resourceName: String): List<String> {
+        val raw = resources ?: return safeIdPrefixes
+        for (entry in raw) {
+            if (entry is Map<*, *> && entry["name"]?.toString()?.equals(resourceName, ignoreCase = true) == true) {
+                val perRes = (entry["idPrefixes"] as? List<*>)
+                    ?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } }
+                    .orEmpty()
+                if (perRes.isNotEmpty()) return perRes
+            }
+        }
+        return safeIdPrefixes
     }
 }
 

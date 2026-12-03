@@ -12,6 +12,7 @@ import com.sakib.mymoviehouse.data.model.PlayableStream
 import com.sakib.mymoviehouse.data.model.Stream
 import com.sakib.mymoviehouse.data.model.StreamSourceType
 import com.sakib.mymoviehouse.data.model.StreamsResponse
+import com.sakib.mymoviehouse.util.AppLogger
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -42,6 +43,18 @@ class StremioAddonClient {
     private fun baseUrlOf(manifestUrl: String): String =
         manifestUrl.trim().trimEnd('/').replace(Regex("/manifest\\.json$", RegexOption.IGNORE_CASE), "")
 
+    fun invalidateManifestCache(manifestUrl: String? = null) {
+        if (manifestUrl.isNullOrBlank()) {
+            val size = manifestCache.size
+            manifestCache.clear()
+            AppLogger.addon("manifestCache cleared (entries=$size)")
+        } else {
+            val clean = manifestUrl.trim()
+            manifestCache.remove(clean)
+            AppLogger.addon("manifestCache invalidated host=${AppLogger.maskUrl(clean)}")
+        }
+    }
+
     suspend fun fetchManifest(addon: AddonConfig, forceRefresh: Boolean = false): AddonManifest? {
         val now = System.currentTimeMillis()
         if (!forceRefresh) {
@@ -52,8 +65,10 @@ class StremioAddonClient {
         return try {
             val manifest = HttpClients.getJson<AddonManifest>(addon.manifestUrl) ?: return null
             manifestCache[addon.manifestUrl] = CachedManifest(manifest, now)
+            AppLogger.addon("fetchManifest ok name=${manifest.name ?: addon.name} catalogs=${manifest.safeCatalogs.size} host=${AppLogger.maskUrl(addon.manifestUrl)}")
             manifest
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            AppLogger.addonError("fetchManifest failed host=${AppLogger.maskUrl(addon.manifestUrl)}: ${e.localizedMessage}", e)
             null
         }
     }
@@ -107,9 +122,12 @@ class StremioAddonClient {
      */
     suspend fun fetchAddonHomeCatalogs(addons: List<AddonConfig>): List<Catalog> = coroutineScope {
         val enabled = addons.filter { it.enabled }
-        if (enabled.isEmpty()) return@coroutineScope emptyList()
+        if (enabled.isEmpty()) {
+            AppLogger.addon("fetchAddonHomeCatalogs skipped (0 enabled addons)")
+            return@coroutineScope emptyList()
+        }
 
-        enabled.map { addon ->
+        val rows = enabled.map { addon ->
             async {
                 val manifest = fetchManifest(addon) ?: return@async emptyList()
                 val label = manifest.name?.takeIf { it.isNotBlank() } ?: addon.name
@@ -146,6 +164,8 @@ class StremioAddonClient {
                 }.awaitAll().filterNotNull()
             }
         }.awaitAll().flatten()
+        AppLogger.addon("fetchAddonHomeCatalogs -> enabledAddons=${enabled.size}, rows=${rows.size}")
+        rows
     }
 
     suspend fun fetchCatalogItems(
@@ -318,48 +338,75 @@ class StremioAddonClient {
                 val start = System.currentTimeMillis()
                 onStatus(AddonScanStatus(id = addon.id, name = addon.name, status = "loading"))
                 try {
-                    withTimeout(9_000L) {
+                    withTimeout(15_000L) {
                         val manifest = fetchManifest(addon)
                         val displayName = manifest?.name?.takeIf { it.isNotBlank() } ?: addon.name
                         val base = baseUrlOf(addon.manifestUrl)
                         val supportsStream = manifest == null || manifest.supportsResource("stream")
-                        val types = manifest?.safeTypes.orEmpty()
-                        val supportsType = types.isEmpty() || types.contains(type)
-                        val prefixes = manifest?.safeIdPrefixes.orEmpty()
-                        val supportsPrefix = prefixes.isEmpty() || prefixes.any { streamId.startsWith(it) }
+                        val types = manifest?.typesForResource("stream").orEmpty()
+                        val resolvedReqType = when {
+                            types.isEmpty() -> type
+                            types.any { it.equals(type, ignoreCase = true) } -> type
+                            type.equals("series", ignoreCase = true) && types.any { it.equals("tv", ignoreCase = true) } -> "tv"
+                            else -> null
+                        }
+                        val prefixes = manifest?.idPrefixesForResource("stream").orEmpty()
+                        val supportsPrefix = prefixes.isEmpty() || prefixes.any { streamId.startsWith(it, ignoreCase = true) }
 
-                        if (!supportsStream || !supportsType || !supportsPrefix) {
+                        if (!supportsStream || resolvedReqType == null || !supportsPrefix) {
                             val ms = System.currentTimeMillis() - start
+                            AppLogger.streams("skip addon=${addon.id} supportsStream=$supportsStream reqType=$resolvedReqType supportsPrefix=$supportsPrefix (${ms}ms)")
                             onStatus(AddonScanStatus(id = addon.id, name = displayName, status = "empty", count = 0, latencyMs = ms))
                             emptyList()
                         } else {
-                            val url = "$base/stream/$type/$encodedId.json"
-                            val resp = HttpClients.getJson<StreamsResponse>(url)
+                            val url = "$base/stream/$resolvedReqType/$encodedId.json"
+                            val (ok, _, bodyOrError) = HttpClients.timedGetString(url)
                             val ms = System.currentTimeMillis() - start
-                            val mapped = resp?.streams.orEmpty().map { st ->
-                                st.copy(
-                                    addonId = st.addonId?.takeIf { it.isNotBlank() } ?: addon.id,
-                                    addonName = st.addonName?.takeIf { it.isNotBlank() } ?: displayName,
-                                    latencyMs = ms,
+                            if (!ok) {
+                                val err = bodyOrError ?: "Request failed"
+                                AppLogger.streams("addon=${addon.id} host=${AppLogger.maskUrl(url)} status=error err=$err (${ms}ms)")
+                                onStatus(
+                                    AddonScanStatus(
+                                        id = addon.id,
+                                        name = displayName,
+                                        status = "error",
+                                        count = 0,
+                                        latencyMs = ms,
+                                        error = err,
+                                    )
                                 )
-                            }
-                            onStatus(
-                                AddonScanStatus(
-                                    id = addon.id,
-                                    name = displayName,
-                                    status = if (mapped.isNotEmpty()) "ok" else "empty",
-                                    count = mapped.size,
-                                    latencyMs = ms,
+                                emptyList()
+                            } else {
+                                val resp = runCatching {
+                                    bodyOrError?.let { HttpClients.gson.fromJson(it, StreamsResponse::class.java) }
+                                }.getOrNull()
+                                val mapped = resp?.streams.orEmpty().map { st ->
+                                    st.copy(
+                                        addonId = st.addonId?.takeIf { it.isNotBlank() } ?: addon.id,
+                                        addonName = st.addonName?.takeIf { it.isNotBlank() } ?: displayName,
+                                        latencyMs = ms,
+                                    )
+                                }
+                                AppLogger.streams("addon=${addon.id} host=${AppLogger.maskUrl(url)} status=${if (mapped.isNotEmpty()) "ok" else "empty"} count=${mapped.size} (${ms}ms)")
+                                onStatus(
+                                    AddonScanStatus(
+                                        id = addon.id,
+                                        name = displayName,
+                                        status = if (mapped.isNotEmpty()) "ok" else "empty",
+                                        count = mapped.size,
+                                        latencyMs = ms,
+                                    )
                                 )
-                            )
-                            if (mapped.isNotEmpty()) {
-                                onStreamsBatch?.invoke(mapped)
+                                if (mapped.isNotEmpty()) {
+                                    onStreamsBatch?.invoke(mapped)
+                                }
+                                mapped
                             }
-                            mapped
                         }
                     }
                 } catch (_: TimeoutCancellationException) {
                     val ms = System.currentTimeMillis() - start
+                    AppLogger.streams("addon=${addon.id} timed out after 15s")
                     onStatus(
                         AddonScanStatus(
                             id = addon.id,
@@ -367,12 +414,13 @@ class StremioAddonClient {
                             status = "error",
                             count = 0,
                             latencyMs = ms,
-                            error = "Timed out (9s)",
+                            error = "Timed out (15s)",
                         )
                     )
                     emptyList()
                 } catch (e: Exception) {
                     val ms = System.currentTimeMillis() - start
+                    AppLogger.streamsError("addon=${addon.id} failed", e)
                     onStatus(
                         AddonScanStatus(
                             id = addon.id,

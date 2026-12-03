@@ -1,5 +1,8 @@
 package com.sakib.mymoviehouse.ui.components
 
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
@@ -33,12 +36,14 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudQueue
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
@@ -51,12 +56,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.draw.alpha
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sakib.mymoviehouse.download.DownloadManager
 import com.sakib.mymoviehouse.download.db.DownloadItemEntity
 import com.sakib.mymoviehouse.download.db.DownloadStatus
 import com.sakib.mymoviehouse.ui.theme.GlassColors
+import com.sakib.mymoviehouse.util.AppLogger
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -256,6 +265,14 @@ fun ResourceStreamsBox(
                             Text(
                                 text = "• $loadingSourcesCount loading",
                                 color = PlayerDesignTokens.Amber,
+                                fontSize = PlayerDesignTokens.SmallCaptionFontSize,
+                                maxLines = 1,
+                            )
+                        } else if (addonStatuses.isNotEmpty()) {
+                            val okAddons = addonStatuses.count { it.status == "ok" }
+                            Text(
+                                text = "• $okAddons/${addonStatuses.size} addons",
+                                color = PlayerDesignTokens.TextSecondary,
                                 fontSize = PlayerDesignTokens.SmallCaptionFontSize,
                                 maxLines = 1,
                             )
@@ -666,17 +683,18 @@ fun ResourceStreamsBox(
                             }
                         }
 
+                        val hasPlayable = sortedStreams.any { it.isPlayable }
                         Surface(
                             onClick = {
                                 if (onAutoPickBest != null) {
                                     onAutoPickBest()
                                 } else {
-                                    sortedStreams.firstOrNull()?.let { onSelectStream(it) }
+                                    sortedStreams.firstOrNull { it.isPlayable }?.let { onSelectStream(it) }
                                 }
                             },
-                            enabled = sortedStreams.isNotEmpty(),
+                            enabled = hasPlayable,
                             shape = RoundedCornerShape(PlayerDesignTokens.RadiusChip),
-                            color = if (sortedStreams.isNotEmpty()) PlayerDesignTokens.Amber else PlayerDesignTokens.Surface,
+                            color = if (hasPlayable) PlayerDesignTokens.Amber else PlayerDesignTokens.Surface,
                             modifier = Modifier.weight(1f).height(40.dp),
                         ) {
                             Row(
@@ -687,13 +705,13 @@ fun ResourceStreamsBox(
                                 Icon(
                                     imageVector = Icons.Filled.AutoAwesome,
                                     contentDescription = null,
-                                    tint = if (sortedStreams.isNotEmpty()) PlayerDesignTokens.OnAmber else PlayerDesignTokens.TextDisabled,
+                                    tint = if (hasPlayable) PlayerDesignTokens.OnAmber else PlayerDesignTokens.TextDisabled,
                                     modifier = Modifier.size(15.dp),
                                 )
                                 Spacer(Modifier.width(5.dp))
                                 Text(
                                     text = "Auto-pick best",
-                                    color = if (sortedStreams.isNotEmpty()) PlayerDesignTokens.OnAmber else PlayerDesignTokens.TextDisabled,
+                                    color = if (hasPlayable) PlayerDesignTokens.OnAmber else PlayerDesignTokens.TextDisabled,
                                     fontSize = PlayerDesignTokens.CaptionFontSize,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
@@ -798,7 +816,12 @@ private fun ResourceStreamRow(
     downloadItem: DownloadItemEntity?,
 ) {
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     var showMenu by remember { mutableStateOf(false) }
+
+    val linkToTake = stream.copyableLink?.takeIf { it.isNotBlank() }
+        ?: stream.playableUrl.takeIf { it.isNotBlank() }
+        ?: stream.rawUrl.takeIf { it.isNotBlank() }
 
     val parentSourceName = stream.addonLabel.ifBlank { stream.addonId.ifBlank { stream.serverLabel } }
     val cleanLang = stream.languageLabel
@@ -811,7 +834,17 @@ private fun ResourceStreamRow(
     ).joinToString(" • ")
 
     Surface(
-        onClick = onClick,
+        onClick = {
+            if (stream.isPlayable) {
+                onClick()
+            } else {
+                Toast.makeText(
+                    context,
+                    stream.disabledReason ?: "Not directly playable — use Copy or Open link",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        },
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = PlayerDesignTokens.ResourceRowHeight),
@@ -827,10 +860,12 @@ private fun ResourceStreamRow(
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Column(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .alpha(if (stream.isPlayable) 1f else 0.72f),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Row(
@@ -878,6 +913,23 @@ private fun ResourceStreamRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+
+                if (!stream.isPlayable && !stream.disabledReason.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(PlayerDesignTokens.Border.copy(alpha = 0.55f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = stream.disabledReason,
+                            color = PlayerDesignTokens.TextSecondary,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
 
             // Right Amber Quality Tag
@@ -886,28 +938,81 @@ private fun ResourceStreamRow(
                     .clip(RoundedCornerShape(10.dp))
                     .background(PlayerDesignTokens.AmberTintStrong)
                     .border(1.dp, PlayerDesignTokens.Amber.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
             ) {
                 Text(
                     text = stream.qualityBadge,
                     color = PlayerDesignTokens.Amber,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                 )
             }
 
-            // 44-48dp Download Icon Button
+            // Copy Link button (available for EVERY source row)
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(PlayerDesignTokens.Surface)
+                    .border(1.dp, PlayerDesignTokens.Border, CircleShape)
+                    .clickable(enabled = !linkToTake.isNullOrBlank()) {
+                        val link = linkToTake ?: return@clickable
+                        clipboardManager.setText(AnnotatedString(link))
+                        AppLogger.streams("Copied link from addon=${stream.addonId} host=${AppLogger.maskUrl(link)}")
+                        Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.ContentCopy,
+                    contentDescription = "Copy link",
+                    tint = if (!linkToTake.isNullOrBlank()) PlayerDesignTokens.TextPrimary else PlayerDesignTokens.TextDisabled,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+
+            // Open Externally button (available for EVERY source row)
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(PlayerDesignTokens.Surface)
+                    .border(1.dp, PlayerDesignTokens.Border, CircleShape)
+                    .clickable(enabled = !linkToTake.isNullOrBlank()) {
+                        val link = linkToTake ?: return@clickable
+                        AppLogger.streams("Open external link from addon=${stream.addonId} host=${AppLogger.maskUrl(link)}")
+                        val opened = runCatching {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(link)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
+                        }.isSuccess
+                        if (!opened) {
+                            Toast.makeText(context, "No app available to open this link", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.OpenInNew,
+                    contentDescription = "Open link",
+                    tint = if (!linkToTake.isNullOrBlank()) PlayerDesignTokens.TextSecondary else PlayerDesignTokens.TextDisabled,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+
+            // Download Icon Button
             val isDownloading = downloadItem?.status == DownloadStatus.DOWNLOADING
             val isQueued = downloadItem?.status == DownloadStatus.QUEUED
             val isPaused = downloadItem?.status == DownloadStatus.PAUSED
             val isDone = downloadItem?.status == DownloadStatus.COMPLETED
             val isFailed = downloadItem?.status == DownloadStatus.FAILED
-            val isUnsupported = stream.isEmbed
+            val isUnsupported = !stream.isDownloadable || stream.isEmbed || stream.isHls
 
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
                     .background(
                         when {
@@ -924,17 +1029,23 @@ private fun ResourceStreamRow(
                             isDone -> Color(0xFF10B981)
                             isDownloading || isQueued -> GlassColors.AccentCyan
                             isFailed -> PlayerDesignTokens.Danger
-                            isUnsupported -> Color.Transparent
+                            isUnsupported -> PlayerDesignTokens.Border.copy(alpha = 0.4f)
                             else -> PlayerDesignTokens.Border
                         },
                         CircleShape
                     )
-                    .clickable(enabled = !isUnsupported) {
+                    .clickable {
                         when {
+                            isUnsupported -> {
+                                val reason = stream.disabledReason
+                                    ?: if (stream.isHls) "HLS (.m3u8) cannot be direct-downloaded — use Copy or Open"
+                                    else "Embed cannot be direct-downloaded — use Copy or Open"
+                                Toast.makeText(context, reason, Toast.LENGTH_SHORT).show()
+                            }
                             isDownloading || isQueued -> showMenu = true
                             isPaused -> downloadItem?.let { DownloadManager.resumeDownload(context, it.id) }
                             isFailed -> downloadItem?.let { DownloadManager.resumeDownload(context, it.id) }
-                            isDone -> onClick()
+                            isDone -> if (stream.isPlayable) onClick()
                             else -> onDownload()
                         }
                     },
@@ -944,9 +1055,9 @@ private fun ResourceStreamRow(
                     isUnsupported -> {
                         Icon(
                             imageVector = Icons.Filled.Block,
-                            contentDescription = "Unsupported embed cannot be downloaded",
-                            tint = PlayerDesignTokens.TextSecondary.copy(alpha = 0.35f),
-                            modifier = Modifier.size(18.dp),
+                            contentDescription = "Direct download unsupported — tap for reason",
+                            tint = PlayerDesignTokens.TextSecondary.copy(alpha = 0.45f),
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                     isDone -> {
@@ -954,7 +1065,7 @@ private fun ResourceStreamRow(
                             imageVector = Icons.Filled.Check,
                             contentDescription = "Downloaded • Tap to play",
                             tint = Color(0xFF10B981),
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                     isDownloading -> {
@@ -964,7 +1075,7 @@ private fun ResourceStreamRow(
                         Box(contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(
                                 progress = { progressPct / 100f },
-                                modifier = Modifier.size(28.dp),
+                                modifier = Modifier.size(26.dp),
                                 color = GlassColors.AccentCyan,
                                 strokeWidth = 2.5.dp,
                             )
@@ -981,7 +1092,7 @@ private fun ResourceStreamRow(
                             imageVector = Icons.Filled.Schedule,
                             contentDescription = "Queued",
                             tint = PlayerDesignTokens.Amber,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(17.dp),
                         )
                     }
                     isPaused -> {
@@ -989,7 +1100,7 @@ private fun ResourceStreamRow(
                             imageVector = Icons.Filled.Pause,
                             contentDescription = "Paused • Tap to resume",
                             tint = PlayerDesignTokens.Amber,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(17.dp),
                         )
                     }
                     isFailed -> {
@@ -997,7 +1108,7 @@ private fun ResourceStreamRow(
                             imageVector = Icons.Filled.Refresh,
                             contentDescription = "Failed • Tap to retry",
                             tint = PlayerDesignTokens.Danger,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(17.dp),
                         )
                     }
                     else -> {
@@ -1005,7 +1116,7 @@ private fun ResourceStreamRow(
                             imageVector = Icons.Filled.FileDownload,
                             contentDescription = "Download source",
                             tint = PlayerDesignTokens.Amber,
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }

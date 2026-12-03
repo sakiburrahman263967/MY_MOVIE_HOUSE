@@ -1,6 +1,7 @@
 package com.sakib.mymoviehouse.data.remote
 
 import com.sakib.mymoviehouse.data.local.LocalSourcesStore
+import com.sakib.mymoviehouse.data.local.PrefsStore
 import com.sakib.mymoviehouse.data.model.AddonConfig
 import com.sakib.mymoviehouse.data.model.AddonHealthItem
 import com.sakib.mymoviehouse.data.model.AddonInfo
@@ -10,6 +11,7 @@ import com.sakib.mymoviehouse.data.model.Catalog
 import com.sakib.mymoviehouse.data.model.Meta
 import com.sakib.mymoviehouse.data.model.PlayableStream
 import com.sakib.mymoviehouse.data.model.Stream
+import com.sakib.mymoviehouse.util.AppLogger
 
 /**
  * Local Stremio & Nuvio Addon Manager (100% on-device via OkHttp + SharedPreferences).
@@ -25,6 +27,10 @@ object StremioAddonManager {
         val clean = rawUrl.trim()
             .replace(Regex("^(?:stremio|nuvio)://", RegexOption.IGNORE_CASE), "https://")
         return LocalSourcesStore.normalizeManifestUrl(clean)
+    }
+
+    fun invalidateManifestCache(manifestUrl: String? = null) {
+        client.invalidateManifestCache(manifestUrl?.let(::normalizeManifestUrl))
     }
 
     fun getInstalledAddons(): List<AddonInfo> {
@@ -47,14 +53,21 @@ object StremioAddonManager {
 
     suspend fun installAddon(rawUrl: String, customName: String? = null): AddonInfo {
         val normalized = normalizeManifestUrl(rawUrl)
+        client.invalidateManifestCache(normalized)
         val manifest = fetchManifest(normalized, forceRefresh = true)
-            ?: throw IllegalStateException("Unable to download valid manifest.json from $normalized")
+            ?: throw IllegalStateException("Unable to download valid manifest.json from ${AppLogger.maskUrl(normalized)}")
 
         val displayName = customName?.trim()?.takeIf { it.isNotBlank() }
             ?: manifest.name?.trim()?.takeIf { it.isNotBlank() }
             ?: normalized.substringAfter("://").substringBefore("/")
 
         val saved = LocalSourcesStore.addAddon(displayName, normalized)
+        val newCatalogKeys = manifest.safeCatalogs
+            .filterNot { it.isSearchRequired || isLikelyAdultCatalog(it, saved.id, displayName) }
+            .map { "${saved.id}:${it.type}:${it.id}" }
+        PrefsStore.appendHomeSectionsIfCustomized(newCatalogKeys)
+        AppLogger.addon("installAddon saved id=${saved.id}, catalogs=${manifest.safeCatalogs.size}, autoEnabledKeys=${newCatalogKeys.size}")
+
         return AddonInfo(
             id = saved.id,
             name = saved.name,
@@ -69,6 +82,8 @@ object StremioAddonManager {
     fun toggleAddon(id: String): AddonInfo {
         val toggled = LocalSourcesStore.toggleAddon(id)
             ?: throw IllegalStateException("Addon not found")
+        client.invalidateManifestCache(toggled.manifestUrl)
+        AppLogger.addon("toggleAddon id=${toggled.id} enabled=${toggled.enabled} host=${AppLogger.maskUrl(toggled.manifestUrl)}")
         return AddonInfo(
             id = toggled.id,
             name = toggled.name,
@@ -78,12 +93,21 @@ object StremioAddonManager {
         )
     }
 
-    fun removeAddon(id: String): Boolean = LocalSourcesStore.removeAddon(id)
+    fun removeAddon(id: String): Boolean {
+        val existing = LocalSourcesStore.getAddons().firstOrNull { it.id == id }
+        val removed = LocalSourcesStore.removeAddon(id)
+        if (removed) {
+            client.invalidateManifestCache(existing?.manifestUrl)
+            AppLogger.addon("removeAddon id=$id cache invalidated")
+        }
+        return removed
+    }
 
     suspend fun checkHealth(): List<AddonHealthItem> =
         client.checkAddonsHealth(LocalSourcesStore.getAddons())
 
     suspend fun refreshAllManifests(): List<AddonInfo> {
+        client.invalidateManifestCache(null)
         val updated = LocalSourcesStore.getAddons().map { cfg ->
             val manifest = runCatching { client.fetchManifest(cfg, forceRefresh = true) }.getOrNull()
             if (manifest != null && !manifest.name.isNullOrBlank() && cfg.name.isBlank()) {
@@ -93,7 +117,19 @@ object StremioAddonManager {
             }
         }
         LocalSourcesStore.saveAddons(updated)
+        AppLogger.addon("refreshAllManifests -> refreshed ${updated.size} addons")
         return getInstalledAddons()
+    }
+
+    private fun isLikelyAdultCatalog(cat: Catalog, addonId: String, addonName: String): Boolean {
+        val text = "$addonId $addonName ${cat.name} ${cat.id}".lowercase()
+        val adultKeywords = listOf(
+            "cxxx", "adult", "porn", "xvideo", "xnxx", "jav", "superjav",
+            "hentai", "cam4", "ptube", "eporner", "xhamster", "perverzija",
+            "actionview", "desisins", "film1k", "aznude", "erotic", "nude", "nsfw"
+        )
+        return adultKeywords.any { text.contains(it) } ||
+            cat.safeGenres.any { it.contains("adult", true) || it.contains("erotica", true) || it.contains("nsfw", true) }
     }
 
     suspend fun fetchCatalogDefinitions(): List<Catalog> =

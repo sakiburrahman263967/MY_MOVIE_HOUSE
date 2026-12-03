@@ -157,13 +157,30 @@ fun DownloadsScreen(
                 }
             }
 
-            // Top action buttons: Pause All, Resume All, Retry Failed, Clear Completed
+            // Top action buttons: Retry Failed, Pause All, Resume All, Clear Completed
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (selectedTab == DownloadTab.DOWNLOADING && activeDownloads.isNotEmpty()) {
-                    val anyDownloading = activeDownloads.any { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED }
+                    val hasFailed = activeDownloads.any { it.status == DownloadStatus.FAILED }
+                    if (hasFailed) {
+                        GlassPillButton(onClick = { DownloadManager.retryFailed(context) }) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Filled.Refresh, null, tint = PlayerDesignTokens.Danger, modifier = Modifier.size(14.dp))
+                                Text("Retry Failed", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    val anyActive = activeDownloads.any {
+                        it.status == DownloadStatus.DOWNLOADING ||
+                            it.status == DownloadStatus.QUEUED ||
+                            it.status == DownloadStatus.PROBING
+                    }
                     GlassPillButton(
                         onClick = {
-                            if (anyDownloading) DownloadManager.pauseAll(context) else DownloadManager.resumeAll(context)
+                            if (anyActive) DownloadManager.pauseAll(context) else DownloadManager.resumeAll(context)
                         }
                     ) {
                         Row(
@@ -172,13 +189,13 @@ fun DownloadsScreen(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Icon(
-                                imageVector = if (anyDownloading) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                imageVector = if (anyActive) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                 contentDescription = null,
                                 tint = GlassColors.AccentHover,
                                 modifier = Modifier.size(14.dp),
                             )
                             Text(
-                                text = if (anyDownloading) "Pause All" else "Resume All",
+                                text = if (anyActive) "Pause All" else "Resume All",
                                 color = Color.White,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -481,7 +498,11 @@ private fun DownloadItemCard(
                     // Size and Status Line
                     val downloadedMb = item.downloadedBytes / (1024f * 1024f)
                     val totalMb = if (item.totalBytes > 0) item.totalBytes / (1024f * 1024f) else 0f
-                    val sizeLine = if (totalMb > 0) "%.1f / %.1f MB (%d%%)".format(downloadedMb, totalMb, progressPct) else "%.1f MB".format(downloadedMb)
+                    val sizeLine = when {
+                        totalMb > 0f -> "%.1f / %.1f MB (%d%%)".format(downloadedMb, totalMb, progressPct)
+                        item.downloadedBytes > 0L -> "%.1f MB downloaded".format(downloadedMb)
+                        else -> "Preparing download..."
+                    }
 
                     Text(
                         text = sizeLine,
@@ -489,25 +510,54 @@ private fun DownloadItemCard(
                         fontSize = 12.sp,
                     )
 
-                    if (item.status == DownloadStatus.DOWNLOADING) {
-                        val speedMb = speedBps / (1024f * 1024f)
-                        val etaText = if (speedBps > 1024 && item.totalBytes > item.downloadedBytes) {
-                            val remainingSec = (item.totalBytes - item.downloadedBytes) / speedBps
-                            val mins = remainingSec / 60
-                            val secs = remainingSec % 60
-                            " • ETA: %dm %02ds".format(mins, secs)
-                        } else ""
+                    when (item.status) {
+                        DownloadStatus.QUEUED -> {
+                            Text(
+                                text = "Queued • Waiting to start...",
+                                color = GlassColors.AccentHover,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        DownloadStatus.PROBING -> {
+                            Text(
+                                text = "Probing server & headers...",
+                                color = GlassColors.AccentCyan,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        DownloadStatus.DOWNLOADING -> {
+                            val speedMb = speedBps / (1024f * 1024f)
+                            val etaText = if (speedBps > 1024 && item.totalBytes > item.downloadedBytes) {
+                                val remainingSec = (item.totalBytes - item.downloadedBytes) / speedBps
+                                val mins = remainingSec / 60
+                                val secs = remainingSec % 60
+                                " • ETA: %dm %02ds".format(mins, secs)
+                            } else ""
 
-                        Text(
-                            text = "⚡ %.2f MB/s • Connections: %d/8%s".format(speedMb, connections, etaText),
-                            color = GlassColors.AccentCyan,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    } else if (item.status == DownloadStatus.PAUSED) {
-                        Text("Paused", color = PlayerDesignTokens.Amber, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    } else if (item.status == DownloadStatus.FAILED) {
-                        Text("Failed • Tap to retry", color = PlayerDesignTokens.Danger, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "⚡ %.2f MB/s • Connections: %d%s".format(speedMb, connections, etaText),
+                                color = GlassColors.AccentCyan,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        DownloadStatus.PAUSED -> {
+                            Text("Paused • Tap ▶ to resume", color = PlayerDesignTokens.Amber, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        DownloadStatus.FAILED -> {
+                            val errText = item.errorMessage?.takeIf { it.isNotBlank() } ?: "Download failed"
+                            Text(
+                                text = "Failed: $errText",
+                                color = PlayerDesignTokens.Danger,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        DownloadStatus.COMPLETED -> Unit
                     }
                 }
 
@@ -528,12 +578,18 @@ private fun DownloadItemCard(
                             }
                         }
                     } else {
-                        val isDownloading = item.status == DownloadStatus.DOWNLOADING || item.status == DownloadStatus.QUEUED
-                        GlassPillButton(onClick = if (isDownloading) onPause else onResume) {
+                        val isActiveState = item.status == DownloadStatus.DOWNLOADING ||
+                            item.status == DownloadStatus.QUEUED ||
+                            item.status == DownloadStatus.PROBING
+                        GlassPillButton(onClick = if (isActiveState) onPause else onResume) {
                             Icon(
-                                imageVector = if (isDownloading) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = if (isDownloading) "Pause" else "Resume",
-                                tint = GlassColors.AccentHover,
+                                imageVector = when {
+                                    isActiveState -> Icons.Filled.Pause
+                                    item.status == DownloadStatus.FAILED -> Icons.Filled.Refresh
+                                    else -> Icons.Filled.PlayArrow
+                                },
+                                contentDescription = if (isActiveState) "Pause" else "Resume",
+                                tint = if (item.status == DownloadStatus.FAILED) PlayerDesignTokens.Amber else GlassColors.AccentHover,
                                 modifier = Modifier.size(16.dp),
                             )
                         }
@@ -547,15 +603,29 @@ private fun DownloadItemCard(
 
             // Progress Bar & 1DM-Style Segment Blocks Map
             if (item.status != DownloadStatus.COMPLETED) {
-                LinearProgressIndicator(
-                    progress = { progressPct / 100f },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(3.dp)),
-                    color = GlassColors.AccentCyan,
-                    trackColor = GlassColors.GlassBorder,
-                )
+                val isIndeterminate = (item.status == DownloadStatus.QUEUED ||
+                    item.status == DownloadStatus.PROBING ||
+                    (item.status == DownloadStatus.DOWNLOADING && item.totalBytes <= 0L))
+                if (isIndeterminate) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = GlassColors.AccentCyan,
+                        trackColor = GlassColors.GlassBorder,
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { progressPct / 100f },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = if (item.status == DownloadStatus.FAILED) PlayerDesignTokens.Danger else GlassColors.AccentCyan,
+                        trackColor = GlassColors.GlassBorder,
+                    )
+                }
 
                 if (segments.isNotEmpty()) {
                     SegmentBlockMap(segments = segments)
@@ -790,7 +860,10 @@ private fun DownloadDetailBottomSheet(
                 DetailRow("Source Provider", item.sourceName.ifBlank { "Direct Source" })
                 DetailRow("Audio Language", item.language.ifBlank { "Default Audio" })
                 DetailRow("Status", item.status.name)
-                DetailRow("Active TCP Sockets", "$activeConns / 8 (HTTP/1.1 Parallel Sockets)")
+                if (!item.errorMessage.isNullOrBlank()) {
+                    DetailRow("Error Reason", item.errorMessage)
+                }
+                DetailRow("Active TCP Sockets", "$activeConns / ${item.connectionCount.coerceAtLeast(1)} (HTTP/1.1 Parallel Sockets)")
                 DetailRow("Target File", item.targetFilePath.substringAfterLast('/'))
                 if (speedBps > 0) {
                     DetailRow("Current Speed", "%.2f MB/s".format(speedBps / (1024f * 1024f)))
@@ -844,7 +917,9 @@ private fun DownloadDetailBottomSheet(
                         }
                     }
                 } else {
-                    val isDownloading = item.status == DownloadStatus.DOWNLOADING || item.status == DownloadStatus.QUEUED
+                    val isDownloading = item.status == DownloadStatus.DOWNLOADING ||
+                        item.status == DownloadStatus.QUEUED ||
+                        item.status == DownloadStatus.PROBING
                     AccentPillButton(
                         onClick = if (isDownloading) onPause else onResume,
                         modifier = Modifier.weight(1f),
@@ -854,9 +929,25 @@ private fun DownloadDetailBottomSheet(
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(if (isDownloading) Icons.Filled.Pause else Icons.Filled.PlayArrow, null, tint = Color.White)
+                            Icon(
+                                when {
+                                    isDownloading -> Icons.Filled.Pause
+                                    item.status == DownloadStatus.FAILED -> Icons.Filled.Refresh
+                                    else -> Icons.Filled.PlayArrow
+                                },
+                                null,
+                                tint = Color.White,
+                            )
                             Spacer(Modifier.width(6.dp))
-                            Text(if (isDownloading) "Pause" else "Resume", color = Color.White, fontWeight = FontWeight.Bold)
+                            Text(
+                                when {
+                                    isDownloading -> "Pause"
+                                    item.status == DownloadStatus.FAILED -> "Retry"
+                                    else -> "Resume"
+                                },
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                            )
                         }
                     }
                 }

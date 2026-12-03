@@ -11,6 +11,7 @@ import com.sakib.mymoviehouse.data.model.PlatformPreset
 import com.sakib.mymoviehouse.data.model.WatchProgress
 import com.sakib.mymoviehouse.data.remote.ApiErrorParser
 import com.sakib.mymoviehouse.data.repository.HomeRepository
+import com.sakib.mymoviehouse.util.AppLogger
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -43,6 +45,7 @@ sealed interface HomeUiState {
         val totalCatalogCount: Int,
         val totalAdultCatalogCount: Int = 0,
         val liveTvChannelCount: Int,
+        val isUpdatingRows: Boolean = false,
     ) : HomeUiState
     data class Error(val message: String) : HomeUiState
 }
@@ -138,20 +141,49 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
             loadPlatformContent(PRESET_STREAMING_PLATFORMS.first())
         }
         viewModelScope.launch {
-            LocalSourcesStore.addonsFlow
+            combine(
+                LocalSourcesStore.addonsFlow,
+                LocalSourcesStore.sourcesVersionFlow,
+            ) { addons, version -> addons to version }
                 .drop(1)
                 .distinctUntilChanged()
-                .collect {
-                    load()
+                .collectLatest { (addons, version) ->
+                    delay(60)
+                    AppLogger.addon("HomeViewModel observed source change -> addons=${addons.size}, enabled=${addons.count { it.enabled }}, version=$version")
+                    invalidateCachesAndReload()
+                }
+        }
+        viewModelScope.launch {
+            PrefsStore.homeSectionsFlow
+                .drop(1)
+                .distinctUntilChanged()
+                .collectLatest { keys ->
+                    AppLogger.addon("HomeViewModel observed homeSections change -> count=${keys.size}")
+                    if (loadJob?.isActive != true) {
+                        applyCategoryFilter(_categoryFilter.value)
+                    }
                 }
         }
     }
 
-    fun load() {
+    fun invalidateCachesAndReload() {
+        cachedHomeRows = emptyList()
+        allCatalogDefs = emptyList()
+        cloudStreamDefs = emptyList()
+        load(keepExistingRows = _uiState.value is HomeUiState.Success)
+    }
+
+    fun load(keepExistingRows: Boolean = false) {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            _uiState.value = HomeUiState.Loading
+            val current = _uiState.value
+            if (keepExistingRows && current is HomeUiState.Success) {
+                _uiState.value = current.copy(isUpdatingRows = true)
+            } else {
+                _uiState.value = HomeUiState.Loading
+            }
             try {
+                cloudStreamDefs = emptyList()
                 val (homeRows, catalogDefs, iptvCount) = coroutineScope {
                     val homeDeferred = async { repository.fetchCatalogRows() }
                     val defsDeferred = async {
@@ -165,6 +197,7 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
                 cachedHomeRows = homeRows
                 allCatalogDefs = catalogDefs.filterNot { it.isSearchRequired }
                 liveTvCount = iptvCount
+                AppLogger.addon("HomeViewModel rows reloaded -> homeRows=${cachedHomeRows.size}, defs=${allCatalogDefs.size}")
                 applyCategoryFilter(_categoryFilter.value)
             } catch (e: Exception) {
                 _uiState.value = HomeUiState.Error(
@@ -267,6 +300,7 @@ class HomeViewModel(private val repository: HomeRepository = HomeRepository()) :
                 totalCatalogCount = allCatalogDefs.size.coerceAtLeast(cachedHomeRows.size),
                 totalAdultCatalogCount = allAdultDefs.size,
                 liveTvChannelCount = liveTvCount,
+                isUpdatingRows = false,
             )
         }
     }

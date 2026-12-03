@@ -1,5 +1,6 @@
 package com.sakib.mymoviehouse.download
 
+import com.sakib.mymoviehouse.util.AppLogger
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
@@ -20,69 +21,175 @@ data class DownloadProbeResult(
     val etag: String?,
     val lastModified: String?,
     val suggestedFileName: String?,
+    val responseCode: Int = -1,
+    val contentType: String? = null,
+    val resolvedUrl: String? = null,
+    val errorReason: String? = null,
 )
 
 object DownloadEngine {
 
-    fun probeUrl(targetUrl: String, headers: Map<String, String> = emptyMap()): DownloadProbeResult {
-        var conn: HttpURLConnection? = null
-        try {
-            val url = URL(targetUrl)
-            conn = url.openConnection() as HttpURLConnection
-            conn.requestMethod = "HEAD"
-            conn.connectTimeout = 12_000
-            conn.readTimeout = 12_000
-            val connection = conn
-            headers.forEach { (k, v) -> connection.setRequestProperty(k, v) }
+    private const val DEFAULT_USER_AGENT = "Mozilla/5.0 (Linux; Android 14) MyMovieHouse/2.0"
+
+    private fun openWithRedirects(
+        startUrl: String,
+        method: String,
+        headers: Map<String, String>,
+        rangeHeader: String? = null,
+        maxRedirects: Int = 5,
+    ): Pair<HttpURLConnection, String> {
+        var current = startUrl
+        var redirects = 0
+        while (true) {
+            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                requestMethod = method
+                connectTimeout = 12_000
+                readTimeout = 12_000
+                if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                    setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
+                }
+                headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                if (rangeHeader != null) {
+                    setRequestProperty("Range", rangeHeader)
+                }
+            }
             conn.connect()
+            val code = conn.responseCode
+            val location = conn.getHeaderField("Location")
+            if (code in 300..399 && !location.isNullOrBlank() && redirects < maxRedirects) {
+                val nextUrl = URL(URL(current), location).toString()
+                runCatching { conn.disconnect() }
+                current = nextUrl
+                redirects++
+                continue
+            }
+            return conn to current
+        }
+    }
 
-            val responseCode = conn.responseCode
-            if (responseCode == HttpURLConnection.HTTP_OK || responseCode == HttpURLConnection.HTTP_PARTIAL) {
-                val len = conn.contentLengthLong
-                val acceptRanges = conn.getHeaderField("Accept-Ranges")?.contains("bytes", true) == true ||
+    fun probeUrl(targetUrl: String, headers: Map<String, String> = emptyMap()): DownloadProbeResult {
+        var headConn: HttpURLConnection? = null
+        var headLength = -1L
+        var headAcceptRanges = false
+        var headEtag: String? = null
+        var headLastMod: String? = null
+        var headFileName: String? = null
+        var headContentType: String? = null
+        var headResolvedUrl = targetUrl
+        var headCode = -1
+        var headError: String? = null
+
+        try {
+            val (conn, finalUrl) = openWithRedirects(targetUrl, "HEAD", headers)
+            headConn = conn
+            headResolvedUrl = finalUrl
+            headCode = conn.responseCode
+            headContentType = conn.getHeaderField("Content-Type")
+            headEtag = conn.getHeaderField("ETag")
+            headLastMod = conn.getHeaderField("Last-Modified")
+            headFileName = parseFileNameFromDisposition(conn.getHeaderField("Content-Disposition"))
+                ?: finalUrl.substringAfterLast('/').substringBefore('?').takeIf { it.isNotBlank() }
+
+            if (headCode == HttpURLConnection.HTTP_OK || headCode == HttpURLConnection.HTTP_PARTIAL) {
+                headLength = conn.contentLengthLong.takeIf { it > 0 } ?: -1L
+                headAcceptRanges = conn.getHeaderField("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true ||
                     conn.getHeaderField("Content-Range") != null
-                val etag = conn.getHeaderField("ETag")
-                val lastMod = conn.getHeaderField("Last-Modified")
-                val disposition = conn.getHeaderField("Content-Disposition")
-                val fileName = parseFileNameFromDisposition(disposition) ?: targetUrl.substringAfterLast('/').substringBefore('?')
+                AppLogger.dl(
+                    "probe HEAD host=${AppLogger.maskUrl(finalUrl)} code=$headCode len=$headLength acceptRanges=$headAcceptRanges type=$headContentType"
+                )
+                if (headLength > 0 && headAcceptRanges) {
+                    return DownloadProbeResult(
+                        contentLength = headLength,
+                        acceptRanges = true,
+                        etag = headEtag,
+                        lastModified = headLastMod,
+                        suggestedFileName = headFileName,
+                        responseCode = headCode,
+                        contentType = headContentType,
+                        resolvedUrl = finalUrl,
+                    )
+                }
+            } else {
+                headError = "HEAD HTTP $headCode"
+                AppLogger.dlWarn("probe HEAD rejected host=${AppLogger.maskUrl(finalUrl)} code=$headCode -> falling back to GET Range 0-0")
+            }
+        } catch (e: Exception) {
+            headError = e.localizedMessage ?: e.javaClass.simpleName
+            AppLogger.dlWarn("probe HEAD exception host=${AppLogger.maskUrl(targetUrl)} err=$headError -> falling back to GET Range 0-0")
+        } finally {
+            runCatching { headConn?.disconnect() }
+        }
 
+        // Always fall back to GET Range: bytes=0-0 when HEAD fails, returns 405/403/400, omits Content-Length, or omits Accept-Ranges
+        var getConn: HttpURLConnection? = null
+        try {
+            val (conn, finalUrl) = openWithRedirects(headResolvedUrl, "GET", headers, rangeHeader = "bytes=0-0")
+            getConn = conn
+            val code = conn.responseCode
+            val contentType = conn.getHeaderField("Content-Type") ?: headContentType
+            val etag = conn.getHeaderField("ETag") ?: headEtag
+            val lastMod = conn.getHeaderField("Last-Modified") ?: headLastMod
+            val fileName = parseFileNameFromDisposition(conn.getHeaderField("Content-Disposition"))
+                ?: headFileName
+                ?: finalUrl.substringAfterLast('/').substringBefore('?').takeIf { it.isNotBlank() }
+
+            if (code == HttpURLConnection.HTTP_PARTIAL || code == HttpURLConnection.HTTP_OK) {
+                val rangeLen = parseContentLengthFromRange(conn.getHeaderField("Content-Range"))
+                val totalLen = when {
+                    rangeLen > 0 -> rangeLen
+                    code == HttpURLConnection.HTTP_OK && conn.contentLengthLong > 0 -> conn.contentLengthLong
+                    headLength > 0 -> headLength
+                    else -> -1L
+                }
+                val acceptRanges = code == HttpURLConnection.HTTP_PARTIAL ||
+                    conn.getHeaderField("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true ||
+                    headAcceptRanges
+                AppLogger.dl(
+                    "probe GET 0-0 host=${AppLogger.maskUrl(finalUrl)} code=$code len=$totalLen acceptRanges=$acceptRanges type=$contentType"
+                )
                 return DownloadProbeResult(
-                    contentLength = if (len > 0) len else -1L,
+                    contentLength = totalLen,
                     acceptRanges = acceptRanges,
                     etag = etag,
                     lastModified = lastMod,
                     suggestedFileName = fileName,
+                    responseCode = code,
+                    contentType = contentType,
+                    resolvedUrl = finalUrl,
                 )
             }
-        } catch (_: Exception) {
-            // Fallback to GET Range 0-0 if HEAD fails
-            try {
-                val url = URL(targetUrl)
-                conn = url.openConnection() as HttpURLConnection
-                conn.requestMethod = "GET"
-                conn.setRequestProperty("Range", "bytes=0-0")
-                conn.connectTimeout = 10_000
-                conn.readTimeout = 10_000
-                val connection = conn
-                headers.forEach { (k, v) -> connection.setRequestProperty(k, v) }
-                conn.connect()
 
-                val len = parseContentLengthFromRange(conn.getHeaderField("Content-Range"))
-                val etag = conn.getHeaderField("ETag")
-                val lastMod = conn.getHeaderField("Last-Modified")
-                return DownloadProbeResult(
-                    contentLength = len,
-                    acceptRanges = conn.responseCode == HttpURLConnection.HTTP_PARTIAL,
-                    etag = etag,
-                    lastModified = lastMod,
-                    suggestedFileName = targetUrl.substringAfterLast('/').substringBefore('?'),
-                )
-            } catch (_: Exception) {
-            }
+            val err = "HTTP $code (${contentType ?: "error"})"
+            AppLogger.dlError("probe GET 0-0 failed host=${AppLogger.maskUrl(finalUrl)} code=$code err=$err")
+            return DownloadProbeResult(
+                contentLength = -1L,
+                acceptRanges = false,
+                etag = etag,
+                lastModified = lastMod,
+                suggestedFileName = fileName,
+                responseCode = code,
+                contentType = contentType,
+                resolvedUrl = finalUrl,
+                errorReason = err,
+            )
+        } catch (e: Exception) {
+            val reason = e.localizedMessage ?: headError ?: "Network error"
+            AppLogger.dlError("probe GET 0-0 exception host=${AppLogger.maskUrl(targetUrl)}: $reason", e)
+            return DownloadProbeResult(
+                contentLength = headLength,
+                acceptRanges = headAcceptRanges,
+                etag = headEtag,
+                lastModified = headLastMod,
+                suggestedFileName = headFileName,
+                responseCode = headCode,
+                contentType = headContentType,
+                resolvedUrl = headResolvedUrl,
+                errorReason = reason,
+            )
         } finally {
-            runCatching { conn?.disconnect() }
+            runCatching { getConn?.disconnect() }
         }
-        return DownloadProbeResult(-1L, false, null, null, null)
     }
 
     private fun parseFileNameFromDisposition(disposition: String?): String? {
@@ -94,7 +201,9 @@ object DownloadEngine {
     private fun parseContentLengthFromRange(contentRange: String?): Long {
         if (contentRange.isNullOrBlank()) return -1L
         // format: bytes 0-0/1234567
-        return contentRange.substringAfter('/').toLongOrNull() ?: -1L
+        val total = contentRange.substringAfter('/').trim()
+        if (total == "*") return -1L
+        return total.toLongOrNull() ?: -1L
     }
 
     fun computeSegments(totalSize: Long, connectionCount: Int): List<DownloadSegment> {
@@ -165,8 +274,10 @@ object DownloadEngine {
         targetQuality: String = "1080p",
         targetLanguage: String = "Both",
     ): com.sakib.mymoviehouse.data.remote.ResolvedStream? {
-        val downloadable = streams.filter { !it.isEmbed && it.playableUrl.startsWith("http", ignoreCase = true) }
-        if (downloadable.isEmpty()) return streams.firstOrNull { !it.isEmbed }
+        val downloadable = streams.filter {
+            it.isPlayable && it.isDownloadable && !it.isEmbed && !it.isHls && it.playableUrl.startsWith("http", ignoreCase = true)
+        }
+        if (downloadable.isEmpty()) return null
 
         fun scoreStream(st: com.sakib.mymoviehouse.data.remote.ResolvedStream): Int {
             var score = 0

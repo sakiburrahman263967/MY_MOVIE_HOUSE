@@ -257,7 +257,7 @@ fun DetailScreen(
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (!isAzNudeItem && state.isTrailerPlaying) {
+                            if (!isAzNudeItem && !state.hasTrailerEnded && (state.isTrailerPlaying || !state.trailerYtId.isNullOrBlank() || !state.trailerDirectUrl.isNullOrBlank())) {
                                 GlassPillButton(onClick = { viewModel.toggleTrailerMute() }) {
                                     Icon(
                                         imageVector = if (state.isTrailerMuted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp,
@@ -378,8 +378,8 @@ fun DetailScreen(
                             )
 
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                val quickPlayStream = state.streams.firstOrNull { it.playableUrl == state.selectedStreamUrl }
-                                    ?: state.streams.firstOrNull()
+                                val quickPlayStream = state.streams.firstOrNull { it.isPlayable && it.playableUrl == state.selectedStreamUrl }
+                                    ?: state.streams.firstOrNull { it.isPlayable }
                                 if (quickPlayStream != null) {
                                     AccentPillButton(
                                         onClick = {
@@ -452,8 +452,8 @@ fun DetailScreen(
                             onRetry = { viewModel.load(type = type, id = id, initialPreview = initialPreview, isDataSaver = isDataSaver) },
                             onOpenSettings = onOpenSettings,
                         )
-                        if (state.streams.isNotEmpty()) {
-                            val directStream = state.streams.first()
+                        val directStream = state.streams.firstOrNull { it.isPlayable }
+                        if (directStream != null) {
                             AccentPillButton(
                                 onClick = {
                                     viewModel.stopTrailer()
@@ -646,7 +646,7 @@ fun DetailScreen(
                                         onClick = { viewModel.selectEpisode(ep) },
                                         onDownload = {
                                             val bestStream = DownloadEngine.pickBestSource(state.streams, PrefsStore.downloadQuality.value, PrefsStore.downloadAudio.value)
-                                                ?: state.streams.firstOrNull { !it.isEmbed }
+                                                ?: state.streams.firstOrNull { it.isPlayable && it.isDownloadable && !it.isEmbed }
                                             if (bestStream != null) {
                                                 val item = DownloadManager.buildDownloadItem(
                                                     context = context,
@@ -1122,7 +1122,7 @@ fun DetailScreen(
             onStartBatchDownload = { selectedEps, q, lang ->
                 selectedEps.forEach { ep ->
                     val bestStream = DownloadEngine.pickBestSource(state.streams, q, lang)
-                        ?: state.streams.firstOrNull { !it.isEmbed }
+                        ?: state.streams.firstOrNull { it.isPlayable && it.isDownloadable && !it.isEmbed }
                     if (bestStream != null) {
                         val item = DownloadManager.buildDownloadItem(
                             context = context,
@@ -1486,7 +1486,7 @@ private fun MovieDownloadBottomSheet(
                             modifier = Modifier.height(140.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            items(streams.filter { !it.isEmbed }) { altStream ->
+                            items(streams.filter { it.isPlayable && it.isDownloadable && !it.isEmbed }) { altStream ->
                                 val isAltSel = altStream.playableUrl == activeStream.playableUrl
                                 Surface(
                                     onClick = {

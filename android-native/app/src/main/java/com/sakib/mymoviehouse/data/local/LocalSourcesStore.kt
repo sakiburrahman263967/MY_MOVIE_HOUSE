@@ -9,6 +9,7 @@ import com.sakib.mymoviehouse.data.model.CloudStreamRepo
 import com.sakib.mymoviehouse.data.model.EmbyServerConfig
 import com.sakib.mymoviehouse.data.model.IptvChannel
 import com.sakib.mymoviehouse.data.model.IptvPlaylist
+import com.sakib.mymoviehouse.util.AppLogger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,10 +47,14 @@ object LocalSourcesStore {
     private val _addonsFlow = MutableStateFlow<List<AddonConfig>>(DEFAULT_ADDONS)
     val addonsFlow: StateFlow<List<AddonConfig>> = _addonsFlow.asStateFlow()
 
+    private val _sourcesVersionFlow = MutableStateFlow(0L)
+    val sourcesVersionFlow: StateFlow<Long> = _sourcesVersionFlow.asStateFlow()
+
     fun init(context: Context) {
         if (prefs != null) return
         prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         _addonsFlow.value = getAddons()
+        AppLogger.addon("LocalSourcesStore.init -> ${_addonsFlow.value.size} addons loaded")
     }
 
     // ─── Stremio Addons ───
@@ -66,8 +71,11 @@ object LocalSourcesStore {
     }
 
     fun saveAddons(list: List<AddonConfig>) {
-        prefs?.edit()?.putString(KEY_ADDONS, gson.toJson(list))?.apply()
-        _addonsFlow.value = list
+        val snapshot = list.toList()
+        prefs?.edit()?.putString(KEY_ADDONS, gson.toJson(snapshot))?.apply()
+        _addonsFlow.value = snapshot
+        _sourcesVersionFlow.value = _sourcesVersionFlow.value + 1L
+        AppLogger.addon("addon list saved & emitted -> count=${snapshot.size}, enabled=${snapshot.count { it.enabled }}")
     }
 
     fun addAddon(name: String, manifestUrl: String): AddonConfig {
@@ -82,6 +90,7 @@ object LocalSourcesStore {
             )
             current[existingIdx] = updated
             saveAddons(current)
+            AppLogger.addon("addon updated -> ${updated.name} host=${AppLogger.maskUrl(cleanUrl)}")
             return updated
         }
 
@@ -95,6 +104,7 @@ object LocalSourcesStore {
         )
         current.add(created)
         saveAddons(current)
+        AppLogger.addon("addon added -> ${created.name} (id=${created.id}) host=${AppLogger.maskUrl(cleanUrl)}")
         return created
     }
 
@@ -114,6 +124,14 @@ object LocalSourcesStore {
         val updated = getAddons().map { if (it.id in ids) it.copy(enabled = enabled) else it }
         saveAddons(updated)
         return updated
+    }
+
+    fun reorderAddons(orderedIds: List<String>): List<AddonConfig> {
+        val current = getAddons()
+        val byId = current.associateBy { it.id }
+        val reordered = orderedIds.mapNotNull { byId[it] } + current.filter { it.id !in orderedIds }
+        saveAddons(reordered)
+        return reordered
     }
 
     fun removeAddon(id: String): Boolean {
@@ -144,6 +162,7 @@ object LocalSourcesStore {
         val updated = getDirectProviderStates().toMutableMap()
         updated[id] = enabled
         prefs?.edit()?.putString(KEY_DIRECT_SOURCES, gson.toJson(updated))?.apply()
+        _sourcesVersionFlow.value = _sourcesVersionFlow.value + 1L
         return updated
     }
 
@@ -151,6 +170,7 @@ object LocalSourcesStore {
         val updated = getDirectProviderStates().toMutableMap()
         ids.forEach { updated[it] = enabled }
         prefs?.edit()?.putString(KEY_DIRECT_SOURCES, gson.toJson(updated))?.apply()
+        _sourcesVersionFlow.value = _sourcesVersionFlow.value + 1L
         return updated
     }
 
@@ -167,6 +187,7 @@ object LocalSourcesStore {
 
     fun saveFtpServers(urls: List<String>) {
         prefs?.edit()?.putString(KEY_FTP_SERVERS, gson.toJson(urls))?.apply()
+        _sourcesVersionFlow.value = _sourcesVersionFlow.value + 1L
     }
 
     fun addFtpServer(url: String): List<String> {
@@ -206,6 +227,7 @@ object LocalSourcesStore {
 
     fun saveEmbyServers(servers: List<EmbyServerConfig>) {
         prefs?.edit()?.putString(KEY_EMBY_SERVERS, gson.toJson(servers))?.apply()
+        _sourcesVersionFlow.value = _sourcesVersionFlow.value + 1L
     }
 
     fun addEmbyServer(
@@ -257,6 +279,7 @@ object LocalSourcesStore {
 
     fun setCloudStreamMasterEnabled(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_CS_MASTER, enabled)?.apply()
+        _sourcesVersionFlow.value = _sourcesVersionFlow.value + 1L
     }
 
     fun getCloudStreamRepos(): List<CloudStreamRepo> {
@@ -271,6 +294,7 @@ object LocalSourcesStore {
 
     fun saveCloudStreamRepos(repos: List<CloudStreamRepo>) {
         prefs?.edit()?.putString(KEY_CS_REPOS, gson.toJson(repos))?.apply()
+        _sourcesVersionFlow.value = _sourcesVersionFlow.value + 1L
     }
 
     fun setCloudStreamPluginsEnabledBatch(pluginKeys: Set<String>, enabled: Boolean): List<CloudStreamRepo> {

@@ -10,6 +10,7 @@ import com.sakib.mymoviehouse.download.db.DownloadDatabase
 import com.sakib.mymoviehouse.download.db.DownloadItemEntity
 import com.sakib.mymoviehouse.download.db.DownloadSegmentEntity
 import com.sakib.mymoviehouse.download.db.DownloadStatus
+import com.sakib.mymoviehouse.util.AppLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -96,27 +97,66 @@ object DownloadManager {
     }
 
     fun enqueueDownload(context: Context, item: DownloadItemEntity) {
+        val appCtx = context.applicationContext
+        val cleanUrl = item.streamUrl.trim()
+        AppLogger.dl("enqueueDownload id=${item.id} title=${item.title} host=${AppLogger.maskUrl(cleanUrl)}")
         scope.launch {
-            val dao = DownloadDatabase.getInstance(context).downloadDao()
-            dao.insertOrUpdateDownload(item.copy(status = DownloadStatus.QUEUED, updatedAt = System.currentTimeMillis()))
-            DownloadService.startDownload(context, item.id)
+            try {
+                val dao = DownloadDatabase.getInstance(appCtx).downloadDao()
+                val invalidReason = when {
+                    !cleanUrl.startsWith("http://", ignoreCase = true) &&
+                        !cleanUrl.startsWith("https://", ignoreCase = true) ->
+                        "Not a direct HTTP/HTTPS media link"
+                    cleanUrl.contains(".m3u8", ignoreCase = true) ->
+                        "HLS (.m3u8) streams cannot be directly downloaded as MP4 yet"
+                    else -> null
+                }
+                if (invalidReason != null) {
+                    AppLogger.dlWarn("enqueueDownload failed validation id=${item.id}: $invalidReason")
+                    dao.insertOrUpdateDownload(
+                        item.copy(
+                            status = DownloadStatus.FAILED,
+                            errorMessage = invalidReason,
+                            updatedAt = System.currentTimeMillis(),
+                        )
+                    )
+                    return@launch
+                }
+                dao.insertOrUpdateDownload(
+                    item.copy(
+                        streamUrl = cleanUrl,
+                        status = DownloadStatus.QUEUED,
+                        errorMessage = null,
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                )
+                AppLogger.dl("Room inserted QUEUED id=${item.id} -> starting DownloadService")
+                DownloadService.startDownload(appCtx, item.id)
+            } catch (e: Exception) {
+                AppLogger.dlError("enqueueDownload exception id=${item.id}: ${e.localizedMessage}", e)
+            }
         }
     }
 
     fun pauseDownload(context: Context, downloadId: String) {
+        val appCtx = context.applicationContext
+        AppLogger.dl("pauseDownload id=$downloadId")
         scope.launch {
             clearProgress(downloadId)
-            val dao = DownloadDatabase.getInstance(context).downloadDao()
+            val dao = DownloadDatabase.getInstance(appCtx).downloadDao()
             dao.updateStatus(downloadId, DownloadStatus.PAUSED)
-            DownloadService.pauseDownload(context, downloadId)
+            DownloadService.pauseDownload(appCtx, downloadId)
         }
     }
 
     fun resumeDownload(context: Context, downloadId: String) {
+        val appCtx = context.applicationContext
+        AppLogger.dl("resumeDownload id=$downloadId")
         scope.launch {
-            val dao = DownloadDatabase.getInstance(context).downloadDao()
+            val dao = DownloadDatabase.getInstance(appCtx).downloadDao()
+            dao.clearError(downloadId)
             dao.updateStatus(downloadId, DownloadStatus.QUEUED)
-            DownloadService.resumeDownload(context, downloadId)
+            DownloadService.resumeDownload(appCtx, downloadId)
         }
     }
 

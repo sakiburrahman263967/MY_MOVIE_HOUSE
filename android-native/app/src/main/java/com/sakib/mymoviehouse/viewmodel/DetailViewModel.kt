@@ -17,6 +17,7 @@ import com.sakib.mymoviehouse.data.remote.ResolvedStream
 import com.sakib.mymoviehouse.data.remote.StreamUrlResolver
 import com.sakib.mymoviehouse.data.remote.YouTubioClient
 import com.sakib.mymoviehouse.data.repository.HomeRepository
+import com.sakib.mymoviehouse.util.AppLogger
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -41,7 +42,7 @@ data class DetailUiState(
     val addonStatuses: List<AddonScanStatus> = emptyList(),
     val selectedAddonFilterId: String? = null,
     val showAddonFilterModal: Boolean = false,
-    val showAllStreams: Boolean = false,
+    val showAllStreams: Boolean = true,
     val subtitles: List<SubtitleTrack> = emptyList(),
     val selectedSubtitle: SubtitleTrack? = null,
     val isStreamsLoading: Boolean = false,
@@ -96,6 +97,7 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
     private var currentId: String = ""
     private var trailerJob: Job? = null
     private var lastTrailerQueryKey: String? = null
+    private var lastTrailerTitleKey: String? = null
     private var streamsJob: Job? = null
     private var allowTrailerAutoplay: Boolean = true
 
@@ -110,6 +112,7 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
         currentId = id
         trailerJob?.cancel()
         lastTrailerQueryKey = null
+        lastTrailerTitleKey = null
         streamsJob?.cancel()
         allowTrailerAutoplay = !isDataSaver && PrefsStore.isAutoplayTrailers()
 
@@ -191,22 +194,39 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
 
     private fun scheduleTrailerFetch(title: String, year: String?, seasonNumber: Int?) {
         if (!allowTrailerAutoplay || !PrefsStore.isAutoplayTrailers()) {
+            AppLogger.trailer("skip scheduleTrailerFetch autoplay disabled")
             _uiState.value = _uiState.value.copy(isTrailerLoading = false, isTrailerPlaying = false)
             return
         }
-        if (title.isBlank() || title.equals("Untitled", ignoreCase = true)) return
-        val queryKey = "${title.trim().lowercase()}_${year?.take(4).orEmpty()}_${seasonNumber ?: 0}"
-        if (queryKey == lastTrailerQueryKey &&
-            (_uiState.value.isTrailerLoading || !_uiState.value.trailerYtId.isNullOrBlank() || !_uiState.value.trailerDirectUrl.isNullOrBlank())
-        ) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isBlank() || cleanTitle.equals("Untitled", ignoreCase = true)) return
+
+        val hasResolvedSource = !_uiState.value.trailerYtId.isNullOrBlank() || !_uiState.value.trailerDirectUrl.isNullOrBlank()
+        if (hasResolvedSource) {
+            AppLogger.trailer("keep existing trailer ytId=${_uiState.value.trailerYtId} title='$cleanTitle'")
             return
         }
+
+        val normalizedTitleKey = cleanTitle.lowercase()
+        val queryKey = "${normalizedTitleKey}_${year?.take(4).orEmpty()}_${seasonNumber ?: 0}"
+        if (trailerJob?.isActive == true && lastTrailerTitleKey == normalizedTitleKey) {
+            AppLogger.trailer("skip redundant trailer restart while in-flight title='$cleanTitle'")
+            return
+        }
+        if (queryKey == lastTrailerQueryKey && _uiState.value.isTrailerLoading) {
+            return
+        }
+
         lastTrailerQueryKey = queryKey
+        lastTrailerTitleKey = normalizedTitleKey
         trailerJob?.cancel()
         _uiState.value = _uiState.value.copy(isTrailerLoading = true)
         trailerJob = viewModelScope.launch {
-            delay(800)
-            val resolved = runCatching { YouTubioClient.resolveTrailer(title, year, seasonNumber) }.getOrNull()
+            delay(400)
+            AppLogger.trailer("fetching trailer title='$cleanTitle' year=${year?.take(4)} season=$seasonNumber")
+            val resolved = runCatching { YouTubioClient.resolveTrailer(cleanTitle, year, seasonNumber) }.getOrNull()
+                ?: runCatching { repository.fetchTmdbTrailerFallback(currentType, currentId, cleanTitle, year) }.getOrNull()
+            AppLogger.trailer("fetch finished title='$cleanTitle' ytId=${resolved?.ytId} directHost=${AppLogger.maskUrl(resolved?.streamUrl)}")
             _uiState.value = _uiState.value.copy(
                 trailerYtId = resolved?.ytId,
                 trailerTitle = resolved?.title,
@@ -221,12 +241,14 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
     fun toggleTrailerMute() {
         val nextMuted = !_uiState.value.isTrailerMuted
         PrefsStore.setTrailerSoundMuted(nextMuted)
+        AppLogger.trailer("toggleTrailerMute -> muted=$nextMuted")
         _uiState.value = _uiState.value.copy(isTrailerMuted = nextMuted)
     }
 
     fun pauseTrailer() {
         trailerJob?.cancel()
         if (_uiState.value.isTrailerPlaying) {
+            AppLogger.trailer("pauseTrailer")
             _uiState.value = _uiState.value.copy(isTrailerPlaying = false)
         }
     }
@@ -245,6 +267,7 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
         if (!allowTrailerAutoplay || !PrefsStore.isAutoplayTrailers() || _uiState.value.hasTrailerEnded) return
         val hasSource = !_uiState.value.trailerYtId.isNullOrBlank() || !_uiState.value.trailerDirectUrl.isNullOrBlank()
         if (hasSource) {
+            AppLogger.trailer("resumeTrailerIfReady")
             _uiState.value = _uiState.value.copy(isTrailerPlaying = true)
         }
     }
@@ -260,6 +283,7 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
     }
 
     fun onTrailerEnded() {
+        AppLogger.trailer("onTrailerEnded")
         _uiState.value = _uiState.value.copy(
             isTrailerPlaying = false,
             hasTrailerEnded = true,
@@ -267,6 +291,7 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
     }
 
     fun onTrailerError() {
+        AppLogger.trailer("onTrailerError -> fallback to static backdrop")
         _uiState.value = _uiState.value.copy(
             trailerYtId = null,
             trailerDirectUrl = null,
@@ -303,12 +328,13 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
                 id = targetId,
                 meta = _uiState.value.meta,
                 onStreamsBatch = { batch ->
-                    val resolvedBatch = batch.mapNotNull { StreamUrlResolver.resolve(it) }.filterNot { looksLikeTrailerOrTeaserOrYoutube(it) }
+                    val resolvedBatch = batch.mapNotNull { StreamUrlResolver.resolve(it) }
                     if (resolvedBatch.isNotEmpty()) {
                         val merged = (_uiState.value.streams + resolvedBatch)
                         val autoPick = _uiState.value.selectedStreamUrl
-                            ?: StreamUrlResolver.sortStreamsForResourceBox(merged, null).firstOrNull()?.playableUrl
+                            ?: StreamUrlResolver.sortStreamsForResourceBox(merged, null).firstOrNull { it.isPlayable }?.playableUrl
                         val sorted = StreamUrlResolver.sortStreamsForResourceBox(merged, autoPick)
+                        AppLogger.streams("retryFailedSource batch=${resolvedBatch.size} total=${sorted.size}")
                         _uiState.value = _uiState.value.copy(
                             streams = sorted,
                             selectedStreamUrl = autoPick,
@@ -334,7 +360,7 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
         _uiState.value = _uiState.value.copy(resolvingClipId = clipKey, azClipError = null)
         viewModelScope.launch {
             val raw = runCatching { repository.resolveAzNudeClipStreams(clip.pageUrl) }.getOrDefault(emptyList())
-            val resolved = StreamUrlResolver.sortStreams(raw.mapNotNull { StreamUrlResolver.resolve(it) })
+            val resolved = StreamUrlResolver.sortStreams(raw.mapNotNull { StreamUrlResolver.resolve(it) }.filter { it.isPlayable })
             _uiState.value = _uiState.value.copy(
                 resolvingClipId = null,
                 azClipError = if (resolved.isEmpty()) "No playable video stream found on clip page." else null,
@@ -484,7 +510,7 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
             selectedStreamUrl = null,
             addonStatuses = emptyList(),
             selectedAddonFilterId = null,
-            showAllStreams = false,
+            showAllStreams = true,
             subtitles = emptyList(),
             selectedSubtitle = null,
         )
@@ -505,8 +531,9 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
                         if (resolvedBatch.isNotEmpty()) {
                             val merged = (_uiState.value.streams + resolvedBatch)
                             val autoPick = _uiState.value.selectedStreamUrl
-                                ?: StreamUrlResolver.sortStreamsForResourceBox(merged, null).firstOrNull()?.playableUrl
+                                ?: StreamUrlResolver.sortStreamsForResourceBox(merged, null).firstOrNull { it.isPlayable }?.playableUrl
                             val sorted = StreamUrlResolver.sortStreamsForResourceBox(merged, autoPick)
+                            AppLogger.streams("onStreamsBatch raw=${batch.size} resolved=${resolvedBatch.size} displayed=${sorted.size}")
                             _uiState.value = _uiState.value.copy(
                                 streams = sorted,
                                 selectedStreamUrl = autoPick,
@@ -521,10 +548,11 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
                     },
                 )
 
-                val allResolved = (_uiState.value.streams + rawStreams.mapNotNull { StreamUrlResolver.resolve(it) }).filterNot { looksLikeTrailerOrTeaserOrYoutube(it) }
+                val allResolved = _uiState.value.streams + rawStreams.mapNotNull { StreamUrlResolver.resolve(it) }
                 val finalSelected = _uiState.value.selectedStreamUrl
-                    ?: StreamUrlResolver.sortStreamsForResourceBox(allResolved, null).firstOrNull()?.playableUrl
+                    ?: StreamUrlResolver.sortStreamsForResourceBox(allResolved, null).firstOrNull { it.isPlayable }?.playableUrl
                 val sortedFinal = StreamUrlResolver.sortStreamsForResourceBox(allResolved, finalSelected)
+                AppLogger.streams("loadStreams complete id=$streamId raw=${rawStreams.size} totalDisplayed=${sortedFinal.size} playable=${sortedFinal.count { it.isPlayable }}")
                 val subs = subsDeferred.await()
                 _uiState.value = _uiState.value.copy(
                     streams = sortedFinal,
@@ -535,6 +563,7 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
                     streamsError = null,
                 )
             } catch (e: Exception) {
+                AppLogger.streamsError("loadStreams failed id=$streamId", e)
                 _uiState.value = _uiState.value.copy(
                     isStreamsLoading = false,
                     streamsError = ApiErrorParser.format(e, "Streams error"),
@@ -542,21 +571,4 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
             }
         }
     }
-}
-
-private fun looksLikeTrailerOrTeaserOrYoutube(s: com.sakib.mymoviehouse.data.remote.ResolvedStream): Boolean {
-    val hay = buildString {
-        append(s.serverLabel); append(' ')
-        append(s.addonLabel); append(' ')
-        append(s.qualityBadge); append(' ')
-        append(s.sizeBadge.orEmpty()); append(' ')
-        append(s.audioBadge.orEmpty()); append(' ')
-        append(s.detailsLine); append(' ')
-        append(s.modeBadge); append(' ')
-        append(s.playableUrl); append(' ')
-        append(s.rawUrl)
-    }.lowercase()
-    if (hay.contains("trailer") || hay.contains("teaser")) return true
-    if (hay.contains("youtube") || hay.contains("youtu.be") || hay.contains("yt_id:")) return true
-    return false
 }

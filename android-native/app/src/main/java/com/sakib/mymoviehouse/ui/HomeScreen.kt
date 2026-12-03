@@ -253,6 +253,37 @@ fun HomeScreen(
                     contentPadding = PaddingValues(bottom = 110.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
+                    if (s.isUpdatingRows) {
+                        item(key = "updating_rows_banner") {
+                            GlassCard(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                contentPadding = 12.dp,
+                                borderColor = GlassColors.AccentCyan.copy(alpha = 0.45f),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        color = GlassColors.AccentCyan,
+                                        strokeWidth = 2.dp,
+                                    )
+                                    Text(
+                                        text = "Updating catalog rows from addons...",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // Featured Hero Carousel
                     if (s.featured.isNotEmpty()) {
                         item(key = "hero_carousel") {

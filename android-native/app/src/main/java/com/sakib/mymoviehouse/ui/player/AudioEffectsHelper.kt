@@ -56,7 +56,7 @@ object AudioEffectsHelper {
                     loudnessEnhancer = LoudnessEnhancer(sessionId).apply {
                         val boostMb = ((volumePct - 100) * 15).coerceIn(0, 1500)
                         setTargetGain(boostMb)
-                        enabled = boostMb > 0
+                        setEnabled(boostMb > 0)
                     }
                 }
             }
@@ -79,7 +79,7 @@ object AudioEffectsHelper {
                                 }.coerceIn(minMb, maxMb)
                                 setBandLevel(b.toShort(), targetMb.toShort())
                             }
-                            enabled = true
+                            setEnabled(true)
                         }
                     }
                     runCatching {
@@ -87,7 +87,7 @@ object AudioEffectsHelper {
                             if (strengthSupported) {
                                 setStrength(920.toShort())
                             }
-                            enabled = true
+                            setEnabled(true)
                         }
                     }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -105,7 +105,7 @@ object AudioEffectsHelper {
                                     true, true, 0, 2f, 45f, 6f, -1.0f, 0f,
                                 )
                                 setLimiterAllChannelsTo(limiter)
-                                enabled = true
+                                setEnabled(true)
                             }
                         }
                     }
@@ -115,7 +115,7 @@ object AudioEffectsHelper {
                     runCatching {
                         presetReverb = PresetReverb(0, sessionId).apply {
                             preset = PresetReverb.PRESET_SMALLROOM
-                            enabled = true
+                            setEnabled(true)
                         }
                     }
                     runCatching {
@@ -123,7 +123,7 @@ object AudioEffectsHelper {
                             if (strengthSupported) {
                                 setStrength(750.toShort())
                             }
-                            enabled = true
+                            setEnabled(true)
                         }
                     }
                 }
@@ -132,7 +132,7 @@ object AudioEffectsHelper {
                     runCatching {
                         presetReverb = PresetReverb(0, sessionId).apply {
                             preset = PresetReverb.PRESET_LARGEHALL
-                            enabled = true
+                            setEnabled(true)
                         }
                     }
                     runCatching {
@@ -140,7 +140,7 @@ object AudioEffectsHelper {
                             if (strengthSupported) {
                                 setStrength(880.toShort())
                             }
-                            enabled = true
+                            setEnabled(true)
                         }
                     }
                 }
@@ -169,7 +169,7 @@ object AudioEffectsHelper {
             "bass" -> {
                 runCatching {
                     val eq = MediaPlayer.Equalizer.create()
-                    eq.preAmp = -3.0f
+                    eq.setPreAmp(-3.0f)
                     val count = MediaPlayer.Equalizer.getBandCount()
                     for (i in 0 until count) {
                         val gain = when (i) {

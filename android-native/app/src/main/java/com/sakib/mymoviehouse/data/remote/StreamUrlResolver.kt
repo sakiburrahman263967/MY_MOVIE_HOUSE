@@ -28,18 +28,23 @@ data class ResolvedStream(
     val isDubbed: Boolean = false,
     val modeBadge: String = "Direct",
     val detailsLine: String = "",
+    val isPlayable: Boolean = true,
+    val isDownloadable: Boolean = true,
+    val disabledReason: String? = null,
+    val infoHash: String? = null,
+    val ytId: String? = null,
+    val copyableLink: String? = null,
 ) {
     val headersJson: String
         get() = if (headers.isEmpty()) "" else Gson().toJson(headers)
 }
 
 /**
- * Pure on-device stream resolver matching streamParser.js + addon-manager.js 1:1:
- * - Filters out non-playable torrent/magnet/donate items
- * - Parses quality, file size, sound codec, all 14 audio languages, Dual/Multi/Dubbed tags
- * - Preserves HTTP headers (X-Emby-Token, MovieBox CDN UA, Stremio proxyHeaders)
- * - Flags MKV / AVI / TS / AC3 / EAC3 / DTS / HEVC / Custom FTP / Emby for LibVLC hardware decoding
- * - Sorts: Emby & Custom FTP > Direct Links (incl. MovieBox / Dramachi / WebStreamr) > Embeds
+ * Pure on-device stream resolver:
+ * - Retains all inspectable sources (direct HTTP, Emby, Custom FTP, embeds, torrents/magnet, YouTube, external links)
+ * - Flags playability & downloadability per source instead of silently discarding sources
+ * - Parses quality, file size (including behaviorHints.videoSize), audio codecs & languages
+ * - Preserves multi-addon entries rather than collapsing across addons
  */
 object StreamUrlResolver {
 
@@ -73,6 +78,17 @@ object StreamUrlResolver {
         "moviesapi", "multiembed", "smashystream", "vidplay", "filemoon", "streamwish",
         "doodstream", "dood.", "voe.sx", "mixdrop", "streamtape", "upstream", "film1k.xyz"
     )
+
+    fun isInspectableStream(stream: Stream): Boolean {
+        if (stream.externalUrl?.contains("donate", ignoreCase = true) == true) return false
+        if (stream.name?.contains("support the project", ignoreCase = true) == true) return false
+        val hasAnyLink = !stream.url.isNullOrBlank() ||
+            !stream.rawUrl.isNullOrBlank() ||
+            !stream.externalUrl.isNullOrBlank() ||
+            !stream.infoHash.isNullOrBlank() ||
+            !stream.ytId.isNullOrBlank()
+        return hasAnyLink
+    }
 
     fun isValidPlayableStream(stream: Stream): Boolean {
         val raw = stream.url?.takeIf { it.isNotBlank() }
@@ -128,21 +144,53 @@ object StreamUrlResolver {
     }
 
     fun resolve(stream: Stream): ResolvedStream? {
-        if (!isValidPlayableStream(stream)) return null
+        if (!isInspectableStream(stream)) return null
 
-        val directUrl = stream.url?.takeIf { it.startsWith("http", ignoreCase = true) }
-            ?: stream.rawUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
-            ?: stream.externalUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
-            ?: return null
+        val rawCandidate = stream.url?.takeIf { it.isNotBlank() }?.trim()
+            ?: stream.rawUrl?.takeIf { it.isNotBlank() }?.trim()
+            ?: stream.externalUrl?.takeIf { it.isNotBlank() }?.trim()
 
-        if (streamLooksLikeTrailerOrTeaserOrYoutubeStream(stream, directUrl)) return null
+        val hash = stream.infoHash?.trim()?.takeIf { it.isNotBlank() }
+        val ytKey = stream.ytId?.trim()?.takeIf { it.isNotBlank() }
+
+        val copyableLink = when {
+            !rawCandidate.isNullOrBlank() -> rawCandidate
+            hash != null -> {
+                val dn = (stream.title ?: stream.name)?.lineSequence()?.firstOrNull()?.trim()?.take(80)
+                val dnQuery = if (!dn.isNullOrBlank()) {
+                    "&dn=${java.net.URLEncoder.encode(dn, "UTF-8")}"
+                } else ""
+                "magnet:?xt=urn:btih:$hash$dnQuery"
+            }
+            ytKey != null -> "https://www.youtube.com/watch?v=$ytKey"
+            else -> return null
+        }
+
+        val isTorrent = stream.isTorrent == true || hash != null || copyableLink.startsWith("magnet:", ignoreCase = true)
+        val isYoutube = !isTorrent && (
+            ytKey != null ||
+                copyableLink.contains("youtube.com/", ignoreCase = true) ||
+                copyableLink.contains("youtu.be/", ignoreCase = true)
+            )
+        val isHttpUrl = copyableLink.startsWith("http://", ignoreCase = true) || copyableLink.startsWith("https://", ignoreCase = true)
+        val isFtpUrl = copyableLink.startsWith("ftp://", ignoreCase = true)
 
         val isEmby = isEmbySource(stream)
-        val isCustomFtp = isCustomFtpSource(stream) || isEmby
-        val isEmbed = !isCustomFtp && !isEmby && (
-            isEmbedUrl(directUrl) ||
+        val isCustomFtp = isCustomFtpSource(stream) || isEmby || isFtpUrl
+        val isEmbed = !isTorrent && !isYoutube && !isCustomFtp && !isEmby && isHttpUrl && (
+            isEmbedUrl(copyableLink) ||
                 (stream.url.isNullOrBlank() && !stream.externalUrl.isNullOrBlank())
             )
+        val isHls = !isTorrent && !isYoutube && !isEmbed && copyableLink.contains(".m3u8", ignoreCase = true)
+
+        val isPlayable = !isTorrent && !isYoutube && (isHttpUrl || isFtpUrl)
+        val isDownloadable = isPlayable && !isEmbed && !isHls && isHttpUrl
+        val disabledReason = when {
+            isTorrent -> "Torrent/Magnet — copy or open in torrent app"
+            isYoutube -> "YouTube — copy or open externally"
+            !isPlayable -> "External link — copy or open externally"
+            else -> null
+        }
 
         val combinedText = listOfNotNull(
             stream.name,
@@ -156,17 +204,17 @@ object StreamUrlResolver {
             stream.behaviorHints?.audio,
             stream.behaviorHints?.audioCodecName,
             stream.rawUrl,
-            directUrl,
+            copyableLink,
         ).joinToString(" ")
 
-        val isHls = !isEmbed && directUrl.contains(".m3u8", ignoreCase = true)
-        val preferLibVlc = !isEmbed && !isHls && (
+        val preferLibVlc = isPlayable && !isEmbed && !isHls && (
             isEmby ||
+                isFtpUrl ||
                 stream.behaviorHints?.notWebReady == true ||
                 vlcCodecRegex.containsMatchIn(combinedText)
             )
 
-        val isDirect = !isEmbed
+        val isDirect = isPlayable && !isEmbed
 
         val parsedFirstLine = stream.name?.lineSequence()?.firstOrNull()?.trim()?.takeIf { it.isNotBlank() }
         val serverLabel = (stream.serverName?.takeIf { it.isNotBlank() }
@@ -182,6 +230,7 @@ object StreamUrlResolver {
                 when {
                     isEmby -> "Emby Server"
                     isCustomFtp -> "Custom FTP"
+                    isTorrent -> "Torrent"
                     else -> "Direct Server"
                 }
             }
@@ -197,6 +246,7 @@ object StreamUrlResolver {
         val cleanedForSize = combinedText.replace(Regex("~?[\\d.]+\\s*Mbps", RegexOption.IGNORE_CASE), "")
         val sizeBadge = stream.size?.takeIf { it.isNotBlank() }
             ?: sizeRegex.find(cleanedForSize)?.value?.uppercase()
+            ?: stream.behaviorHints?.videoSize?.takeIf { it > 0L }?.let { formatBytesBadge(it) }
 
         val audioBadge = stream.sound?.takeIf { it.isNotBlank() }
             ?: audioTagRegex.find(combinedText)?.value
@@ -214,6 +264,9 @@ object StreamUrlResolver {
         }
 
         val modeBadge = when {
+            isTorrent -> "Torrent"
+            isYoutube -> "YouTube"
+            !isPlayable -> "External"
             isEmby -> "Emby • VLC"
             isCustomFtp && preferLibVlc -> "FTP • VLC"
             isCustomFtp -> "Custom FTP"
@@ -228,12 +281,12 @@ object StreamUrlResolver {
             stream.description?.takeIf { it.isNotBlank() }?.let { add(it.trim()) }
         }
         val detailsLine = detailParts.joinToString(" • ").ifBlank {
-            stream.behaviorHints?.filename ?: directUrl
+            stream.behaviorHints?.filename ?: copyableLink
         }
 
         return ResolvedStream(
-            playableUrl = directUrl,
-            rawUrl = directUrl,
+            playableUrl = copyableLink,
+            rawUrl = rawCandidate ?: copyableLink,
             headers = stream.behaviorHints?.proxyHeaders?.request.orEmpty(),
             preferLibVlc = preferLibVlc,
             isHls = isHls,
@@ -254,12 +307,19 @@ object StreamUrlResolver {
             isDubbed = isDubbed,
             modeBadge = modeBadge,
             detailsLine = detailsLine,
+            isPlayable = isPlayable,
+            isDownloadable = isDownloadable,
+            disabledReason = disabledReason,
+            infoHash = hash,
+            ytId = ytKey,
+            copyableLink = copyableLink,
         )
     }
 
     fun fromPlayable(p: PlayableStream): ResolvedStream {
         val isEmby = p.sourceType == StreamSourceType.EMBY_SERVER
         val isFtp = p.sourceType == StreamSourceType.CUSTOM_FTP || p.sourceType == StreamSourceType.BDIX_FTP || isEmby
+        val isHttp = p.url.startsWith("http://", ignoreCase = true) || p.url.startsWith("https://", ignoreCase = true)
         return ResolvedStream(
             playableUrl = p.url,
             rawUrl = p.url,
@@ -278,13 +338,17 @@ object StreamUrlResolver {
             audioBadge = p.audioBadge,
             modeBadge = if (p.preferLibVlc) "LibVLC HW" else if (p.isHls) "HLS" else "Direct",
             detailsLine = p.detailsLine,
+            isPlayable = true,
+            isDownloadable = !p.isHls && isHttp,
+            copyableLink = p.url,
         )
     }
 
-    /** Sort order: Emby & Custom FTP > MovieBox/Direct Links > Embeds. */
+    /** Sort order: Playable (Emby & Custom FTP > Direct Links > Embeds) > Info/Copy-only sources. */
     fun sortStreams(list: List<ResolvedStream>): List<ResolvedStream> {
-        return list.distinctBy { it.playableUrl }.sortedWith(
-            compareByDescending<ResolvedStream> { it.isCustomFtp || it.isEmby }
+        return list.distinctBy { dedupKey(it) }.sortedWith(
+            compareByDescending<ResolvedStream> { it.isPlayable }
+                .thenByDescending { it.isCustomFtp || it.isEmby }
                 .thenBy { it.isEmbed }
                 .thenByDescending { it.addonId == "moviebox-tui" || it.addonId == "dramachi" }
                 .thenByDescending { it.isDirect }
@@ -295,21 +359,38 @@ object StreamUrlResolver {
     /**
      * Strict sort for Resource/Streams Box:
      * 1. Selected first
-     * 2. Quality (High to Low: 4K > 1080p > 720p > SD)
-     * 3. Size (Largest to Smallest)
-     * 4. Reliable direct sources
+     * 2. Playable sources above non-playable info/magnet rows
+     * 3. Quality (High to Low: 4K > 1080p > 720p > SD)
+     * 4. Size (Largest to Smallest)
+     * 5. Reliable direct sources
      */
     fun sortStreamsForResourceBox(
         list: List<ResolvedStream>,
         selectedUrl: String? = null,
     ): List<ResolvedStream> {
-        return list.distinctBy { it.playableUrl }.sortedWith(
+        return list.distinctBy { dedupKey(it) }.sortedWith(
             compareByDescending<ResolvedStream> { selectedUrl != null && it.playableUrl == selectedUrl }
+                .thenByDescending { it.isPlayable }
                 .thenByDescending { resolutionRank(it.qualityBadge) }
                 .thenByDescending { parseSizeBytes(it.sizeBadge) }
                 .thenByDescending { it.isCustomFtp || it.isEmby }
                 .thenBy { it.isEmbed }
         )
+    }
+
+    private fun dedupKey(it: ResolvedStream): String {
+        val link = it.copyableLink ?: it.playableUrl
+        return "${it.addonId.lowercase()}|$link|${it.infoHash.orEmpty()}|${it.ytId.orEmpty()}"
+    }
+
+    private fun formatBytesBadge(bytes: Long): String {
+        val gb = bytes / (1024.0 * 1024.0 * 1024.0)
+        return if (gb >= 1.0) {
+            String.format(java.util.Locale.US, "%.2f GB", gb)
+        } else {
+            val mb = bytes / (1024.0 * 1024.0)
+            String.format(java.util.Locale.US, "%.0f MB", mb)
+        }
     }
 
     fun parseSizeBytes(sizeBadge: String?): Long {
@@ -332,14 +413,4 @@ object StreamUrlResolver {
         quality.contains("480") -> 480
         else -> 360
     }
-}
-
-private fun streamLooksLikeTrailerOrTeaserOrYoutubeStream(stream: Stream, directUrl: String): Boolean {
-    val hay = listOfNotNull(
-        stream.name, stream.title, stream.description,
-        stream.rawUrl, stream.externalUrl, stream.url, directUrl,
-        stream.behaviorHints?.filename,
-    ).joinToString(" ").lowercase()
-    return hay.contains("trailer") || hay.contains("teaser") ||
-        hay.contains("youtube") || hay.contains("youtu.be") || hay.contains("yt_id:")
 }

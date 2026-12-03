@@ -1,6 +1,7 @@
 package com.sakib.mymoviehouse.data.remote
 
 import com.sakib.mymoviehouse.data.local.PrefsStore
+import com.sakib.mymoviehouse.util.AppLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
@@ -63,12 +64,16 @@ object YouTubioClient {
         val cacheKey = buildCacheKey(cleanTitle, year, seasonNumber)
         val cached = PrefsStore.getTrailerCache(cacheKey)
         if (cached != null) {
-            if (cached == "NONE") return@withContext null
+            if (cached == "NONE") {
+                AppLogger.trailer("cacheHit key=$cacheKey result=NONE")
+                return@withContext null
+            }
             val parts = cached.split("|||")
             val ytId = parts.firstOrNull()?.trim()
             val trailerTitle = parts.getOrNull(1)?.trim() ?: "$cleanTitle Trailer"
             val cachedUrl = parts.getOrNull(2)?.trim()?.takeIf { it.startsWith("http") }
             if (!ytId.isNullOrBlank()) {
+                AppLogger.trailer("cacheHit key=$cacheKey ytId=$ytId")
                 return@withContext ResolvedTrailer(
                     ytId = ytId,
                     title = trailerTitle,
@@ -83,15 +88,25 @@ object YouTubioClient {
                 val encodedQuery = URLEncoder.encode(query, StandardCharsets.UTF_8.name()).replace("+", "%20")
                 val catalogUrl = "$BASE_URL/catalog/YouTube/yt_id::ytsearch/search=$encodedQuery.json"
 
-                val catalogResp = HttpClients.getJson<YouTubioCatalogResponse>(catalogUrl)
+                val (catOk, catMs, catBody) = HttpClients.timedGetString(catalogUrl)
+                if (!catOk || catBody.isNullOrBlank()) {
+                    AppLogger.trailer("YouTubio catalog failed host=${AppLogger.maskUrl(catalogUrl)} status=$catBody (${catMs}ms)")
+                    return@withTimeout null
+                }
+
+                val catalogResp = runCatching {
+                    HttpClients.gson.fromJson(catBody, YouTubioCatalogResponse::class.java)
+                }.getOrNull()
                 val metas = catalogResp?.metas.orEmpty()
                 if (metas.isEmpty()) {
+                    AppLogger.trailer("YouTubio catalog empty for '$cleanTitle' (${catMs}ms)")
                     PrefsStore.setTrailerCache(cacheKey, "NONE")
                     return@withTimeout null
                 }
 
                 val bestMeta = pickBestTrailerMatch(metas, cleanTitle, year)
                 if (bestMeta == null || bestMeta.id.isNullOrBlank()) {
+                    AppLogger.trailer("YouTubio no matching trailer candidate among ${metas.size} items")
                     PrefsStore.setTrailerCache(cacheKey, "NONE")
                     return@withTimeout null
                 }
@@ -100,7 +115,14 @@ object YouTubioClient {
                 val encodedId = URLEncoder.encode(matchedId, StandardCharsets.UTF_8.name()).replace("+", "%20")
                 val streamUrl = "$BASE_URL/stream/YouTube/$encodedId.json"
 
-                val streamResp = HttpClients.getJson<YouTubioStreamsResponse>(streamUrl)
+                val (stOk, stMs, stBody) = HttpClients.timedGetString(streamUrl)
+                if (!stOk || stBody.isNullOrBlank()) {
+                    AppLogger.trailer("YouTubio stream lookup failed status=$stBody (${stMs}ms)")
+                    return@withTimeout null
+                }
+                val streamResp = runCatching {
+                    HttpClients.gson.fromJson(stBody, YouTubioStreamsResponse::class.java)
+                }.getOrNull()
                 val streams = streamResp?.streams.orEmpty()
 
                 var ytId = streams.firstNotNullOfOrNull { it.ytId?.takeIf { id -> id.isNotBlank() } }
@@ -115,6 +137,7 @@ object YouTubioClient {
                 }
 
                 if (ytId.isNullOrBlank()) {
+                    AppLogger.trailer("YouTubio resolved item had blank ytId")
                     PrefsStore.setTrailerCache(cacheKey, "NONE")
                     return@withTimeout null
                 }
@@ -126,16 +149,19 @@ object YouTubioClient {
                     cacheKey,
                     listOfNotNull(ytId, resolvedTitle, directStreamUrl).joinToString("|||"),
                 )
+                AppLogger.trailer("YouTubio resolved ytId=$ytId directHost=${AppLogger.maskUrl(directStreamUrl)} (${catMs + stMs}ms)")
                 ResolvedTrailer(
                     ytId = ytId,
                     title = resolvedTitle,
                     streamUrl = directStreamUrl,
                 )
             }
-        } catch (_: TimeoutCancellationException) {
+        } catch (e: TimeoutCancellationException) {
+            AppLogger.trailer("YouTubio timed out for '$cleanTitle'")
             null
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             // Fail silently as required: no error dialogs, keep static backdrop
+            AppLogger.trailerError("YouTubio error for '$cleanTitle'", e)
             null
         }
     }
@@ -151,7 +177,7 @@ object YouTubioClient {
         }
     }
 
-    private fun pickBestTrailerMatch(
+    internal fun pickBestTrailerMatch(
         metas: List<YouTubioMetaItem>,
         title: String,
         year: String?,

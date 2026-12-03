@@ -29,6 +29,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.sakib.mymoviehouse.util.AppLogger
 
 /**
  * Inline hero backdrop trailer player:
@@ -67,6 +68,7 @@ fun YouTubeTrailerBackdrop(
         }
 
         LaunchedEffect(exoPlayer, isMuted, isActive) {
+            AppLogger.trailer("Direct trailer state update muted=$isMuted active=$isActive host=${AppLogger.maskUrl(directUrl)}")
             exoPlayer.volume = if (isMuted) 0f else 1f
             exoPlayer.playWhenReady = isActive
         }
@@ -74,12 +76,16 @@ fun YouTubeTrailerBackdrop(
         DisposableEffect(exoPlayer) {
             val listener = object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_ENDED) {
+                    if (playbackState == Player.STATE_READY) {
+                        AppLogger.trailer("Direct trailer READY")
+                    } else if (playbackState == Player.STATE_ENDED) {
+                        AppLogger.trailer("Direct trailer ENDED")
                         currentOnEnded()
                     }
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    AppLogger.trailerError("Direct trailer ExoPlayer error: ${error.errorCodeName}", error)
                     currentOnFailed()
                 }
             }
@@ -103,7 +109,9 @@ fun YouTubeTrailerBackdrop(
                 }
             },
             update = { view ->
-                view.player = exoPlayer
+                if (view.player !== exoPlayer) {
+                    view.player = exoPlayer
+                }
             },
             modifier = modifier,
         )
@@ -126,8 +134,10 @@ fun YouTubeTrailerBackdrop(
 
         AndroidView(
             factory = { ctx ->
+                AppLogger.trailer("WebView init ytId=$ytId initialMuted=$isMuted initialActive=$isActive")
                 WebView(ctx).apply {
                     webViewHolder[0] = this
+                    tag = isMuted to isActive
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -142,16 +152,25 @@ fun YouTubeTrailerBackdrop(
                     settings.mediaPlaybackRequiresUserGesture = false
                     settings.cacheMode = WebSettings.LOAD_DEFAULT
                     settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    settings.userAgentString =
+                        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
                     addJavascriptInterface(
                         object {
                             @JavascriptInterface
+                            fun onTrailerEvent(event: String) {
+                                AppLogger.trailer("YT JS $event ytId=$ytId")
+                            }
+
+                            @JavascriptInterface
                             fun onTrailerEnded() {
+                                AppLogger.trailer("YT JS onTrailerEnded ytId=$ytId")
                                 mainHandler.post { currentOnEnded() }
                             }
 
                             @JavascriptInterface
                             fun onTrailerError() {
+                                AppLogger.trailer("YT JS onTrailerError ytId=$ytId")
                                 mainHandler.post { currentOnFailed() }
                             }
                         },
@@ -166,6 +185,7 @@ fun YouTubeTrailerBackdrop(
                             error: WebResourceError?,
                         ) {
                             if (request?.isForMainFrame == true) {
+                                AppLogger.trailer("YT WebView main frame error code=${error?.errorCode} desc=${error?.description}")
                                 mainHandler.post { currentOnFailed() }
                             }
                         }
@@ -175,17 +195,32 @@ fun YouTubeTrailerBackdrop(
                 }
             },
             update = { wv ->
-                val muteJs = if (isMuted) {
-                    "window.desiredMuted=true;if(window.ytPlayer && typeof window.ytPlayer.mute==='function'){window.ytPlayer.mute();}"
-                } else {
-                    "window.desiredMuted=false;if(window.ytPlayer && typeof window.ytPlayer.unMute==='function'){window.ytPlayer.unMute();}"
+                val prev = wv.tag as? Pair<*, *>
+                val prevMuted = prev?.first as? Boolean
+                val prevActive = prev?.second as? Boolean
+                if (prevMuted == isMuted && prevActive == isActive) return@AndroidView
+
+                val scripts = mutableListOf<String>()
+                if (prevMuted != isMuted) {
+                    AppLogger.trailer("YT update muteOnly ytId=$ytId muted=$isMuted")
+                    scripts += if (isMuted) {
+                        "window.desiredMuted=true;if(window.ytPlayer&&typeof window.ytPlayer.mute==='function'){window.ytPlayer.mute();}"
+                    } else {
+                        "window.desiredMuted=false;if(window.ytPlayer&&typeof window.ytPlayer.unMute==='function'){window.ytPlayer.unMute();}"
+                    }
                 }
-                val playJs = if (isActive) {
-                    "window.desiredActive=true;if(window.ytPlayer && typeof window.ytPlayer.playVideo==='function'){window.ytPlayer.playVideo();}"
-                } else {
-                    "window.desiredActive=false;if(window.ytPlayer && typeof window.ytPlayer.pauseVideo==='function'){window.ytPlayer.pauseVideo();}"
+                if (prevActive != isActive) {
+                    AppLogger.trailer("YT update activeState ytId=$ytId active=$isActive")
+                    scripts += if (isActive) {
+                        "window.desiredActive=true;if(window.ytPlayer&&typeof window.ytPlayer.playVideo==='function'){window.ytPlayer.playVideo();}"
+                    } else {
+                        "window.desiredActive=false;if(window.ytPlayer&&typeof window.ytPlayer.pauseVideo==='function'){window.ytPlayer.pauseVideo();}"
+                    }
                 }
-                wv.evaluateJavascript("$muteJs $playJs", null)
+                wv.tag = isMuted to isActive
+                if (scripts.isNotEmpty()) {
+                    wv.evaluateJavascript(scripts.joinToString(" "), null)
+                }
             },
             modifier = modifier,
         )
@@ -211,10 +246,19 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
           <script src="https://www.youtube.com/iframe_api"></script>
           <script>
             var ytPlayer = null;
+            var isPlayerReady = false;
+            var cuedPlayTriggered = false;
             var startMuted = $muteFlag;
             window.desiredMuted = startMuted === 1;
             window.desiredActive = true;
+            var readyTimer = setTimeout(function() {
+              if (!isPlayerReady && window.TrailerBridge) {
+                window.TrailerBridge.onTrailerEvent('readyTimeout');
+                window.TrailerBridge.onTrailerError();
+              }
+            }, 9000);
             function onYouTubeIframeAPIReady() {
+              if (window.TrailerBridge) { window.TrailerBridge.onTrailerEvent('apiReady'); }
               ytPlayer = new YT.Player('player', {
                 videoId: '$safeId',
                 playerVars: {
@@ -232,27 +276,34 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
                 },
                 events: {
                   onReady: function(e) {
-                    if (window.desiredMuted) { e.target.mute(); } else { e.target.unMute(); }
-                    if (window.desiredActive) { e.target.playVideo(); } else { e.target.pauseVideo(); }
+                    isPlayerReady = true;
+                    if (readyTimer) { clearTimeout(readyTimer); readyTimer = null; }
+                    if (window.TrailerBridge) { window.TrailerBridge.onTrailerEvent('onReady'); }
+                    try {
+                      if (window.desiredMuted) { e.target.mute(); } else { e.target.unMute(); }
+                      if (window.desiredActive) { e.target.playVideo(); } else { e.target.pauseVideo(); }
+                    } catch (err) {}
                   },
                   onStateChange: function(e) {
+                    if (window.TrailerBridge) { window.TrailerBridge.onTrailerEvent('state=' + e.data); }
+                    if (e.data === 5 && !cuedPlayTriggered && window.desiredActive) {
+                      cuedPlayTriggered = true;
+                      try { e.target.playVideo(); } catch (err) {}
+                    }
                     if (e.data === 0 && window.TrailerBridge) {
                       window.TrailerBridge.onTrailerEnded();
                     }
                   },
                   onError: function(e) {
+                    if (readyTimer) { clearTimeout(readyTimer); readyTimer = null; }
                     if (window.TrailerBridge) {
+                      window.TrailerBridge.onTrailerEvent('error=' + (e && e.data));
                       window.TrailerBridge.onTrailerError();
                     }
                   }
                 }
               });
             }
-            setTimeout(function() {
-              if (!window.YT && window.TrailerBridge) {
-                window.TrailerBridge.onTrailerError();
-              }
-            }, 7500);
           </script>
         </body>
         </html>
