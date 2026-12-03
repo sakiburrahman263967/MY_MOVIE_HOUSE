@@ -380,7 +380,7 @@ fun VideoPlayerScreen(
     var subtitleSize by remember { mutableStateOf(PrefsStore.getSubtitleSize()) }
 
     // Playback Speed, Aspect, A-B Loop, Quality
-    var aspectIndex by remember { mutableIntStateOf(0) }
+    var aspectIndex by remember { mutableIntStateOf(1) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var loopStartMs by remember { mutableStateOf<Long?>(null) }
     var loopEndMs by remember { mutableStateOf<Long?>(null) }
@@ -529,8 +529,13 @@ fun VideoPlayerScreen(
         exoAudioProcessor.audioMode = AudioEffectsHelper.effectiveMode(audioMode, useLibVlc = false)
     }
 
-    // Attach / re-attach Android AudioEffects cleanly whenever session ID, volume, mute, or audioMode changes
-    DisposableEffect(exoPlayer, exoAudioSessionId, volumePct, isMuted, audioMode, useLibVlc) {
+    // Apply Exo volume immediately without recreating audio effects session
+    LaunchedEffect(exoPlayer, volumePct, isMuted) {
+        exoPlayer?.volume = if (isMuted) 0f else (volumePct / 100f).coerceIn(0f, 1f)
+    }
+
+    // Attach / re-attach Android AudioEffects cleanly whenever session ID or audioMode changes
+    DisposableEffect(exoPlayer, exoAudioSessionId, audioMode, useLibVlc) {
         val exo = exoPlayer
         if (exo == null || useLibVlc) {
             onDispose { exoAudioFxHolder.release() }

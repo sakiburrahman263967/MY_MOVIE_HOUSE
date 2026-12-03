@@ -31,6 +31,15 @@ object DownloadEngine {
 
     private const val DEFAULT_USER_AGENT = "Mozilla/5.0 (Linux; Android 14) MyMovieHouse/2.0"
 
+    fun checkStorageSpace(requiredBytes: Long = 100 * 1024 * 1024L): Boolean {
+        return runCatching {
+            val path = android.os.Environment.getExternalStorageDirectory()
+            val stat = android.os.StatFs(path.absolutePath)
+            val availableBytes = stat.availableBlocksLong * stat.blockSizeLong
+            availableBytes > requiredBytes.coerceAtLeast(50 * 1024 * 1024L)
+        }.getOrDefault(true)
+    }
+
     private fun openWithRedirects(
         startUrl: String,
         method: String,

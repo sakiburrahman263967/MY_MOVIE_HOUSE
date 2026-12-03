@@ -294,8 +294,8 @@ class HomeRepository {
                     cast = adMeta.safeCast.ifEmpty { tmdbMeta.safeCast },
                     genres = adMeta.safeGenres.ifEmpty { tmdbMeta.safeGenres },
                     director = adMeta.safeDirector.ifEmpty { tmdbMeta.safeDirector },
-                    seasons = adMeta.safeSeasons.ifEmpty { tmdbMeta.safeSeasons },
-                    videos = adMeta.safeVideos.ifEmpty { tmdbMeta.safeVideos },
+                    seasons = (adMeta.safeSeasons + tmdbMeta.safeSeasons).distinctBy { it.seasonNumber },
+                    videos = (adMeta.safeVideos + tmdbMeta.safeVideos).distinctBy { "${it.season}:${it.episode}" },
                 )
                 adMeta != null -> adMeta
                 else -> tmdbMeta

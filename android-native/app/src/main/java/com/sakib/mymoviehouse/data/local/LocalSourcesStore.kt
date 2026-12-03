@@ -37,7 +37,14 @@ object LocalSourcesStore {
             name = "Cinemeta",
             manifestUrl = "https://v3-cinemeta.strem.io/manifest.json",
             enabled = true,
-            builtin = false,
+            builtin = true,
+        ),
+        AddonConfig(
+            id = "youtubio",
+            name = "YouTubio",
+            manifestUrl = "https://youtubio.elfhosted.com/manifest.json",
+            enabled = true,
+            builtin = true,
         ),
     )
 
