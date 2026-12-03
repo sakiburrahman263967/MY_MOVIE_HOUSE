@@ -406,7 +406,7 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
 
     fun selectEpisode(episode: Episode) {
         val metaId = _uiState.value.meta?.id?.ifBlank { currentId } ?: currentId
-        val streamId = episode.id.ifBlank { "$metaId:${episode.seasonNumber}:${episode.episodeNumber}" }
+        val streamId = "$metaId:${episode.seasonNumber}:${episode.episodeNumber}"
         val label = "S${episode.seasonNumber}E${episode.episodeNumber} • ${episode.name}"
         loadStreams("series", streamId, label = label)
     }

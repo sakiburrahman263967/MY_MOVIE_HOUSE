@@ -366,9 +366,10 @@ class HomeRepository {
         }
         val addonMeta = runCatching { StremioAddonManager.fetchMetaFromAddons("series", id) }.getOrNull()
             ?: runCatching { StremioAddonManager.fetchMetaFromAddons("tv", id) }.getOrNull()
-        if (addonMeta != null && addonMeta.safeVideos.isNotEmpty()) {
+        if (addonMeta != null && metaIdMatches(addonMeta.id, id, baseId) && addonMeta.safeVideos.isNotEmpty()) {
             return addonMeta.safeVideos
                 .filter { (it.season ?: 1) == seasonNumber }
+                .filter { videoBelongsToSeries(it.id, baseId) }
                 .mapIndexed { idx, v ->
                     val epNum = v.episode ?: v.number ?: (idx + 1)
                     Episode(
@@ -384,7 +385,7 @@ class HomeRepository {
                 .sortedBy { it.episodeNumber }
         }
         if (PrefsStore.getTmdbApiKey().isNotBlank()) {
-            val eps = tmdbClient.fetchSeasonEpisodes("series", id, seasonNumber)
+            val eps = tmdbClient.fetchSeasonEpisodes("series", baseId, seasonNumber)
             if (eps.isNotEmpty()) return eps
         }
         return emptyList()
@@ -1102,4 +1103,18 @@ class HomeRepository {
 
     suspend fun fetchIptvCategories(): List<String> =
         fetchIptvChannels().categories
+}
+
+private fun metaIdMatches(metaId: String?, requestedId: String, baseId: String): Boolean {
+    if (metaId.isNullOrBlank()) return false
+    val m = metaId.trim()
+    return m == requestedId || m == baseId || m.substringBefore(':') == baseId.substringBefore(':')
+}
+
+private fun videoBelongsToSeries(videoId: String?, baseId: String): Boolean {
+    if (videoId.isNullOrBlank()) return true // synthetic id will be rebuilt as baseId:season:episode
+    val v = videoId.trim()
+    if (!v.contains(':')) return true
+    val prefix = v.substringBefore(':')
+    return prefix == baseId.substringBefore(':') || prefix.equals(baseId, ignoreCase = true)
 }
