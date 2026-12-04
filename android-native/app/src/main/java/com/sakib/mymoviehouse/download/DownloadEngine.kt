@@ -1,10 +1,20 @@
 package com.sakib.mymoviehouse.download
 
+import com.sakib.mymoviehouse.data.model.Episode
+import com.sakib.mymoviehouse.data.remote.ResolvedStream
+import com.sakib.mymoviehouse.data.remote.StreamUrlResolver
 import com.sakib.mymoviehouse.util.AppLogger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 data class DownloadSegment(
@@ -29,6 +39,7 @@ data class DownloadProbeResult(
 
 object DownloadEngine {
 
+    const val MOVIE_LOWER_QUALITY_FLOOR_BYTES = 500_000_000L
     private const val DEFAULT_USER_AGENT = "Mozilla/5.0 (Linux; Android 14) MyMovieHouse/2.0"
 
     fun checkStorageSpace(requiredBytes: Long = 100 * 1024 * 1024L): Boolean {
@@ -270,64 +281,426 @@ object DownloadEngine {
         }
     }
 
+    data class TargetSizeWindow(
+        val minBytes: Long,
+        val sweetSpotBytes: Long,
+        val maxBytes: Long,
+    )
+
+    data class AutoPickResult(
+        val stream: ResolvedStream,
+        val score: Int,
+        val estimatedBytes: Long,
+        val reason: String,
+        val isDirtyFallback: Boolean = false,
+        val releaseGroup: String? = null,
+    )
+
+    private val dirtyTagRegex = Regex(
+        "\\b(CAM|HDCAM|HD-CAM|TS|HDTS|HD-TS|TELESYNC|TELECINE|SCREENER|SCR|DVDSCR|WORKPRINT|HARDSUB|HC-RIP|HCRip|LOWCAM)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val flexibleSizeRegex = Regex(
+        "(\\d+(?:\\.\\d+)?)\\s*(GB|GiB|MB|MiB|KB|KiB)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val bitrateRegex = Regex("~?[\\d.]+\\s*[KMGT]?bps", RegexOption.IGNORE_CASE)
+    private val bracketGroupRegex = Regex("\\[([A-Za-z0-9._-]{2,20})\\]")
+    private val suffixGroupRegex = Regex("-([A-Za-z0-9]{2,16})(?:\\.(?:mkv|mp4|avi|mov))?(?:\\s|\\||•|$)", RegexOption.IGNORE_CASE)
+    private val ignoredGroupTokens = setOf(
+        "x264", "x265", "h264", "h265", "hevc", "avc", "av1", "10bit", "8bit",
+        "web", "dl", "rip", "webrip", "webdl", "bluray", "bdrip", "hdrip", "brrip",
+        "aac", "ac3", "eac3", "ddp", "dd5", "dts", "atmos", "truehd", "5", "1", "7",
+        "1080p", "720p", "480p", "2160p", "4k", "hdr", "hdr10", "dv", "esub", "esubs",
+        "hindi", "english", "dual", "multi", "mkv", "mp4", "avi",
+    )
+
+    fun isDirtyStream(stream: ResolvedStream): Boolean {
+        val haystack = listOf(
+            stream.qualityBadge,
+            stream.serverLabel,
+            stream.detailsLine,
+            stream.playableUrl.substringAfterLast('/').substringBefore('?'),
+        ).joinToString(" ")
+        return dirtyTagRegex.containsMatchIn(haystack)
+    }
+
+    fun targetSizeWindow(quality: String, isSeries: Boolean): TargetSizeWindow {
+        val q = quality.uppercase(Locale.US)
+        return if (isSeries) {
+            when {
+                q.contains("4K") || q.contains("2160") -> TargetSizeWindow(1_200_000_000L, 2_800_000_000L, 6_000_000_000L)
+                q.contains("1080") || q.contains("FHD") -> TargetSizeWindow(350_000_000L, 800_000_000L, 1_800_000_000L)
+                q.contains("720") || q.contains("HD") -> TargetSizeWindow(150_000_000L, 350_000_000L, 700_000_000L)
+                q.contains("480") || q.contains("SD") -> TargetSizeWindow(80_000_000L, 180_000_000L, 350_000_000L)
+                else -> TargetSizeWindow(350_000_000L, 800_000_000L, 1_800_000_000L)
+            }
+        } else {
+            when {
+                q.contains("4K") || q.contains("2160") -> TargetSizeWindow(6_000_000_000L, 12_000_000_000L, 25_000_000_000L)
+                q.contains("1080") || q.contains("FHD") -> TargetSizeWindow(1_200_000_000L, 2_500_000_000L, 5_000_000_000L)
+                q.contains("720") || q.contains("HD") -> TargetSizeWindow(MOVIE_LOWER_QUALITY_FLOOR_BYTES, 1_100_000_000L, 2_000_000_000L)
+                q.contains("480") || q.contains("SD") -> TargetSizeWindow(MOVIE_LOWER_QUALITY_FLOOR_BYTES, 700_000_000L, 1_200_000_000L)
+                else -> TargetSizeWindow(1_200_000_000L, 2_500_000_000L, 5_000_000_000L)
+            }
+        }
+    }
+
+    fun extractStreamSizeBytes(stream: ResolvedStream): Long {
+        val fromBadge = StreamUrlResolver.parseSizeBytes(stream.sizeBadge)
+        if (fromBadge > 0L) return fromBadge
+
+        val cleanedDetails = stream.detailsLine.replace(bitrateRegex, "")
+        parseSizeFromText(cleanedDetails).takeIf { it > 0L }?.let { return it }
+
+        val urlTail = stream.playableUrl.substringAfterLast('/').substringBefore('?')
+        parseSizeFromText(urlTail).takeIf { it > 0L }?.let { return it }
+
+        return 0L
+    }
+
+    private fun parseSizeFromText(text: String): Long {
+        val match = flexibleSizeRegex.find(text) ?: return 0L
+        val num = match.groupValues[1].toDoubleOrNull() ?: return 0L
+        val unit = match.groupValues[2].uppercase(Locale.US)
+        return when {
+            unit.startsWith("G") -> (num * 1024.0 * 1024.0 * 1024.0).toLong()
+            unit.startsWith("M") -> (num * 1024.0 * 1024.0).toLong()
+            unit.startsWith("K") -> (num * 1024.0).toLong()
+            else -> 0L
+        }
+    }
+
+    fun formatReadableBytes(bytes: Long): String {
+        if (bytes <= 0L) return "Unknown size"
+        val gb = bytes / (1024.0 * 1024.0 * 1024.0)
+        return if (gb >= 1.0) {
+            String.format(Locale.US, "%.2f GB", gb)
+        } else {
+            val mb = bytes / (1024.0 * 1024.0)
+            String.format(Locale.US, "%.0f MB", mb)
+        }
+    }
+
+    fun extractReleaseGroup(stream: ResolvedStream): String? {
+        val candidates = listOf(stream.detailsLine, stream.serverLabel, stream.playableUrl.substringAfterLast('/'))
+        for (src in candidates) {
+            bracketGroupRegex.findAll(src).forEach { m ->
+                val tok = m.groupValues[1].trim()
+                if (tok.lowercase(Locale.US) !in ignoredGroupTokens && !tok.all { it.isDigit() }) {
+                    return tok
+                }
+            }
+            suffixGroupRegex.findAll(src).forEach { m ->
+                val tok = m.groupValues[1].trim()
+                if (tok.lowercase(Locale.US) !in ignoredGroupTokens && !tok.all { it.isDigit() }) {
+                    return tok
+                }
+            }
+        }
+        return stream.addonId.takeIf { it.isNotBlank() } ?: stream.addonLabel.takeIf { it.isNotBlank() }
+    }
+
+    fun probeStreamContentLength(targetUrl: String, headers: Map<String, String> = emptyMap(), timeoutMs: Int = 2_000): Long {
+        if (!targetUrl.startsWith("http", ignoreCase = true)) return -1L
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                requestMethod = "HEAD"
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
+                headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            }
+            conn.connect()
+            if (conn.responseCode in 200..299) {
+                conn.contentLengthLong.takeIf { it > 0L } ?: -1L
+            } else {
+                -1L
+            }
+        } catch (_: Exception) {
+            -1L
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
+    }
+
     /**
-     * Auto-pick rules (Section 4):
-     * 1. Excludes non-downloadable embeds
-     * 2. Matches preferred quality (4K, 1080p, 720p, 480p)
-     * 3. Matches preferred language (Hindi, English, Both)
-     * 4. Prefers direct, Custom FTP, or Emby high-speed streams
-     * 5. Filters out microscopic samples or empty files
+     * Auto-pick rules (Part C):
+     * 1. Excludes non-downloadable embeds / HLS
+     * 2. Filters CAM / TS / HardSub dirty tags (falls back only if 0 clean sources exist)
+     * 3. Matches preferred quality (4K, 1080p, 720p, 480p)
+     * 4. Scores size against Movie vs Episode target size windows (penalizes <30MB fakes & bloated remuxes)
+     * 5. Matches preferred language (Hindi, English, Both) & release group consistency
      */
     fun pickBestSource(
-        streams: List<com.sakib.mymoviehouse.data.remote.ResolvedStream>,
+        streams: List<ResolvedStream>,
         targetQuality: String = "1080p",
         targetLanguage: String = "Both",
-    ): com.sakib.mymoviehouse.data.remote.ResolvedStream? {
+    ): ResolvedStream? = pickBestSourceDetailed(
+        streams = streams,
+        targetQuality = targetQuality,
+        targetLanguage = targetLanguage,
+        isSeries = false,
+    )?.stream
+
+    fun pickBestSourceDetailed(
+        streams: List<ResolvedStream>,
+        targetQuality: String = "1080p",
+        targetLanguage: String = "Both",
+        isSeries: Boolean = false,
+        preferredGroup: String? = null,
+    ): AutoPickResult? {
         val downloadable = streams.filter {
             it.isPlayable && it.isDownloadable && !it.isEmbed && !it.isHls && it.playableUrl.startsWith("http", ignoreCase = true)
         }
         if (downloadable.isEmpty()) return null
 
-        fun scoreStream(st: com.sakib.mymoviehouse.data.remote.ResolvedStream): Int {
+        val cleanPool = downloadable.filterNot { isDirtyStream(it) }
+        val isDirtyFallback = cleanPool.isEmpty()
+        val candidatePool = if (cleanPool.isNotEmpty()) cleanPool else downloadable
+        val window = targetSizeWindow(targetQuality, isSeries)
+
+        fun scoreCandidate(st: ResolvedStream): AutoPickResult {
             var score = 0
+            val reasons = mutableListOf<String>()
 
             // 1. Quality scoring
-            val qTag = st.qualityBadge.uppercase()
-            when (targetQuality.uppercase()) {
-                "4K" -> if (qTag.contains("4K") || qTag.contains("2160")) score += 120 else if (qTag.contains("1080")) score += 60
-                "1080P" -> if (qTag.contains("1080") || qTag.contains("FHD")) score += 120 else if (qTag.contains("720")) score += 60
-                "720P" -> if (qTag.contains("720") || qTag.contains("HD")) score += 120 else if (qTag.contains("1080")) score += 60
-                "480P" -> if (qTag.contains("480") || qTag.contains("SD")) score += 120
+            val qTag = st.qualityBadge.uppercase(Locale.US)
+            when (targetQuality.uppercase(Locale.US)) {
+                "4K", "2160P" -> when {
+                    qTag.contains("4K") || qTag.contains("2160") -> {
+                        score += 140
+                        reasons.add("4K target match")
+                    }
+                    qTag.contains("1080") -> {
+                        score += 60
+                        reasons.add("1080p fallback")
+                    }
+                }
+                "1080P" -> when {
+                    qTag.contains("1080") || qTag.contains("FHD") -> {
+                        score += 140
+                        reasons.add("1080p match")
+                    }
+                    qTag.contains("720") -> {
+                        score += 60
+                        reasons.add("720p fallback")
+                    }
+                    qTag.contains("4K") || qTag.contains("2160") -> score += 25
+                }
+                "720P" -> when {
+                    qTag.contains("720") || qTag.contains("HD") -> {
+                        score += 140
+                        reasons.add("720p match")
+                    }
+                    qTag.contains("1080") -> {
+                        score += 55
+                        reasons.add("1080p step-up")
+                    }
+                    qTag.contains("480") -> score += 35
+                }
+                "480P" -> when {
+                    qTag.contains("480") || qTag.contains("SD") -> {
+                        score += 140
+                        reasons.add("480p match")
+                    }
+                    qTag.contains("720") -> score += 45
+                }
                 else -> score += 50
             }
 
-            // 2. Language scoring
+            // 2. Target Size Window scoring (Movie vs Episode)
+            val estBytes = extractStreamSizeBytes(st)
+            if (estBytes > 0L) {
+                when {
+                    estBytes < 30_000_000L -> {
+                        score -= 220
+                        reasons.add("${formatReadableBytes(estBytes)} too small")
+                    }
+                    !isSeries && estBytes < MOVIE_LOWER_QUALITY_FLOOR_BYTES -> {
+                        score -= 120
+                        reasons.add("${formatReadableBytes(estBytes)} below 500 MB floor")
+                    }
+                    estBytes in window.minBytes..window.maxBytes -> {
+                        val distRatio = abs(estBytes - window.sweetSpotBytes).toDouble() / window.sweetSpotBytes.coerceAtLeast(1L)
+                        val closenessBonus = ((1.0 - distRatio.coerceAtMost(1.0)) * 30.0).roundToInt()
+                        score += 110 + closenessBonus
+                        reasons.add("${formatReadableBytes(estBytes)} in ideal ${if (isSeries) "episode" else "movie"} range")
+                    }
+                    estBytes > window.maxBytes * 2L -> {
+                        score -= 80
+                        reasons.add("${formatReadableBytes(estBytes)} oversized")
+                    }
+                    estBytes > window.maxBytes -> {
+                        score -= 30
+                        reasons.add("${formatReadableBytes(estBytes)} above target")
+                    }
+                    else -> {
+                        score -= 20
+                        reasons.add("${formatReadableBytes(estBytes)} below target")
+                    }
+                }
+            } else {
+                reasons.add("size unknown")
+            }
+
+            // 3. Language scoring
             val hasHindi = st.audioLangs.any { it.contains("Hindi", true) || it.contains("hin", true) } ||
                 st.languageLabel.contains("Hindi", true) || st.isDubbed || st.isDualAudio
             val hasEnglish = st.audioLangs.any { it.contains("English", true) || it.contains("eng", true) } ||
                 st.languageLabel.contains("English", true)
             val isDual = st.isDualAudio || st.isMultiAudio || (hasHindi && hasEnglish)
 
-            when (targetLanguage.uppercase()) {
-                "HINDI" -> if (hasHindi) score += 150
-                "ENGLISH" -> if (hasEnglish) score += 150
-                "BOTH" -> if (isDual) score += 180 else if (hasHindi || hasEnglish) score += 90
+            when (targetLanguage.uppercase(Locale.US)) {
+                "HINDI" -> if (hasHindi) {
+                    score += 150
+                    reasons.add("Hindi audio")
+                }
+                "ENGLISH" -> if (hasEnglish) {
+                    score += 150
+                    reasons.add("English audio")
+                }
+                "BOTH" -> if (isDual) {
+                    score += 180
+                    reasons.add("Dual/Multi audio")
+                } else if (hasHindi || hasEnglish) {
+                    score += 90
+                }
                 else -> score += 50
             }
 
-            // 3. Reliability & Server Type
-            if (st.isCustomFtp || st.isEmby) score += 80
-            if (st.isDirect) score += 40
-            if (st.addonId.contains("moviebox", true) || st.addonId.contains("dramachi", true)) score += 30
+            // 4. Reliability & Server Type
+            if (st.isCustomFtp || st.isEmby) {
+                score += 75
+                reasons.add(st.serverLabel.ifBlank { "LAN/Emby" })
+            } else if (st.isDirect) {
+                score += 35
+            }
+            if (st.addonId.contains("moviebox", true) || st.addonId.contains("dramachi", true)) {
+                score += 25
+            }
 
-            // 4. Healthy size badge
-            val size = com.sakib.mymoviehouse.data.remote.StreamUrlResolver.parseSizeBytes(st.sizeBadge)
-            if (size in 400_000_000L..15_000_000_000L) score += 50
+            // 5. Release group consistency across a season
+            val group = extractReleaseGroup(st)
+            if (!preferredGroup.isNullOrBlank() &&
+                (group.equals(preferredGroup, ignoreCase = true) || st.addonId.equals(preferredGroup, ignoreCase = true))
+            ) {
+                score += 95
+                reasons.add("group [$preferredGroup]")
+            }
 
-            return score
+            if (isDirtyFallback) {
+                reasons.add("CAM/HardSub fallback")
+            } else {
+                reasons.add("Clean source")
+            }
+
+            return AutoPickResult(
+                stream = st,
+                score = score,
+                estimatedBytes = estBytes,
+                reason = reasons.distinct().joinToString(" • "),
+                isDirtyFallback = isDirtyFallback,
+                releaseGroup = group,
+            )
         }
 
-        return downloadable.maxByOrNull { scoreStream(it) } ?: downloadable.firstOrNull()
+        return candidatePool.map(::scoreCandidate).maxByOrNull { it.score }
+    }
+
+    suspend fun pickBestSourceWithSizeFallback(
+        streams: List<ResolvedStream>,
+        targetQuality: String = "1080p",
+        targetLanguage: String = "Both",
+        isSeries: Boolean = false,
+        preferredGroup: String? = null,
+    ): AutoPickResult? = withContext(Dispatchers.IO) {
+        val downloadable = streams.filter {
+            it.isPlayable && it.isDownloadable && !it.isEmbed && !it.isHls && it.playableUrl.startsWith("http", ignoreCase = true)
+        }
+        if (downloadable.isEmpty()) return@withContext null
+
+        val enriched = coroutineScope {
+            var probesUsed = 0
+            downloadable.map { st ->
+                val known = extractStreamSizeBytes(st)
+                if (known > 0L || probesUsed >= 4) {
+                    async { st }
+                } else {
+                    probesUsed++
+                    async {
+                        val probed = probeStreamContentLength(st.playableUrl, st.headers)
+                        if (probed > 0L) st.copy(sizeBadge = formatReadableBytes(probed)) else st
+                    }
+                }
+            }.awaitAll()
+        }
+
+        pickBestSourceDetailed(
+            streams = enriched,
+            targetQuality = targetQuality,
+            targetLanguage = targetLanguage,
+            isSeries = isSeries,
+            preferredGroup = preferredGroup,
+        )
+    }
+
+    fun pickSeasonConsistentSources(
+        episodes: List<Episode>,
+        streamsByEpisodeId: Map<String, List<ResolvedStream>>,
+        targetQuality: String = "1080p",
+        targetLanguage: String = "Both",
+    ): Map<String, AutoPickResult> {
+        if (episodes.isEmpty()) return emptyMap()
+
+        // Count release group occurrences across episodes' clean candidates matching target quality first
+        val groupEpisodeCoverage = linkedMapOf<String, MutableSet<String>>()
+        val qUpper = targetQuality.uppercase(Locale.US)
+        episodes.forEach { ep ->
+            val epStreams = streamsByEpisodeId[ep.id].orEmpty()
+                .filter { it.isPlayable && it.isDownloadable && !it.isEmbed && !it.isHls && !isDirtyStream(it) }
+            val qualityMatched = epStreams.filter {
+                val badge = it.qualityBadge.uppercase(Locale.US)
+                badge.contains(qUpper.removeSuffix("P")) || qUpper == "AUTO"
+            }.ifEmpty { epStreams }
+
+            qualityMatched.forEach { st ->
+                val group = extractReleaseGroup(st)?.trim()?.takeIf { it.isNotBlank() } ?: return@forEach
+                groupEpisodeCoverage.getOrPut(group.lowercase(Locale.US)) { linkedSetOf() }.add(ep.id)
+            }
+        }
+
+        val dominantGroupKey = groupEpisodeCoverage.maxWithOrNull(
+            compareBy<Map.Entry<String, MutableSet<String>>> { it.value.size }
+        )?.key?.takeIf { (groupEpisodeCoverage[it]?.size ?: 0) >= 2 }
+
+        val dominantGroupDisplay = if (dominantGroupKey != null) {
+            episodes.asSequence()
+                .flatMap { streamsByEpisodeId[it.id].orEmpty().asSequence() }
+                .mapNotNull { extractReleaseGroup(it) }
+                .firstOrNull { it.equals(dominantGroupKey, ignoreCase = true) }
+                ?: dominantGroupKey
+        } else {
+            null
+        }
+
+        val result = linkedMapOf<String, AutoPickResult>()
+        episodes.forEach { ep ->
+            val list = streamsByEpisodeId[ep.id].orEmpty()
+            val pick = pickBestSourceDetailed(
+                streams = list,
+                targetQuality = targetQuality,
+                targetLanguage = targetLanguage,
+                isSeries = true,
+                preferredGroup = dominantGroupDisplay,
+            )
+            if (pick != null) {
+                result[ep.id] = pick
+            }
+        }
+        return result
     }
 }
 

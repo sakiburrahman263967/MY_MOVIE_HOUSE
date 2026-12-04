@@ -43,6 +43,19 @@ data class ResolvedTrailer(
     val streamUrl: String? = null,
 )
 
+data class TrailerResolveDiagnostics(
+    val manifestStatus: String = "idle",
+    val searchItemCount: Int = 0,
+    val chosenYtId: String? = null,
+    val streamRequestResult: String = "idle",
+    val source: String = "youtubio",
+)
+
+data class TrailerResolveOutcome(
+    val trailer: ResolvedTrailer? = null,
+    val diagnostics: TrailerResolveDiagnostics = TrailerResolveDiagnostics(),
+)
+
 /**
  * On-Device Client for YouTubio Addon:
  * - Manifest: https://youtubio.elfhosted.com/%7B%7D/manifest.json
@@ -54,6 +67,9 @@ data class ResolvedTrailer(
 object YouTubioClient {
 
     private const val DEFAULT_BASE_URL = "https://youtubio.elfhosted.com/%7B%7D"
+
+    @Volatile
+    private var lastManifestCheckOk: Boolean? = null
 
     private fun resolveBaseUrl(): String? {
         val addons = LocalSourcesStore.getAddons()
@@ -82,35 +98,84 @@ object YouTubioClient {
         title: String,
         year: String? = null,
         seasonNumber: Int? = null,
-    ): ResolvedTrailer? = withContext(Dispatchers.IO) {
-        val cleanTitle = title.trim()
-        if (cleanTitle.isBlank()) return@withContext null
+    ): ResolvedTrailer? = resolveTrailerWithDiagnostics(title, year, seasonNumber).trailer
 
-        val baseUrl = resolveBaseUrl() ?: return@withContext null
+    suspend fun resolveTrailerWithDiagnostics(
+        title: String,
+        year: String? = null,
+        seasonNumber: Int? = null,
+    ): TrailerResolveOutcome = withContext(Dispatchers.IO) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isBlank()) {
+            return@withContext TrailerResolveOutcome(
+                diagnostics = TrailerResolveDiagnostics(manifestStatus = "skipped"),
+            )
+        }
+
+        val baseUrl = resolveBaseUrl() ?: return@withContext TrailerResolveOutcome(
+            diagnostics = TrailerResolveDiagnostics(manifestStatus = "disabled"),
+        )
+        val maskedHost = AppLogger.maskUrl(baseUrl)
 
         val cacheKey = buildCacheKey(cleanTitle, year, seasonNumber)
         val cached = PrefsStore.getTrailerCache(cacheKey)
         if (cached != null) {
             if (cached == "NONE") {
-                AppLogger.trailer("cacheHit key=$cacheKey result=NONE")
-                return@withContext null
+                AppLogger.trailer("manifest=${if (lastManifestCheckOk == true) "ok" else "cached"} items=0 ytId=none stream=cached(none) host=$maskedHost")
+                return@withContext TrailerResolveOutcome(
+                    trailer = null,
+                    diagnostics = TrailerResolveDiagnostics(
+                        manifestStatus = if (lastManifestCheckOk == true) "ok(cached)" else "cached",
+                        searchItemCount = 0,
+                        chosenYtId = null,
+                        streamRequestResult = "cached(none)",
+                    ),
+                )
             }
             val parts = cached.split("|||")
             val ytId = parts.firstOrNull()?.trim()
             val trailerTitle = parts.getOrNull(1)?.trim() ?: "$cleanTitle Trailer"
             val cachedUrl = parts.getOrNull(2)?.trim()?.takeIf { it.startsWith("http") }
             if (!ytId.isNullOrBlank()) {
-                AppLogger.trailer("cacheHit key=$cacheKey ytId=$ytId")
-                return@withContext ResolvedTrailer(
-                    ytId = ytId,
-                    title = trailerTitle,
-                    streamUrl = cachedUrl,
+                val streamInfo = if (cachedUrl != null) "cached(direct)" else "cached(yt)"
+                AppLogger.trailer("manifest=ok(cached) ytId=$ytId stream=$streamInfo host=$maskedHost")
+                return@withContext TrailerResolveOutcome(
+                    trailer = ResolvedTrailer(
+                        ytId = ytId,
+                        title = trailerTitle,
+                        streamUrl = cachedUrl,
+                    ),
+                    diagnostics = TrailerResolveDiagnostics(
+                        manifestStatus = "ok(cached)",
+                        searchItemCount = 1,
+                        chosenYtId = ytId,
+                        streamRequestResult = streamInfo,
+                    ),
                 )
             }
         }
 
+        var manifestStatus = if (lastManifestCheckOk == true) "ok" else "checking"
+        var searchItemCount = 0
+        var chosenYtId: String? = null
+        var streamRequestResult = "not_run"
+
         try {
             withTimeout(12_000L) {
+                if (lastManifestCheckOk != true) {
+                    val manifestUrl = "$baseUrl/manifest.json"
+                    val mResult = withTimeoutOrNull(2_500L) {
+                        val (mOk, mMs, mBody) = HttpClients.timedGetString(manifestUrl)
+                        val validManifest = mOk && !mBody.isNullOrBlank() && mBody.contains("youtubio", ignoreCase = true) ||
+                            (mOk && !mBody.isNullOrBlank() && mBody.contains("catalogs", ignoreCase = true))
+                        AppLogger.trailer("manifest=${if (validManifest) "ok" else "failed"} host=${AppLogger.maskUrl(manifestUrl)} (${mMs}ms)")
+                        validManifest
+                    }
+                    val verified = mResult == true
+                    lastManifestCheckOk = verified
+                    manifestStatus = if (verified) "ok" else "failed"
+                }
+
                 var catSucceeded = false
                 var totalCatMs = 0L
                 val primaryQuery = buildQuery(cleanTitle, year, seasonNumber)
@@ -118,8 +183,10 @@ object YouTubioClient {
 
                 val (ok1, ms1, metas1) = fetchCatalogCandidates(baseUrl, primaryQuery)
                 totalCatMs += ms1
+                searchItemCount += metas1.size
                 if (ok1) {
                     catSucceeded = true
+                    if (manifestStatus == "failed") manifestStatus = "ok"
                     bestMeta = pickBestTrailerMatch(metas1, cleanTitle, year)
                 }
 
@@ -128,6 +195,7 @@ object YouTubioClient {
                     val fallbackQuery = buildQuery(cleanTitle, year, null)
                     val (ok2, ms2, metas2) = fetchCatalogCandidates(baseUrl, fallbackQuery)
                     totalCatMs += ms2
+                    searchItemCount += metas2.size
                     if (ok2) {
                         catSucceeded = true
                         bestMeta = pickBestTrailerMatch(metas2, cleanTitle, year)
@@ -137,11 +205,20 @@ object YouTubioClient {
                 val currentBestMeta = bestMeta
                 val rawBestId = currentBestMeta?.id
                 if (currentBestMeta == null || rawBestId.isNullOrBlank()) {
-                    AppLogger.trailer("YouTubio no matching trailer candidate for '$cleanTitle' catOk=$catSucceeded (${totalCatMs}ms)")
+                    streamRequestResult = if (catSucceeded) "no_match" else "catalog_failed"
+                    AppLogger.trailer("manifest=$manifestStatus items=$searchItemCount ytId=none stream=$streamRequestResult host=$maskedHost (${totalCatMs}ms)")
                     if (catSucceeded) {
                         PrefsStore.setTrailerCache(cacheKey, "NONE")
                     }
-                    return@withTimeout null
+                    return@withTimeout TrailerResolveOutcome(
+                        trailer = null,
+                        diagnostics = TrailerResolveDiagnostics(
+                            manifestStatus = manifestStatus,
+                            searchItemCount = searchItemCount,
+                            chosenYtId = null,
+                            streamRequestResult = streamRequestResult,
+                        ),
+                    )
                 }
 
                 val matchedId = rawBestId.trim()
@@ -161,18 +238,22 @@ object YouTubioClient {
                     val (stOk, elapsed, stBody) = HttpClients.timedGetString(streamUrl)
                     stMs = elapsed
                     if (!stOk || stBody.isNullOrBlank()) {
-                        AppLogger.trailer("YouTubio stream lookup skipped/failed host=${AppLogger.maskUrl(streamUrl)} (${elapsed}ms)")
+                        streamRequestResult = "failed"
+                        AppLogger.trailer("stream=failed host=${AppLogger.maskUrl(streamUrl)} (${elapsed}ms)")
                         emptyList()
                     } else {
-                        runCatching {
+                        val parsed = runCatching {
                             HttpClients.gson.fromJson(stBody, YouTubioStreamsResponse::class.java)
                         }.getOrNull()?.streams.orEmpty()
+                        streamRequestResult = "ok(${parsed.size})"
+                        parsed
                     }
                 }
                 if (streamResult != null) {
                     streams = streamResult
                 } else {
-                    AppLogger.trailer("YouTubio stream lookup timed out (3s); using catalog ytId fallback")
+                    streamRequestResult = "timeout"
+                    AppLogger.trailer("stream=timeout host=${AppLogger.maskUrl(streamUrl)}; using catalogYtId fallback")
                 }
 
                 var ytId = streams.firstNotNullOfOrNull { it.ytId?.takeIf { id -> id.isNotBlank() } }
@@ -185,13 +266,22 @@ object YouTubioClient {
                 if (ytId.isNullOrBlank()) {
                     ytId = catalogYtId
                 }
+                chosenYtId = ytId
 
                 if (ytId.isNullOrBlank()) {
-                    AppLogger.trailer("YouTubio resolved item had blank ytId")
+                    AppLogger.trailer("manifest=$manifestStatus items=$searchItemCount ytId=blank stream=$streamRequestResult host=$maskedHost")
                     if (catSucceeded) {
                         PrefsStore.setTrailerCache(cacheKey, "NONE")
                     }
-                    return@withTimeout null
+                    return@withTimeout TrailerResolveOutcome(
+                        trailer = null,
+                        diagnostics = TrailerResolveDiagnostics(
+                            manifestStatus = manifestStatus,
+                            searchItemCount = searchItemCount,
+                            chosenYtId = null,
+                            streamRequestResult = streamRequestResult,
+                        ),
+                    )
                 }
 
                 val resolvedTitle = currentBestMeta.name ?: "$cleanTitle Official Trailer"
@@ -201,20 +291,46 @@ object YouTubioClient {
                     cacheKey,
                     listOfNotNull(ytId, resolvedTitle, directStreamUrl).joinToString("|||"),
                 )
-                AppLogger.trailer("YouTubio resolved ytId=$ytId directHost=${AppLogger.maskUrl(directStreamUrl)} (${totalCatMs + stMs}ms)")
-                ResolvedTrailer(
-                    ytId = ytId,
-                    title = resolvedTitle,
-                    streamUrl = directStreamUrl,
+                AppLogger.trailer(
+                    "manifest=$manifestStatus items=$searchItemCount ytId=$ytId stream=$streamRequestResult directHost=${AppLogger.maskUrl(directStreamUrl)} host=$maskedHost (${totalCatMs + stMs}ms)"
+                )
+                TrailerResolveOutcome(
+                    trailer = ResolvedTrailer(
+                        ytId = ytId,
+                        title = resolvedTitle,
+                        streamUrl = directStreamUrl,
+                    ),
+                    diagnostics = TrailerResolveDiagnostics(
+                        manifestStatus = manifestStatus,
+                        searchItemCount = searchItemCount,
+                        chosenYtId = ytId,
+                        streamRequestResult = streamRequestResult,
+                    ),
                 )
             }
         } catch (_: TimeoutCancellationException) {
-            AppLogger.trailer("YouTubio timed out (12s) for '$cleanTitle'")
-            null
+            AppLogger.trailer("manifest=$manifestStatus items=$searchItemCount ytId=$chosenYtId stream=outer_timeout host=$maskedHost")
+            TrailerResolveOutcome(
+                trailer = null,
+                diagnostics = TrailerResolveDiagnostics(
+                    manifestStatus = manifestStatus,
+                    searchItemCount = searchItemCount,
+                    chosenYtId = chosenYtId,
+                    streamRequestResult = "outer_timeout",
+                ),
+            )
         } catch (e: Exception) {
             // Fail silently as required: no error dialogs, keep static backdrop
-            AppLogger.trailerError("YouTubio error for '$cleanTitle'", e)
-            null
+            AppLogger.trailerError("YouTubio error host=$maskedHost", e)
+            TrailerResolveOutcome(
+                trailer = null,
+                diagnostics = TrailerResolveDiagnostics(
+                    manifestStatus = manifestStatus,
+                    searchItemCount = searchItemCount,
+                    chosenYtId = chosenYtId,
+                    streamRequestResult = "error",
+                ),
+            )
         }
     }
 

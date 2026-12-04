@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
@@ -54,6 +55,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,6 +79,8 @@ import com.sakib.mymoviehouse.data.model.CloudStreamRepo
 import com.sakib.mymoviehouse.data.model.PRESET_ADDONS
 import com.sakib.mymoviehouse.data.model.PRESET_CLOUDSTREAM_REPOS
 import com.sakib.mymoviehouse.data.model.ProviderResourceItem
+import com.sakib.mymoviehouse.download.DeviceStorageInfo
+import com.sakib.mymoviehouse.download.DownloadManager
 import com.sakib.mymoviehouse.ui.components.ServerWakeLoadingCard
 import com.sakib.mymoviehouse.ui.components.SpatialBrandingFooter
 import com.sakib.mymoviehouse.ui.theme.AccentPillButton
@@ -87,6 +91,7 @@ import com.sakib.mymoviehouse.ui.theme.PillShape
 import com.sakib.mymoviehouse.viewmodel.SettingsGroup
 import com.sakib.mymoviehouse.viewmodel.SettingsUiState
 import com.sakib.mymoviehouse.viewmodel.SettingsViewModel
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -101,6 +106,22 @@ fun SettingsScreen(
     val preferredAudio by viewModel.preferredAudio.collectAsStateWithLifecycle()
     val watchlist by viewModel.watchlistCount.collectAsStateWithLifecycle()
     val continueWatching by viewModel.progressCount.collectAsStateWithLifecycle()
+    val trailerDebugEnabled by viewModel.trailerDebugEnabled.collectAsStateWithLifecycle()
+
+    val dlQuality by viewModel.downloadQuality.collectAsStateWithLifecycle()
+    val dlAudio by viewModel.downloadAudio.collectAsStateWithLifecycle()
+    val dlConnections by viewModel.downloadConnections.collectAsStateWithLifecycle()
+    val dlSimultaneous by viewModel.downloadSimultaneous.collectAsStateWithLifecycle()
+    val dlSpeedLimitKbps by viewModel.downloadSpeedLimitKbps.collectAsStateWithLifecycle()
+    val dlWifiOnly by viewModel.downloadWifiOnly.collectAsStateWithLifecycle()
+    val dlAllowMobile by viewModel.downloadAllowMobile.collectAsStateWithLifecycle()
+    val dlMultiNetworkBoost by viewModel.downloadMultiNetworkBoost.collectAsStateWithLifecycle()
+    val dlUseLegacyEngine by viewModel.downloadUseLegacyEngine.collectAsStateWithLifecycle()
+    val dlRetryCount by viewModel.downloadRetryCount.collectAsStateWithLifecycle()
+    val dlStallTimeout by viewModel.downloadStallTimeout.collectAsStateWithLifecycle()
+    val dlStorageLocation by viewModel.downloadStorageLocation.collectAsStateWithLifecycle()
+    val dlWifiOnlyHosts by viewModel.downloadWifiOnlyHosts.collectAsStateWithLifecycle()
+    var newWifiHostInput by remember { mutableStateOf("") }
 
     // Form states lifted smoothly above LazyColumn so typing never resets on scroll
     var customAddonUrl by remember { mutableStateOf("") }
@@ -312,6 +333,7 @@ fun SettingsScreen(
                         SettingsGroup.CLOUDSTREAM_SERVERS -> Icons.Filled.Cloud
                         SettingsGroup.LIVE_TV_HOME -> Icons.Filled.LiveTv
                         SettingsGroup.DOWNLOADS -> Icons.Filled.FileDownload
+                        SettingsGroup.DEVELOPER -> Icons.Filled.Code
                     }
                     val openCount = group.sectionIds.count { state.sectionExpandedMap[it] == true }
                     ParentGroupEntryCard(
@@ -620,18 +642,375 @@ fun SettingsScreen(
 
             SettingsGroup.DOWNLOADS -> {
                 item(key = "sec_downloads_engine") {
-                    val isExp = state.sectionExpandedMap["sec_downloads_engine"] ?: false
+                    val isExp = state.sectionExpandedMap["sec_downloads_engine"] ?: true
+                    var storageInfo by remember { mutableStateOf<DeviceStorageInfo?>(null) }
+                    val downloadDirPath = remember(dlStorageLocation, context) {
+                        runCatching { DownloadManager.getDownloadDir(context).absolutePath }.getOrDefault("App Movies/MMH_Downloads")
+                    }
+                    LaunchedEffect(dlStorageLocation, state.activeGroup) {
+                        storageInfo = runCatching { DownloadManager.getStorageInfo(context) }.getOrNull()
+                    }
+                    val speedLabel = when (dlSpeedLimitKbps) {
+                        0L -> "Unlimited"
+                        else -> "${(dlSpeedLimitKbps / 1024L).coerceAtLeast(1L)} MB/s"
+                    }
+                    val boostEligible = !dlWifiOnly && dlAllowMobile
+
                     SettingsAccordionCard(
-                        title = "1DM Multi-Connection Downloads",
-                        subtitle = "Quality • 1-32 Connections • Wi-Fi Only • Storage Location",
+                        title = "Multi-Connection Download Engine",
+                        subtitle = "$dlQuality • $dlConnections conns • $dlSimultaneous active • $speedLabel",
                         isExpanded = isExp,
-                        onToggle = { viewModel.toggleSectionExpanded("sec_downloads_engine", defaultExpanded = false) },
+                        onToggle = { viewModel.toggleSectionExpanded("sec_downloads_engine", defaultExpanded = true) },
                     ) {
-                        Text(
-                            "Multi-connection segmented downloads powered by the on-device engine. Start a download from a movie or series details screen.",
-                            color = GlassColors.TextTertiary,
-                            fontSize = 12.sp,
-                        )
+                        Text("Preferred Download Quality", color = GlassColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("4K", "1080p", "720p", "480p").forEach { q ->
+                                val selected = dlQuality.equals(q, ignoreCase = true)
+                                GlassPillButton(
+                                    onClick = { viewModel.setDownloadQuality(q) },
+                                    containerColor = if (selected) GlassColors.Accent.copy(alpha = 0.3f) else GlassColors.GlassFill,
+                                    borderColor = if (selected) GlassColors.Accent else GlassColors.GlassBorder,
+                                ) {
+                                    Text(
+                                        q,
+                                        color = if (selected) Color.White else GlassColors.TextSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        Text("Preferred Download Audio", color = GlassColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("Both", "Hindi", "English").forEach { lang ->
+                                val selected = dlAudio.equals(lang, ignoreCase = true)
+                                GlassPillButton(
+                                    onClick = { viewModel.setDownloadAudio(lang) },
+                                    containerColor = if (selected) GlassColors.Accent.copy(alpha = 0.3f) else GlassColors.GlassFill,
+                                    borderColor = if (selected) GlassColors.Accent else GlassColors.GlassBorder,
+                                ) {
+                                    Text(
+                                        lang,
+                                        color = if (selected) Color.White else GlassColors.TextSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        Text("Connections per Download (Work-Stealing)", color = GlassColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(1, 2, 4, 8, 12, 16).forEach { count ->
+                                val selected = dlConnections == count
+                                GlassPillButton(
+                                    onClick = { viewModel.setDownloadConnections(count) },
+                                    containerColor = if (selected) GlassColors.Accent.copy(alpha = 0.3f) else GlassColors.GlassFill,
+                                    borderColor = if (selected) GlassColors.Accent else GlassColors.GlassBorder,
+                                ) {
+                                    Text(
+                                        "$count",
+                                        color = if (selected) Color.White else GlassColors.TextSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        Text("Simultaneous Queue Downloads", color = GlassColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(1, 2, 3, 4, 5).forEach { count ->
+                                val selected = dlSimultaneous == count
+                                GlassPillButton(
+                                    onClick = { viewModel.setDownloadSimultaneous(count) },
+                                    containerColor = if (selected) GlassColors.Accent.copy(alpha = 0.3f) else GlassColors.GlassFill,
+                                    borderColor = if (selected) GlassColors.Accent else GlassColors.GlassBorder,
+                                ) {
+                                    Text(
+                                        "$count",
+                                        color = if (selected) Color.White else GlassColors.TextSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        Text("Speed Limiter", color = GlassColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                0L to "Unlimited",
+                                1024L to "1 MB/s",
+                                2048L to "2 MB/s",
+                                5120L to "5 MB/s",
+                                10240L to "10 MB/s",
+                            ).forEach { (kbps, label) ->
+                                val selected = dlSpeedLimitKbps == kbps
+                                GlassPillButton(
+                                    onClick = { viewModel.setDownloadSpeedLimitKbps(kbps) },
+                                    containerColor = if (selected) GlassColors.Accent.copy(alpha = 0.3f) else GlassColors.GlassFill,
+                                    borderColor = if (selected) GlassColors.Accent else GlassColors.GlassBorder,
+                                ) {
+                                    Text(
+                                        label,
+                                        color = if (selected) Color.White else GlassColors.TextSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        Text("Retries & Stall Timeout", color = GlassColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(3, 5, 8, 12).forEach { retries ->
+                                val selected = dlRetryCount == retries
+                                GlassPillButton(
+                                    onClick = { viewModel.setDownloadRetryCount(retries) },
+                                    containerColor = if (selected) GlassColors.Accent.copy(alpha = 0.3f) else GlassColors.GlassFill,
+                                    borderColor = if (selected) GlassColors.Accent else GlassColors.GlassBorder,
+                                ) {
+                                    Text(
+                                        "$retries retries",
+                                        color = if (selected) Color.White else GlassColors.TextSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                            listOf(10, 20, 30, 60).forEach { sec ->
+                                val selected = dlStallTimeout == sec
+                                GlassPillButton(
+                                    onClick = { viewModel.setDownloadStallTimeout(sec) },
+                                    containerColor = if (selected) GlassColors.AccentCyan.copy(alpha = 0.25f) else GlassColors.GlassFill,
+                                    borderColor = if (selected) GlassColors.AccentCyan else GlassColors.GlassBorder,
+                                ) {
+                                    Text(
+                                        "${sec}s stall",
+                                        color = if (selected) Color.White else GlassColors.TextSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Wi-Fi only", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "Pause queued downloads unless Wi-Fi/Ethernet is active",
+                                    color = GlassColors.TextTertiary,
+                                    fontSize = 10.sp,
+                                )
+                            }
+                            Switch(
+                                checked = dlWifiOnly,
+                                onCheckedChange = { viewModel.setDownloadWifiOnly(it) },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = GlassColors.Accent),
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Allow mobile data", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "Permit cellular downloads when Wi-Fi is unavailable",
+                                    color = GlassColors.TextTertiary,
+                                    fontSize = 10.sp,
+                                )
+                            }
+                            Switch(
+                                checked = dlAllowMobile,
+                                onCheckedChange = { viewModel.setDownloadAllowMobile(it) },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = GlassColors.Accent),
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Wi-Fi + mobile data together",
+                                    color = if (boostEligible) Color.White else GlassColors.TextTertiary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    if (boostEligible) {
+                                        "⚠ Data-usage warning: Uses mobile data alongside Wi-Fi (carrier charges may apply). Private/LAN, user-marked BDIX, and cellular-failed hosts stay Wi-Fi only."
+                                    } else {
+                                        "Default OFF (data-usage safe). Disable 'Wi-Fi only' and enable 'Allow mobile data' to combine Wi-Fi + mobile data."
+                                    },
+                                    color = if (dlMultiNetworkBoost && boostEligible) GlassColors.Gold else GlassColors.TextTertiary,
+                                    fontSize = 10.sp,
+                                )
+                            }
+                            Switch(
+                                checked = dlMultiNetworkBoost && boostEligible,
+                                enabled = boostEligible,
+                                onCheckedChange = { viewModel.setDownloadMultiNetworkBoost(it) },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = GlassColors.Emerald),
+                            )
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "BDIX / Wi-Fi-Only Hosts",
+                                color = GlassColors.TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                "Mark public-IP BDIX or ISP intranet hosts so mobile data is never used for them even when Wi-Fi + mobile boost is ON.",
+                                color = GlassColors.TextTertiary,
+                                fontSize = 10.sp,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    GlassInputField(
+                                        value = newWifiHostInput,
+                                        onValueChange = { newWifiHostInput = it },
+                                        placeholder = "e.g. ftp.example.com or 103.x.x.x",
+                                    )
+                                }
+                                AccentPillButton(
+                                    onClick = {
+                                        if (newWifiHostInput.isNotBlank()) {
+                                            viewModel.addDownloadWifiOnlyHost(newWifiHostInput)
+                                            newWifiHostInput = ""
+                                        }
+                                    },
+                                    enabled = newWifiHostInput.isNotBlank(),
+                                ) {
+                                    Text(
+                                        "Mark",
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    )
+                                }
+                            }
+                            if (dlWifiOnlyHosts.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    dlWifiOnlyHosts.sorted().forEach { host ->
+                                        GlassPillButton(
+                                            onClick = { viewModel.removeDownloadWifiOnlyHost(host) },
+                                            containerColor = GlassColors.AccentCyan.copy(alpha = 0.16f),
+                                            borderColor = GlassColors.AccentCyan.copy(alpha = 0.5f),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                Text(host, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                                Icon(Icons.Filled.DeleteOutline, "Remove", tint = GlassColors.Rose, modifier = Modifier.size(13.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Single-connection HTTP GET fallback (no segmentation)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "Uses 1 direct HTTP GET stream without Range headers or parallel chunk splitting",
+                                    color = GlassColors.TextTertiary,
+                                    fontSize = 10.sp,
+                                )
+                            }
+                            Switch(
+                                checked = dlUseLegacyEngine,
+                                onCheckedChange = { viewModel.setDownloadUseLegacyEngine(it) },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = GlassColors.Accent),
+                            )
+                        }
+
+                        GlassCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = 12.dp,
+                            borderColor = GlassColors.GlassBorder,
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Download Folder & Storage", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(downloadDirPath, color = GlassColors.AccentCyan, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                val freeLabel = storageInfo?.let { formatStorageSize(it.freeBytes) } ?: "Checking..."
+                                val usedLabel = storageInfo?.let { formatStorageSize(it.usedByDownloadsBytes) } ?: "--"
+                                Text(
+                                    "Free space: $freeLabel • Used by downloads: $usedLabel",
+                                    color = GlassColors.TextTertiary,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            SettingsGroup.DEVELOPER -> {
+                item(key = "sec_developer_trailer") {
+                    val isExp = state.sectionExpandedMap["sec_developer_trailer"] ?: true
+                    SettingsAccordionCard(
+                        title = "Developer & Trailer Diagnostics",
+                        subtitle = if (trailerDebugEnabled) "Trailer debug ON" else "Trailer debug OFF",
+                        isExpanded = isExp,
+                        onToggle = { viewModel.toggleSectionExpanded("sec_developer_trailer", defaultExpanded = true) },
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Trailer debug", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "Show live YouTubio manifest, search count, ytId, stream result, and YouTube player code/state under hero trailer & TRAILER logs (host-only).",
+                                    color = GlassColors.TextTertiary,
+                                    fontSize = 10.sp,
+                                )
+                            }
+                            Switch(
+                                checked = trailerDebugEnabled,
+                                onCheckedChange = { viewModel.setTrailerDebugEnabled(it) },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = GlassColors.Accent),
+                            )
+                        }
                     }
                 }
             }
@@ -2081,3 +2460,15 @@ private fun LazyListScope.homeCatalogTabItems(
     }
     }
 }
+
+private fun formatStorageSize(bytes: Long): String {
+    if (bytes <= 0L) return "0 MB"
+    val gb = bytes / (1024.0 * 1024.0 * 1024.0)
+    return if (gb >= 1.0) {
+        String.format(Locale.US, "%.2f GB", gb)
+    } else {
+        val mb = bytes / (1024.0 * 1024.0)
+        String.format(Locale.US, "%.0f MB", mb)
+    }
+}
+

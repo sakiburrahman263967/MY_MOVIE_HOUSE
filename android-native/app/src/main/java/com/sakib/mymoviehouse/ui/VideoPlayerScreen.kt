@@ -50,6 +50,9 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -57,14 +60,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -129,6 +133,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -144,6 +149,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -1334,19 +1341,22 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Fullscreen immersive system bars + short edges cutout + brightness reset
-    LaunchedEffect(isFullscreen) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val applyFullscreenWindowState: (Boolean) -> Unit = { full ->
         activity?.let { act ->
             val controller = WindowCompat.getInsetsController(act.window, act.window.decorView)
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             WindowCompat.setDecorFitsSystemWindows(act.window, false)
-            if (isFullscreen) {
+            if (full) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     val lp = act.window.attributes
                     lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                     act.window.attributes = lp
                 }
-                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                if (act.requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
+                    act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                }
                 controller.hide(WindowInsetsCompat.Type.systemBars())
             } else {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -1354,10 +1364,40 @@ fun VideoPlayerScreen(
                     lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
                     act.window.attributes = lp
                 }
-                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                if (act.requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+                    act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
                 controller.show(WindowInsetsCompat.Type.systemBars())
             }
         }
+    }
+
+    // Fullscreen immersive system bars + short edges cutout + brightness reset
+    LaunchedEffect(isFullscreen) {
+        applyFullscreenWindowState(isFullscreen)
+    }
+
+    // Re-hide transient system bars whenever overlays settle or activity resumes while in fullscreen
+    val isCurrentlyInPip = activity?.isInPictureInPictureMode == true
+    LaunchedEffect(isFullscreen, controlsVisible, showSettingsPanel, isCurrentlyInPip) {
+        if (isFullscreen && !isCurrentlyInPip) {
+            delay(180)
+            activity?.let { act ->
+                val controller = WindowCompat.getInsetsController(act.window, act.window.decorView)
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, isFullscreen) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && isFullscreen) {
+                applyFullscreenWindowState(true)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     DisposableEffect(activity) {
@@ -1972,6 +2012,7 @@ fun VideoPlayerScreen(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                         .statusBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2209,49 +2250,58 @@ fun VideoPlayerScreen(
                     )
                 }
 
-                // ─── Center Transport Controls (exact middle, outside any card) ───
-                Row(
+                // ─── Center Transport Controls (exact middle, non-scrolling, scales cleanly for portrait/landscape) ───
+                BoxWithConstraints(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    if (!isLiveTv) {
-                        // Stop 52dp
-                        OverlayRoundIconButton(
-                            icon = Icons.Filled.Stop,
-                            contentDescription = "Stop",
-                            size = 52.dp,
-                            iconSize = 24.dp,
-                            onClick = stopPlayback,
-                        )
-                        // Rewind / Prev Frame 60dp
-                        OverlayRoundIconButton(
-                            icon = Icons.Filled.FastRewind,
-                            contentDescription = "Rewind / Step Back",
-                            size = 60.dp,
-                            iconSize = 26.dp,
-                            onClick = { stepFrame(-1) },
-                        )
-                    }
+                    val compactTransport = maxWidth < 460.dp
+                    val outerBtnSize = if (compactTransport) 40.dp else 52.dp
+                    val stepBtnSize = if (compactTransport) 46.dp else 60.dp
+                    val playBtnSize = if (compactTransport) 68.dp else 92.dp
+                    val gapSize = if (compactTransport) 6.dp else 10.dp
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(gapSize),
+                    ) {
+                        if (!isLiveTv) {
+                            // Stop
+                            OverlayRoundIconButton(
+                                icon = Icons.Filled.Stop,
+                                contentDescription = "Stop",
+                                size = outerBtnSize,
+                                iconSize = if (compactTransport) 20.dp else 24.dp,
+                                onClick = stopPlayback,
+                            )
+                            // Rewind / Prev Frame
+                            OverlayRoundIconButton(
+                                icon = Icons.Filled.FastRewind,
+                                contentDescription = "Rewind / Step Back",
+                                size = stepBtnSize,
+                                iconSize = if (compactTransport) 22.dp else 26.dp,
+                                onClick = { stepFrame(-1) },
+                            )
+                        }
 
                     if (isLiveTv && onPrevChannel != null) {
                         OverlayRoundIconButton(
                             icon = Icons.Filled.SkipPrevious,
                             contentDescription = "Previous Channel",
-                            size = 60.dp,
-                            iconSize = 28.dp,
+                            size = stepBtnSize,
+                            iconSize = if (compactTransport) 24.dp else 28.dp,
                             onClick = onPrevChannel,
                         )
                     } else {
-                        // Back 10 60dp ("10" inside skip icon)
+                        // Back 10
                         OverlayRoundIconButton(
                             icon = Icons.Filled.Replay10,
                             contentDescription = "Back 10s",
-                            size = 60.dp,
-                            iconSize = 30.dp,
+                            size = stepBtnSize,
+                            iconSize = if (compactTransport) 24.dp else 30.dp,
                             onClick = {
                                 seekToMs(positionMs - 10_000L)
                                 showOsd("Seek -10s")
@@ -2259,10 +2309,10 @@ fun VideoPlayerScreen(
                         )
                     }
 
-                    // Play/Pause 92dp amber with glow
+                    // Play/Pause amber with glow
                     Box(
                         modifier = Modifier
-                            .size(92.dp)
+                            .size(playBtnSize)
                             .shadow(
                                 elevation = 18.dp,
                                 shape = CircleShape,
@@ -2279,7 +2329,7 @@ fun VideoPlayerScreen(
                             imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                             contentDescription = if (isPlaying) "Pause" else "Play",
                             tint = PlayerDesignTokens.OnAmber,
-                            modifier = Modifier.size(44.dp),
+                            modifier = Modifier.size(if (compactTransport) 34.dp else 44.dp),
                         )
                     }
 
@@ -2287,17 +2337,17 @@ fun VideoPlayerScreen(
                         OverlayRoundIconButton(
                             icon = Icons.Filled.SkipNext,
                             contentDescription = "Next Channel",
-                            size = 60.dp,
-                            iconSize = 28.dp,
+                            size = stepBtnSize,
+                            iconSize = if (compactTransport) 24.dp else 28.dp,
                             onClick = onNextChannel,
                         )
                     } else {
-                        // Forward 10 60dp ("10" inside skip icon)
+                        // Forward 10
                         OverlayRoundIconButton(
                             icon = Icons.Filled.Forward10,
                             contentDescription = "Forward 10s",
-                            size = 60.dp,
-                            iconSize = 30.dp,
+                            size = stepBtnSize,
+                            iconSize = if (compactTransport) 24.dp else 30.dp,
                             onClick = {
                                 val maxDur = if (durationMs > 0L) durationMs else Long.MAX_VALUE
                                 seekToMs((positionMs + 10_000L).coerceAtMost(maxDur))
@@ -2307,30 +2357,32 @@ fun VideoPlayerScreen(
                     }
 
                     if (!isLiveTv) {
-                        // Fast-forward / Next Frame 60dp
+                        // Fast-forward / Next Frame
                         OverlayRoundIconButton(
                             icon = Icons.Filled.FastForward,
                             contentDescription = "Fast-forward / Step Forward",
-                            size = 60.dp,
-                            iconSize = 26.dp,
+                            size = stepBtnSize,
+                            iconSize = if (compactTransport) 22.dp else 26.dp,
                             onClick = { stepFrame(1) },
                         )
-                        // Stop 52dp (matches requested Stop..Stop symmetry)
+                        // Stop
                         OverlayRoundIconButton(
                             icon = Icons.Filled.Stop,
                             contentDescription = "Stop",
-                            size = 52.dp,
-                            iconSize = 24.dp,
+                            size = outerBtnSize,
+                            iconSize = if (compactTransport) 20.dp else 24.dp,
                             onClick = stopPlayback,
                         )
                     }
+                    }
                 }
 
-                // ─── Bottom Controls (Time row + 5dp Seekbar + Single Scrollable Row of 44dp Pill Chips) ───
+                // ─── Bottom Controls (Time row + 5dp Seekbar + Non-Scrolling Wrapped Feature Chips) ───
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                         .navigationBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                         .onGloballyPositioned { coords ->
@@ -2395,146 +2447,132 @@ fun VideoPlayerScreen(
                         )
                     }
 
-                    // Single horizontally scrollable row of 44dp pill chips
-                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                        val minRowWidth = maxWidth
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(
-                                modifier = Modifier.widthIn(min = minRowWidth),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                // Left Group: Resources (Right Side Drawer), Color/EQ, Audio, CC, Quality, Fit, 1.0x, A-B Loop
-                                if (!isLiveTv) {
-                                    BottomBarChip(
-                                        icon = Icons.Filled.Dns,
-                                        label = "Resources (${sortedStreams.size})",
-                                        active = showSettingsPanel && settingsTab == PlayerSettingsTab.SERVERS,
-                                        onClick = { openSettingsAt(PlayerSettingsTab.SERVERS) },
-                                    )
-                                }
+                    // Non-scrolling wrapped grid/row of compact feature chips
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (!isLiveTv) {
+                            BottomBarChip(
+                                icon = Icons.Filled.Dns,
+                                label = "Sources (${sortedStreams.size})",
+                                active = showSettingsPanel && settingsTab == PlayerSettingsTab.SERVERS,
+                                onClick = { openSettingsAt(PlayerSettingsTab.SERVERS) },
+                            )
+                        }
 
-                                val eqActive = !eqState.isNeutral || eqState.presetId != "normal"
+                        val eqActive = !eqState.isNeutral || eqState.presetId != "normal"
+                        BottomBarChip(
+                            icon = Icons.Filled.ColorLens,
+                            label = "EQ",
+                            active = eqActive,
+                            onClick = { openSettingsAt(PlayerSettingsTab.VIDEO_EQ) },
+                        )
+
+                        val effectiveAudioMode = AudioEffectsHelper.effectiveMode(audioMode, useLibVlc)
+                        BottomBarChip(
+                            icon = Icons.Filled.Audiotrack,
+                            label = if (effectiveAudioMode != "normal") "Audio • ${effectiveAudioMode.uppercase(Locale.US)}" else "Audio",
+                            active = effectiveAudioMode != "normal",
+                            onClick = { openSettingsAt(PlayerSettingsTab.AUDIO) },
+                        )
+
+                        val subActive = subtitleEnabled && (externalSubtitles.isNotEmpty() || customCues.isNotEmpty())
+                        BottomBarChip(
+                            icon = Icons.Filled.Subtitles,
+                            label = if (externalSubtitles.isNotEmpty()) "CC (${externalSubtitles.size})" else "CC",
+                            active = subActive,
+                            onClick = { openSettingsAt(PlayerSettingsTab.SUBTITLES) },
+                        )
+
+                        if (!useLibVlc && exoPlayer != null) {
+                            val hasVariants = exoPlayer.currentTracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.length > 1 }
+                            if (hasVariants) {
                                 BottomBarChip(
-                                    icon = Icons.Filled.ColorLens,
-                                    label = "Color / EQ",
-                                    active = eqActive,
-                                    onClick = { openSettingsAt(PlayerSettingsTab.VIDEO_EQ) },
-                                )
-
-                                val effectiveAudioMode = AudioEffectsHelper.effectiveMode(audioMode, useLibVlc)
-                                BottomBarChip(
-                                    icon = Icons.Filled.Audiotrack,
-                                    label = if (effectiveAudioMode != "normal") "Audio • ${effectiveAudioMode.uppercase(Locale.US)}" else "Audio",
-                                    active = effectiveAudioMode != "normal",
-                                    onClick = { openSettingsAt(PlayerSettingsTab.AUDIO) },
-                                )
-
-                                val subActive = subtitleEnabled && (externalSubtitles.isNotEmpty() || customCues.isNotEmpty())
-                                BottomBarChip(
-                                    icon = Icons.Filled.Subtitles,
-                                    label = if (externalSubtitles.isNotEmpty()) "CC (${externalSubtitles.size})" else "CC",
-                                    active = subActive,
-                                    onClick = { openSettingsAt(PlayerSettingsTab.SUBTITLES) },
-                                )
-
-                                if (!useLibVlc && exoPlayer != null) {
-                                    val hasVariants = exoPlayer.currentTracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.length > 1 }
-                                    if (hasVariants) {
-                                        BottomBarChip(
-                                            icon = Icons.Filled.HighQuality,
-                                            label = if (selectedVideoHeight <= 0) "Auto" else "${selectedVideoHeight}p",
-                                            active = selectedVideoHeight > 0,
-                                            onClick = {
-                                                vpSectionExpanded["vp_fit_speed"] = true
-                                                PrefsStore.setSectionExpanded("vp_fit_speed", true)
-                                                openSettingsAt(PlayerSettingsTab.VIDEO_EQ)
-                                            },
-                                        )
-                                    }
-                                }
-
-                                BottomBarChip(
-                                    icon = Icons.Filled.AspectRatio,
-                                    label = ASPECT_MODES[aspectIndex],
-                                    active = aspectIndex != 0,
+                                    icon = Icons.Filled.HighQuality,
+                                    label = if (selectedVideoHeight <= 0) "Auto" else "${selectedVideoHeight}p",
+                                    active = selectedVideoHeight > 0,
                                     onClick = {
-                                        aspectIndex = (aspectIndex + 1) % ASPECT_MODES.size
-                                        showOsd("Fit: ${ASPECT_MODES[aspectIndex]}")
-                                    },
-                                )
-
-                                if (!isLiveTv) {
-                                    BottomBarChip(
-                                        icon = Icons.Filled.Speed,
-                                        label = "${playbackSpeed}x",
-                                        active = playbackSpeed != 1.0f,
-                                        onClick = {
-                                            vpSectionExpanded["vp_fit_speed"] = true
-                                            PrefsStore.setSectionExpanded("vp_fit_speed", true)
-                                            openSettingsAt(PlayerSettingsTab.VIDEO_EQ)
-                                        },
-                                    )
-
-                                    val abActive = loopStartMs != null || loopEndMs != null
-                                    BottomBarChip(
-                                        icon = Icons.Filled.Repeat,
-                                        label = when {
-                                            loopStartMs != null && loopEndMs != null -> "A-B ON"
-                                            loopStartMs != null -> "A Set"
-                                            else -> "A-B Loop"
-                                        },
-                                        active = abActive,
-                                        onClick = {
-                                            vpSectionExpanded["vp_ab_loop"] = true
-                                            PrefsStore.setSectionExpanded("vp_ab_loop", true)
-                                            openSettingsAt(PlayerSettingsTab.VIDEO_EQ)
-                                        },
-                                    )
-                                }
-
-                                Spacer(Modifier.weight(1f))
-
-                                // Right Group: Volume (N%), Use Exo, Exit
-                                BottomBarChip(
-                                    icon = if (isMuted || volumePct == 0) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp,
-                                    label = if (isMuted) "Muted" else "Volume ($volumePct%)",
-                                    active = volumePopupOpen || volumePct > 100 || isMuted,
-                                    modifier = Modifier.onGloballyPositioned { coords ->
-                                        val rect = coords.boundsInRoot()
-                                        volumeChipCenterX = rect.center.x
-                                    },
-                                    onClick = {
-                                        volumePopupOpen = !volumePopupOpen
-                                    },
-                                )
-
-                                BottomBarChip(
-                                    icon = Icons.Filled.SwapHoriz,
-                                    label = if (useLibVlc) "Use Exo" else "Use LibVLC",
-                                    active = false,
-                                    onClick = {
-                                        volumePopupOpen = false
-                                        switchEngineKeepingPosition(!useLibVlc)
-                                    },
-                                )
-
-                                BottomBarChip(
-                                    icon = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                                    label = if (isFullscreen) "Exit" else "Full",
-                                    active = false,
-                                    onClick = {
-                                        volumePopupOpen = false
-                                        isFullscreen = !isFullscreen
+                                        vpSectionExpanded["vp_fit_speed"] = true
+                                        PrefsStore.setSectionExpanded("vp_fit_speed", true)
+                                        openSettingsAt(PlayerSettingsTab.VIDEO_EQ)
                                     },
                                 )
                             }
                         }
+
+                        BottomBarChip(
+                            icon = Icons.Filled.AspectRatio,
+                            label = ASPECT_MODES[aspectIndex],
+                            active = aspectIndex != 0,
+                            onClick = {
+                                aspectIndex = (aspectIndex + 1) % ASPECT_MODES.size
+                                showOsd("Fit: ${ASPECT_MODES[aspectIndex]}")
+                            },
+                        )
+
+                        if (!isLiveTv) {
+                            BottomBarChip(
+                                icon = Icons.Filled.Speed,
+                                label = "${playbackSpeed}x",
+                                active = playbackSpeed != 1.0f,
+                                onClick = {
+                                    vpSectionExpanded["vp_fit_speed"] = true
+                                    PrefsStore.setSectionExpanded("vp_fit_speed", true)
+                                    openSettingsAt(PlayerSettingsTab.VIDEO_EQ)
+                                },
+                            )
+
+                            val abActive = loopStartMs != null || loopEndMs != null
+                            BottomBarChip(
+                                icon = Icons.Filled.Repeat,
+                                label = when {
+                                    loopStartMs != null && loopEndMs != null -> "A-B ON"
+                                    loopStartMs != null -> "A Set"
+                                    else -> "A-B"
+                                },
+                                active = abActive,
+                                onClick = {
+                                    vpSectionExpanded["vp_ab_loop"] = true
+                                    PrefsStore.setSectionExpanded("vp_ab_loop", true)
+                                    openSettingsAt(PlayerSettingsTab.VIDEO_EQ)
+                                },
+                            )
+                        }
+
+                        BottomBarChip(
+                            icon = if (isMuted || volumePct == 0) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp,
+                            label = if (isMuted) "Muted" else "Vol $volumePct%",
+                            active = volumePopupOpen || volumePct > 100 || isMuted,
+                            modifier = Modifier.onGloballyPositioned { coords ->
+                                val rect = coords.boundsInRoot()
+                                volumeChipCenterX = rect.center.x
+                            },
+                            onClick = {
+                                volumePopupOpen = !volumePopupOpen
+                            },
+                        )
+
+                        BottomBarChip(
+                            icon = Icons.Filled.SwapHoriz,
+                            label = if (useLibVlc) "Exo" else "VLC",
+                            active = false,
+                            onClick = {
+                                volumePopupOpen = false
+                                switchEngineKeepingPosition(!useLibVlc)
+                            },
+                        )
+
+                        BottomBarChip(
+                            icon = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                            label = if (isFullscreen) "Exit" else "Full",
+                            active = isFullscreen,
+                            onClick = {
+                                volumePopupOpen = false
+                                isFullscreen = !isFullscreen
+                            },
+                        )
                     }
                 }
 
@@ -2647,6 +2685,60 @@ fun VideoPlayerScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // ─── Unified Compact Top Controls when playing a Web Embed stream ───
+        if (activeIsEmbed && playbackError == null && !isInPip && !showSettingsPanel) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                    .statusBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OverlayRoundIconButton(
+                    icon = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    size = 42.dp,
+                    onClick = onBack,
+                )
+                Text(
+                    text = "$currentTitle • Web Embed",
+                    color = PlayerDesignTokens.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(PlayerDesignTokens.TranslucentRound)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+                if (!isLiveTv && sortedStreams.isNotEmpty()) {
+                    BottomBarChip(
+                        icon = Icons.Filled.Dns,
+                        label = "Sources (${sortedStreams.size})",
+                        active = false,
+                        onClick = { openSettingsAt(PlayerSettingsTab.SERVERS) },
+                    )
+                }
+                BottomBarChip(
+                    icon = Icons.Filled.OpenInNew,
+                    label = "Browser",
+                    active = false,
+                    onClick = launchExternalPlayer,
+                )
+                BottomBarChip(
+                    icon = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                    label = if (isFullscreen) "Exit" else "Full",
+                    active = isFullscreen,
+                    onClick = { isFullscreen = !isFullscreen },
+                )
             }
         }
 
@@ -3011,23 +3103,23 @@ private fun BottomBarChip(
         shape = RoundedCornerShape(PlayerDesignTokens.RadiusChip),
         color = if (active) PlayerDesignTokens.AmberTint else PlayerDesignTokens.TranslucentRound,
         border = BorderStroke(1.dp, if (active) PlayerDesignTokens.Amber else PlayerDesignTokens.Border),
-        modifier = modifier.height(PlayerDesignTokens.ChipHeight),
+        modifier = modifier.height(36.dp),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp),
+            modifier = Modifier.padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = if (active) PlayerDesignTokens.Amber else PlayerDesignTokens.TextSecondary,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(15.dp),
             )
             Text(
                 text = label,
                 color = if (active) PlayerDesignTokens.Amber else PlayerDesignTokens.TextPrimary,
-                fontSize = PlayerDesignTokens.ChipFontSize,
+                fontSize = 11.sp,
                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
             )

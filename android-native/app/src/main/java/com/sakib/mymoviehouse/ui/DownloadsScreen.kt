@@ -3,6 +3,7 @@ package com.sakib.mymoviehouse.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -74,8 +75,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import com.sakib.mymoviehouse.data.local.PrefsStore
 import com.sakib.mymoviehouse.download.DeviceStorageInfo
 import com.sakib.mymoviehouse.download.DownloadManager
+import com.sakib.mymoviehouse.download.NetworkBinder
+import com.sakib.mymoviehouse.download.NetworkSpeedStats
 import com.sakib.mymoviehouse.download.db.DownloadItemEntity
 import com.sakib.mymoviehouse.download.db.DownloadSegmentEntity
 import com.sakib.mymoviehouse.download.db.DownloadStatus
@@ -106,8 +110,11 @@ fun DownloadsScreen(
     val activeDownloads by DownloadManager.observeActiveDownloads(context).collectAsStateWithLifecycle(emptyList())
     val completedDownloads by DownloadManager.observeCompletedDownloads(context).collectAsStateWithLifecycle(emptyList())
     val speedMap by DownloadManager.speedMap.collectAsStateWithLifecycle()
+    val networkSpeedMap by DownloadManager.networkSpeedMap.collectAsStateWithLifecycle()
     val connectionsMap by DownloadManager.connectionsMap.collectAsStateWithLifecycle()
     val aggregateSpeed by DownloadManager.aggregateSpeedBps.collectAsStateWithLifecycle()
+    val wifiOnlyHosts by PrefsStore.downloadWifiOnlyHosts.collectAsStateWithLifecycle()
+    val multiNetworkBoostEnabled by PrefsStore.downloadMultiNetworkBoost.collectAsStateWithLifecycle()
 
     var storageInfo by remember { mutableStateOf<DeviceStorageInfo?>(null) }
     var detailSheetItem by remember { mutableStateOf<DownloadItemEntity?>(null) }
@@ -146,10 +153,9 @@ fun DownloadsScreen(
                         fontSize = 20.sp,
                         fontWeight = FontWeight.ExtraBold,
                     )
-                    // Aggregate Speed Pill
                     val speedMb = aggregateSpeed / (1024f * 1024f)
                     Text(
-                        text = if (speedMb > 0.05f) "⚡ %.2f MB/s Total Speed".format(speedMb) else "1DM Segmented Engine",
+                        text = if (speedMb > 0.05f) "⚡ %.2f MB/s Total Speed".format(speedMb) else "Segmented Range Engine",
                         color = if (speedMb > 0.05f) GlassColors.AccentCyan else GlassColors.TextTertiary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -219,6 +225,48 @@ fun DownloadsScreen(
 
                 GlassPillButton(onClick = onOpenSettings) {
                     Icon(Icons.Filled.Settings, "Settings", tint = GlassColors.TextSecondary, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+
+        // Segmented Multi-Connection Engine Status Banner
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 6.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(GlassColors.Accent.copy(alpha = 0.15f))
+                .border(1.dp, GlassColors.Accent.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Speed,
+                    contentDescription = null,
+                    tint = GlassColors.AccentHover,
+                    modifier = Modifier.size(20.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "MMH Multi-Connection Engine",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = if (multiNetworkBoostEnabled) {
+                            "Up to 16 Parallel Connections • Wi-Fi + Mobile Boost ON"
+                        } else {
+                            "Up to 16 Parallel HTTP/1.1 Range Connections • Work-Stealing"
+                        },
+                        color = GlassColors.AccentCyan,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
                 }
             }
         }
@@ -310,9 +358,17 @@ fun DownloadsScreen(
             ) {
                 // Movies Section
                 items(movieItems, key = { "dl_${it.id}" }) { item ->
+                    val hostKey = NetworkBinder.extractNormalizedHost(item.streamUrl)
+                    val isUserMarkedWifi = hostKey.isNotBlank() && wifiOnlyHosts.contains(hostKey)
+                    val isAutoFallbackWifi = NetworkBinder.isHostAutoFallbackWifiOnly(item.streamUrl)
                     DownloadItemCard(
                         item = item,
                         speedBps = speedMap[item.id] ?: 0L,
+                        netStats = networkSpeedMap[item.id],
+                        showNetworkSpeeds = multiNetworkBoostEnabled,
+                        isUserMarkedWifiOnly = isUserMarkedWifi,
+                        isAutoFallbackWifiOnly = isAutoFallbackWifi,
+                        onToggleWifiOnlyHost = { PrefsStore.toggleHostWifiOnly(item.streamUrl) },
                         connections = connectionsMap[item.id] ?: item.connectionCount,
                         onOpenDetails = { detailSheetItem = item },
                         onPlayOffline = { onPlayOffline(item) },
@@ -342,10 +398,18 @@ fun DownloadsScreen(
 
                     if (isExpanded) {
                         items(episodeItems, key = { "ep_dl_${it.id}" }) { epItem ->
+                            val epHostKey = NetworkBinder.extractNormalizedHost(epItem.streamUrl)
+                            val epUserWifi = epHostKey.isNotBlank() && wifiOnlyHosts.contains(epHostKey)
+                            val epAutoWifi = NetworkBinder.isHostAutoFallbackWifiOnly(epItem.streamUrl)
                             Box(modifier = Modifier.padding(start = 12.dp)) {
                                 DownloadItemCard(
                                     item = epItem,
                                     speedBps = speedMap[epItem.id] ?: 0L,
+                                    netStats = networkSpeedMap[epItem.id],
+                                    showNetworkSpeeds = multiNetworkBoostEnabled,
+                                    isUserMarkedWifiOnly = epUserWifi,
+                                    isAutoFallbackWifiOnly = epAutoWifi,
+                                    onToggleWifiOnlyHost = { PrefsStore.toggleHostWifiOnly(epItem.streamUrl) },
                                     connections = connectionsMap[epItem.id] ?: epItem.connectionCount,
                                     onOpenDetails = { detailSheetItem = epItem },
                                     onPlayOffline = { onPlayOffline(epItem) },
@@ -368,9 +432,16 @@ fun DownloadsScreen(
 
     // Details Bottom Sheet
     detailSheetItem?.let { item ->
+        val sheetHostKey = NetworkBinder.extractNormalizedHost(item.streamUrl)
+        val sheetUserWifi = sheetHostKey.isNotBlank() && wifiOnlyHosts.contains(sheetHostKey)
+        val sheetAutoWifi = NetworkBinder.isHostAutoFallbackWifiOnly(item.streamUrl)
         DownloadDetailBottomSheet(
             item = item,
             speedBps = speedMap[item.id] ?: 0L,
+            netStats = networkSpeedMap[item.id],
+            isUserMarkedWifiOnly = sheetUserWifi,
+            isAutoFallbackWifiOnly = sheetAutoWifi,
+            onToggleWifiOnlyHost = { PrefsStore.toggleHostWifiOnly(item.streamUrl) },
             activeConns = connectionsMap[item.id] ?: item.connectionCount,
             onDismiss = { detailSheetItem = null },
             onPause = {
@@ -397,6 +468,11 @@ fun DownloadsScreen(
 private fun DownloadItemCard(
     item: DownloadItemEntity,
     speedBps: Long,
+    netStats: NetworkSpeedStats?,
+    showNetworkSpeeds: Boolean,
+    isUserMarkedWifiOnly: Boolean,
+    isAutoFallbackWifiOnly: Boolean,
+    onToggleWifiOnlyHost: () -> Unit,
     connections: Int,
     onOpenDetails: () -> Unit,
     onPlayOffline: () -> Unit,
@@ -542,6 +618,23 @@ private fun DownloadItemCard(
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
+
+                            val hasSplitSpeeds = showNetworkSpeeds ||
+                                (netStats != null && (netStats.wifiSpeedBps > 0L || netStats.cellularSpeedBps > 0L))
+                            if (hasSplitSpeeds) {
+                                val wifiMb = (netStats?.wifiSpeedBps ?: 0L) / (1024f * 1024f)
+                                val cellMb = (netStats?.cellularSpeedBps ?: 0L) / (1024f * 1024f)
+                                val fallbackNote = if (netStats?.fallbackWifiOnly == true || isAutoFallbackWifiOnly) {
+                                    " • Fallback: Wi-Fi only"
+                                } else ""
+                                Text(
+                                    text = "Wi-Fi: %.2f MB/s • Mobile: %.2f MB/s%s".format(wifiMb, cellMb, fallbackNote),
+                                    color = GlassColors.TextSecondary,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                         DownloadStatus.PAUSED -> {
                             Text("Paused • Tap ▶ to resume", color = PlayerDesignTokens.Amber, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
@@ -558,6 +651,47 @@ private fun DownloadItemCard(
                             )
                         }
                         DownloadStatus.COMPLETED -> Unit
+                    }
+
+                    // Per-host BDIX / Wi-Fi-only toggle on item
+                    val isLanUrl = NetworkBinder.isPrivateOrLanHost(item.streamUrl)
+                    if (item.status != DownloadStatus.COMPLETED && !isLanUrl) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                onClick = onToggleWifiOnlyHost,
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isUserMarkedWifiOnly) GlassColors.AccentCyan.copy(alpha = 0.2f) else GlassColors.GlassFill,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isUserMarkedWifiOnly) GlassColors.AccentCyan else GlassColors.GlassBorder,
+                                ),
+                            ) {
+                                Text(
+                                    text = if (isUserMarkedWifiOnly) "BDIX / Wi-Fi only ✓" else "Mark BDIX / Wi-Fi only",
+                                    color = if (isUserMarkedWifiOnly) GlassColors.AccentCyan else GlassColors.TextTertiary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                            if (isAutoFallbackWifiOnly && !isUserMarkedWifiOnly) {
+                                Text(
+                                    text = "Auto Wi-Fi fallback",
+                                    color = PlayerDesignTokens.Amber,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                    } else if (isLanUrl && item.status != DownloadStatus.COMPLETED) {
+                        Text(
+                            text = "LAN/BDIX • Wi-Fi only",
+                            color = GlassColors.TextTertiary,
+                            fontSize = 10.sp,
+                        )
                     }
                 }
 
@@ -799,6 +933,10 @@ private fun DeviceStorageBar(info: DeviceStorageInfo) {
 private fun DownloadDetailBottomSheet(
     item: DownloadItemEntity,
     speedBps: Long,
+    netStats: NetworkSpeedStats?,
+    isUserMarkedWifiOnly: Boolean,
+    isAutoFallbackWifiOnly: Boolean,
+    onToggleWifiOnlyHost: () -> Unit,
     activeConns: Int,
     onDismiss: () -> Unit,
     onPause: () -> Unit,
@@ -867,6 +1005,40 @@ private fun DownloadDetailBottomSheet(
                 DetailRow("Target File", item.targetFilePath.substringAfterLast('/'))
                 if (speedBps > 0) {
                     DetailRow("Current Speed", "%.2f MB/s".format(speedBps / (1024f * 1024f)))
+                }
+                if (netStats != null && (netStats.wifiSpeedBps > 0L || netStats.cellularSpeedBps > 0L)) {
+                    val wMb = netStats.wifiSpeedBps / (1024f * 1024f)
+                    val cMb = netStats.cellularSpeedBps / (1024f * 1024f)
+                    DetailRow("Per-Network Speed", "Wi-Fi %.2f MB/s • Mobile %.2f MB/s".format(wMb, cMb))
+                }
+                val isLanHost = NetworkBinder.isPrivateOrLanHost(item.streamUrl)
+                val routingLabel = when {
+                    isLanHost -> "Private / BDIX LAN (Wi-Fi only)"
+                    isUserMarkedWifiOnly -> "Marked BDIX / Wi-Fi only"
+                    isAutoFallbackWifiOnly -> "Auto fallback to Wi-Fi only"
+                    else -> "Public host (Auto)"
+                }
+                DetailRow("Network Policy", routingLabel)
+                if (!isLanHost) {
+                    Surface(
+                        onClick = onToggleWifiOnlyHost,
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isUserMarkedWifiOnly) GlassColors.AccentCyan.copy(alpha = 0.2f) else GlassColors.GlassFill,
+                        border = BorderStroke(1.dp, if (isUserMarkedWifiOnly) GlassColors.AccentCyan else GlassColors.GlassBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = if (isUserMarkedWifiOnly) {
+                                "BDIX / Wi-Fi Only Host: ON (Tap to allow mobile data)"
+                            } else {
+                                "Mark host as BDIX / Wi-Fi Only"
+                            },
+                            color = if (isUserMarkedWifiOnly) GlassColors.AccentCyan else Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
                 }
                 if (item.retryCount > 0) {
                     DetailRow("Retry Count", "${item.retryCount} attempts")

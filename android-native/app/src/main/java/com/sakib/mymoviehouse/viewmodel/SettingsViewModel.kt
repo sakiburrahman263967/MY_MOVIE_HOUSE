@@ -67,9 +67,15 @@ enum class SettingsGroup(
     ),
     DOWNLOADS(
         id = "grp_downloads",
-        label = "1DM Multi-Connection Downloads",
-        subtitle = "Quality • 1-32 Connections • Wi-Fi Only • Storage Location",
+        label = "Multi-Connection Downloads",
+        subtitle = "Quality • 1-16 Connections • Speed Limit • Wi-Fi + Mobile • Storage",
         sectionIds = listOf("sec_downloads_engine"),
+    ),
+    DEVELOPER(
+        id = "grp_developer",
+        label = "Developer & Diagnostics",
+        subtitle = "Trailer Debug Line • Host-Masked Logs • Player Diagnostics",
+        sectionIds = listOf("sec_developer_trailer"),
     );
 
 
@@ -166,6 +172,22 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
     val preferredAudio: StateFlow<String> = PrefsStore.preferredAudio
     val watchlistCount: StateFlow<List<com.sakib.mymoviehouse.data.model.Meta>> = PrefsStore.watchlist
     val progressCount: StateFlow<List<com.sakib.mymoviehouse.data.model.WatchProgress>> = PrefsStore.continueWatching
+    val trailerDebugEnabled: StateFlow<Boolean> = PrefsStore.trailerDebugEnabled
+
+    // Download engine preferences
+    val downloadQuality: StateFlow<String> = PrefsStore.downloadQuality
+    val downloadAudio: StateFlow<String> = PrefsStore.downloadAudio
+    val downloadConnections: StateFlow<Int> = PrefsStore.downloadConnections
+    val downloadSimultaneous: StateFlow<Int> = PrefsStore.downloadSimultaneous
+    val downloadSpeedLimitKbps: StateFlow<Long> = PrefsStore.downloadSpeedLimitKbps
+    val downloadWifiOnly: StateFlow<Boolean> = PrefsStore.downloadWifiOnly
+    val downloadAllowMobile: StateFlow<Boolean> = PrefsStore.downloadAllowMobile
+    val downloadMultiNetworkBoost: StateFlow<Boolean> = PrefsStore.downloadMultiNetworkBoost
+    val downloadUseLegacyEngine: StateFlow<Boolean> = PrefsStore.downloadUseLegacyEngine
+    val downloadRetryCount: StateFlow<Int> = PrefsStore.downloadRetryCount
+    val downloadStallTimeout: StateFlow<Int> = PrefsStore.downloadStallTimeout
+    val downloadStorageLocation: StateFlow<String> = PrefsStore.downloadStorageLocation
+    val downloadWifiOnlyHosts: StateFlow<Set<String>> = PrefsStore.downloadWifiOnlyHosts
 
     init {
         loadLocalConfig()
@@ -209,6 +231,10 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
     fun setTrailerSoundMuted(muted: Boolean) {
         PrefsStore.setTrailerSoundMuted(muted)
         _uiState.value = _uiState.value.copy(trailerSoundMuted = muted)
+    }
+
+    fun setTrailerDebugEnabled(enabled: Boolean) {
+        PrefsStore.setTrailerDebugEnabled(enabled)
     }
 
     fun loadLocalConfig() {
@@ -814,6 +840,22 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
     fun setPreferredAudio(a: String) = PrefsStore.setPreferredAudio(a)
     fun clearWatchlist() = PrefsStore.clearWatchlist()
     fun clearContinueWatching() = PrefsStore.clearWatchProgress()
+
+    // Download engine setters
+    fun setDownloadQuality(q: String) = PrefsStore.setDownloadQuality(q)
+    fun setDownloadAudio(a: String) = PrefsStore.setDownloadAudio(a)
+    fun setDownloadConnections(conns: Int) = PrefsStore.setDownloadConnections(conns)
+    fun setDownloadSimultaneous(count: Int) = PrefsStore.setDownloadSimultaneous(count)
+    fun setDownloadSpeedLimitKbps(kbps: Long) = PrefsStore.setDownloadSpeedLimitKbps(kbps)
+    fun setDownloadWifiOnly(wifiOnly: Boolean) = PrefsStore.setDownloadWifiOnly(wifiOnly)
+    fun setDownloadAllowMobile(allow: Boolean) = PrefsStore.setDownloadAllowMobile(allow)
+    fun setDownloadMultiNetworkBoost(enabled: Boolean) = PrefsStore.setDownloadMultiNetworkBoost(enabled)
+    fun setDownloadUseLegacyEngine(useLegacy: Boolean) = PrefsStore.setDownloadUseLegacyEngine(useLegacy)
+    fun setDownloadRetryCount(retries: Int) = PrefsStore.setDownloadRetryCount(retries)
+    fun setDownloadStallTimeout(sec: Int) = PrefsStore.setDownloadStallTimeout(sec)
+    fun setDownloadStorageLocation(path: String) = PrefsStore.setDownloadStorageLocation(path)
+    fun addDownloadWifiOnlyHost(hostOrUrl: String) = PrefsStore.setHostWifiOnly(hostOrUrl, true)
+    fun removeDownloadWifiOnlyHost(hostOrUrl: String) = PrefsStore.setHostWifiOnly(hostOrUrl, false)
 
     companion object {
         fun catalogGroupName(cat: Catalog): String {

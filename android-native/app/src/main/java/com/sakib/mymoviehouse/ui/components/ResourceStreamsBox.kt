@@ -121,6 +121,7 @@ fun ResourceStreamsBox(
     onRetryAllFailed: (() -> Unit)? = null,
     onAutoPickBest: (() -> Unit)? = null,
     onDownloadStream: ((ResolvedStream) -> Unit)? = null,
+    idleHintMessage: String? = null,
 ) {
     val context = LocalContext.current
     val allDownloads by DownloadManager.observeAllDownloads(context).collectAsStateWithLifecycle(emptyList())
@@ -129,7 +130,7 @@ fun ResourceStreamsBox(
     var qualityFilter by remember { mutableStateOf("All") } // All | 4K | 1080p | 720p
     var langFilter by remember { mutableStateOf<String?>(null) }
     var selectedSourceKey by remember { mutableStateOf<String?>(null) }
-    var groupBySource by remember { mutableStateOf(false) }
+    var groupBySource by remember { mutableStateOf(true) }
 
     val sortedStreams = remember(streams, selectedStreamUrl) {
         StreamUrlResolver.sortStreamsForResourceBox(streams, selectedStreamUrl)
@@ -208,6 +209,7 @@ fun ResourceStreamsBox(
     val loadingSourcesCount = remember(addonStatuses) {
         addonStatuses.count { it.status == "loading" }
     }
+    val isIdlePrompt = !idleHintMessage.isNullOrBlank() && sortedStreams.isEmpty() && !isLoading && failedSources.isEmpty() && addonStatuses.isEmpty()
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -254,25 +256,35 @@ fun ResourceStreamsBox(
                             )
                         }
                         Text(
-                            text = "$title (${displayedStreams.size})",
+                            text = if (isIdlePrompt) title else "$title (${displayedStreams.size})",
                             color = PlayerDesignTokens.TextPrimary,
                             fontSize = PlayerDesignTokens.SectionFontSize,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (addonStatuses.isNotEmpty()) {
+                            val okAddons = addonStatuses.count { it.status == "ok" }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(PlayerDesignTokens.RadiusChip))
+                                    .background(PlayerDesignTokens.Surface)
+                                    .border(1.dp, PlayerDesignTokens.Border, RoundedCornerShape(PlayerDesignTokens.RadiusChip))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                            ) {
+                                Text(
+                                    text = "$okAddons/${addonStatuses.size} addons",
+                                    color = if (okAddons > 0) PlayerDesignTokens.Amber else PlayerDesignTokens.TextSecondary,
+                                    fontSize = PlayerDesignTokens.SmallCaptionFontSize,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                         if (loadingSourcesCount > 0) {
                             Text(
                                 text = "• $loadingSourcesCount loading",
                                 color = PlayerDesignTokens.Amber,
-                                fontSize = PlayerDesignTokens.SmallCaptionFontSize,
-                                maxLines = 1,
-                            )
-                        } else if (addonStatuses.isNotEmpty()) {
-                            val okAddons = addonStatuses.count { it.status == "ok" }
-                            Text(
-                                text = "• $okAddons/${addonStatuses.size} addons",
-                                color = PlayerDesignTokens.TextSecondary,
                                 fontSize = PlayerDesignTokens.SmallCaptionFontSize,
                                 maxLines = 1,
                             )
@@ -354,8 +366,8 @@ fun ResourceStreamsBox(
                     }
                 }
 
-                // Inline Search Field (only when expanded)
-                if (isExpanded) {
+                // Inline Search Field (only when expanded and not showing idle series prompt)
+                if (isExpanded && !isIdlePrompt) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -506,6 +518,30 @@ fun ResourceStreamsBox(
                             }
                         }
 
+                        isIdlePrompt -> {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 22.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Layers,
+                                    contentDescription = null,
+                                    tint = PlayerDesignTokens.Amber.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = idleHintMessage.orEmpty(),
+                                    color = PlayerDesignTokens.TextSecondary,
+                                    fontSize = PlayerDesignTokens.BodyFontSize,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+
                         !isLoading && displayedStreams.isEmpty() && failedSources.isEmpty() -> {
                             Column(
                                 modifier = Modifier
@@ -630,6 +666,7 @@ fun ResourceStreamsBox(
                     }
 
                     // Sticky Footer: "Retry failed (n)" + "Auto-pick best"
+                    if (!isIdlePrompt) {
                     HorizontalDivider(color = PlayerDesignTokens.Border, thickness = 1.dp)
                     Row(
                         modifier = Modifier
@@ -719,6 +756,7 @@ fun ResourceStreamsBox(
                                 )
                             }
                         }
+                    }
                     }
                 }
             }

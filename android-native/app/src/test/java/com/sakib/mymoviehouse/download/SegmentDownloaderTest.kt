@@ -464,4 +464,130 @@ class SegmentDownloaderTest {
         assertEquals(DownloadStatus.FAILED, stored?.status)
         assertTrue(stored?.errorMessage?.contains("HTML", ignoreCase = true) == true)
     }
+
+    @Test
+    fun testEtagMismatchOnResumeResetsPartialDownload() = runBlocking {
+        val newPayload = "Fresh remote payload v2 after ETag rotation"
+        val newBytes = newPayload.toByteArray(Charsets.UTF_8)
+        val part = File(tempDir, "etag_changed.mp4.part")
+        val target = File(tempDir, "etag_changed.mp4")
+
+        // Pre-existing stale bytes from old ETag "v1"
+        part.writeBytes("STALE_V1".toByteArray(Charsets.UTF_8))
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.method == "HEAD") {
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Accept-Ranges", "bytes")
+                        .setHeader("ETag", "\"v2\"")
+                        .setHeader("Content-Length", newBytes.size.toLong())
+                }
+                val range = request.getHeader("Range")
+                if (range != null && range.startsWith("bytes=")) {
+                    val parts = range.removePrefix("bytes=").split("-")
+                    val start = parts[0].toInt()
+                    val end = (parts.getOrNull(1)?.toIntOrNull() ?: (newBytes.size - 1))
+                        .coerceAtMost(newBytes.size - 1)
+                    val chunk = newBytes.sliceArray(start..end)
+                    return MockResponse()
+                        .setResponseCode(206)
+                        .setHeader("ETag", "\"v2\"")
+                        .setHeader("Content-Range", "bytes $start-$end/${newBytes.size}")
+                        .setBody(okio.Buffer().write(chunk))
+                }
+                return MockResponse().setResponseCode(200).setBody(newPayload)
+            }
+        }
+
+        val item = DownloadItemEntity(
+            id = "test-item-etag-reset",
+            title = "ETag Rotation Video",
+            type = "movie",
+            streamUrl = server.url("/etag.mp4").toString(),
+            originalUrl = server.url("/etag.mp4").toString(),
+            quality = "1080p",
+            language = "en",
+            etag = "\"v1\"",
+            targetFilePath = target.absolutePath,
+            partFilePath = part.absolutePath,
+            totalBytes = newBytes.size.toLong(),
+            downloadedBytes = 8L,
+        )
+        fakeDao.insertOrUpdateDownload(item)
+        fakeDao.insertSegments(
+            listOf(
+                DownloadSegmentEntity(
+                    segmentId = 99L,
+                    downloadId = item.id,
+                    segmentIndex = 0,
+                    startByte = 0L,
+                    endByte = newBytes.size - 1L,
+                    currentDownloadedBytes = 8L,
+                    isCompleted = false,
+                )
+            )
+        )
+
+        val downloader = SegmentDownloader(fakeDao)
+        val success = downloader.download(item, maxConnections = 2)
+
+        assertTrue(success)
+        assertTrue(target.exists())
+        assertEquals(newPayload, target.readText())
+    }
+
+    @Test
+    fun testLegacySingleConnectionEngineOverridesRange() = runBlocking {
+        val payload = "Legacy single GET payload even though server advertises Accept-Ranges"
+        val len = payload.toByteArray(Charsets.UTF_8).size.toLong()
+        var sawRangeGet = false
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.method == "HEAD") {
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Accept-Ranges", "bytes")
+                        .setHeader("Content-Length", len)
+                }
+                if (request.getHeader("Range") != null) {
+                    sawRangeGet = true
+                }
+                return MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Length", len)
+                    .setBody(payload)
+            }
+        }
+
+        val target = File(tempDir, "legacy_single.mp4")
+        val part = File(tempDir, "legacy_single.mp4.part")
+        val item = DownloadItemEntity(
+            id = "test-item-legacy-single",
+            title = "Legacy Engine Video",
+            type = "movie",
+            streamUrl = server.url("/legacy.mp4").toString(),
+            originalUrl = server.url("/legacy.mp4").toString(),
+            quality = "1080p",
+            language = "en",
+            targetFilePath = target.absolutePath,
+            partFilePath = part.absolutePath,
+            totalBytes = len,
+        )
+        fakeDao.insertOrUpdateDownload(item)
+
+        val downloader = SegmentDownloader(fakeDao)
+        val success = downloader.download(
+            item = item,
+            maxConnections = 8,
+            useLegacySingleEngine = true,
+        )
+
+        assertTrue(success)
+        assertFalse("Legacy single-connection mode must issue plain GET without Range header", sawRangeGet)
+        assertEquals(payload, target.readText())
+    }
 }
+

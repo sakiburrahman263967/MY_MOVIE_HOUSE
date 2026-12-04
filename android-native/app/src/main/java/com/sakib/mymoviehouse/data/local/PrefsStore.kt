@@ -52,6 +52,10 @@ object PrefsStore {
     private const val KEY_DL_STALL_TIMEOUT = "dl_stall_timeout_sec"
     private const val KEY_DL_RETRY_COUNT = "dl_retry_count"
     private const val KEY_DL_STORAGE_LOCATION = "dl_storage_location"
+    private const val KEY_DL_USE_LEGACY_ENGINE = "dl_use_legacy_engine"
+    private const val KEY_DL_MULTI_NETWORK = "dl_multi_network_boost"
+    private const val KEY_DL_WIFI_ONLY_HOSTS = "dl_wifi_only_hosts_json"
+    private const val KEY_DEV_TRAILER_DEBUG = "dev_trailer_debug"
 
     private val gson = Gson()
     private var prefs: SharedPreferences? = null
@@ -120,6 +124,18 @@ object PrefsStore {
     private val _downloadStorageLocation = MutableStateFlow("")
     val downloadStorageLocation: StateFlow<String> = _downloadStorageLocation.asStateFlow()
 
+    private val _downloadUseLegacyEngine = MutableStateFlow(false)
+    val downloadUseLegacyEngine: StateFlow<Boolean> = _downloadUseLegacyEngine.asStateFlow()
+
+    private val _downloadMultiNetworkBoost = MutableStateFlow(false)
+    val downloadMultiNetworkBoost: StateFlow<Boolean> = _downloadMultiNetworkBoost.asStateFlow()
+
+    private val _downloadWifiOnlyHosts = MutableStateFlow<Set<String>>(emptySet())
+    val downloadWifiOnlyHosts: StateFlow<Set<String>> = _downloadWifiOnlyHosts.asStateFlow()
+
+    private val _trailerDebugEnabled = MutableStateFlow(false)
+    val trailerDebugEnabled: StateFlow<Boolean> = _trailerDebugEnabled.asStateFlow()
+
 
     fun init(context: Context) {
         if (prefs != null) return
@@ -138,7 +154,7 @@ object PrefsStore {
 
         _downloadQuality.value = sp.getString(KEY_DL_QUALITY, "1080p") ?: "1080p"
         _downloadAudio.value = sp.getString(KEY_DL_AUDIO, "Both") ?: "Both"
-        _downloadConnections.value = sp.getInt(KEY_DL_CONNS, 8)
+        _downloadConnections.value = sp.getInt(KEY_DL_CONNS, 8).coerceIn(1, 16)
         _downloadSimultaneous.value = sp.getInt(KEY_DL_SIMULTANEOUS, 2)
         _downloadGlobalCap.value = sp.getInt(KEY_DL_GLOBAL_CAP, 32)
         _downloadHostCap.value = sp.getInt(KEY_DL_HOST_CAP, 8)
@@ -149,6 +165,10 @@ object PrefsStore {
         _downloadStallTimeout.value = sp.getInt(KEY_DL_STALL_TIMEOUT, 20)
         _downloadRetryCount.value = sp.getInt(KEY_DL_RETRY_COUNT, 5)
         _downloadStorageLocation.value = sp.getString(KEY_DL_STORAGE_LOCATION, "") ?: ""
+        _downloadUseLegacyEngine.value = sp.getBoolean(KEY_DL_USE_LEGACY_ENGINE, false)
+        _downloadMultiNetworkBoost.value = sp.getBoolean(KEY_DL_MULTI_NETWORK, false)
+        _downloadWifiOnlyHosts.value = loadWifiOnlyHosts(sp)
+        _trailerDebugEnabled.value = sp.getBoolean(KEY_DEV_TRAILER_DEBUG, false)
 
         LocalSourcesStore.init(context.applicationContext)
     }
@@ -165,7 +185,7 @@ object PrefsStore {
     }
 
     fun setDownloadConnections(conns: Int) {
-        val clamped = conns.coerceIn(1, 32)
+        val clamped = conns.coerceIn(1, 16)
         _downloadConnections.value = clamped
         prefs?.edit()?.putInt(KEY_DL_CONNS, clamped)?.apply()
     }
@@ -223,6 +243,57 @@ object PrefsStore {
     fun setDownloadStorageLocation(path: String) {
         _downloadStorageLocation.value = path
         prefs?.edit()?.putString(KEY_DL_STORAGE_LOCATION, path)?.apply()
+    }
+
+    fun setDownloadUseLegacyEngine(useLegacy: Boolean) {
+        _downloadUseLegacyEngine.value = useLegacy
+        prefs?.edit()?.putBoolean(KEY_DL_USE_LEGACY_ENGINE, useLegacy)?.apply()
+    }
+
+    fun setDownloadMultiNetworkBoost(enabled: Boolean) {
+        _downloadMultiNetworkBoost.value = enabled
+        prefs?.edit()?.putBoolean(KEY_DL_MULTI_NETWORK, enabled)?.apply()
+    }
+
+    fun normalizeHostKey(urlOrHost: String): String {
+        val raw = urlOrHost.trim()
+        if (raw.isBlank()) return ""
+        val extracted = if (raw.contains("://")) {
+            runCatching { java.net.URI(raw).host }.getOrNull().orEmpty()
+        } else {
+            val cleanAuthority = raw.substringBefore('/').substringBefore('?').substringBefore('#')
+            if (cleanAuthority.startsWith("[")) {
+                cleanAuthority.substringBefore("]")
+            } else {
+                cleanAuthority.substringBefore(':')
+            }
+        }
+        return extracted.trim().trimStart('[').trimEnd(']').lowercase()
+    }
+
+    fun isHostMarkedWifiOnly(urlOrHost: String): Boolean {
+        val key = normalizeHostKey(urlOrHost)
+        return key.isNotBlank() && _downloadWifiOnlyHosts.value.contains(key)
+    }
+
+    fun setHostWifiOnly(urlOrHost: String, wifiOnly: Boolean) {
+        val key = normalizeHostKey(urlOrHost)
+        if (key.isBlank()) return
+        val updated = if (wifiOnly) {
+            _downloadWifiOnlyHosts.value + key
+        } else {
+            _downloadWifiOnlyHosts.value - key
+        }
+        _downloadWifiOnlyHosts.value = updated
+        prefs?.edit()?.putString(KEY_DL_WIFI_ONLY_HOSTS, gson.toJson(updated.toList()))?.apply()
+    }
+
+    fun toggleHostWifiOnly(urlOrHost: String): Boolean {
+        val key = normalizeHostKey(urlOrHost)
+        if (key.isBlank()) return false
+        val next = !_downloadWifiOnlyHosts.value.contains(key)
+        setHostWifiOnly(key, next)
+        return next
     }
 
 
@@ -433,6 +504,12 @@ object PrefsStore {
         prefs?.edit()?.putBoolean("trailer_sound_muted", muted)?.apply()
     }
 
+    fun isTrailerDebugEnabled(): Boolean = _trailerDebugEnabled.value
+    fun setTrailerDebugEnabled(enabled: Boolean) {
+        _trailerDebugEnabled.value = enabled
+        prefs?.edit()?.putBoolean(KEY_DEV_TRAILER_DEBUG, enabled)?.apply()
+    }
+
     // ─── Trailer Cache (24h for hits, 5m for verified empty results) ───
     fun getTrailerCache(cacheKey: String): String? {
         val sp = prefs ?: return null
@@ -495,6 +572,18 @@ object PrefsStore {
             gson.fromJson(raw, type) ?: emptyList()
         } catch (_: Exception) {
             emptyList()
+        }
+    }
+
+    private fun loadWifiOnlyHosts(sp: SharedPreferences): Set<String> {
+        val raw = sp.getString(KEY_DL_WIFI_ONLY_HOSTS, null) ?: return emptySet()
+        return try {
+            val type = object : TypeToken<List<String>>() {}.type
+            (gson.fromJson<List<String>>(raw, type) ?: emptyList())
+                .mapNotNull { normalizeHostKey(it).takeIf(String::isNotBlank) }
+                .toSet()
+        } catch (_: Exception) {
+            emptySet()
         }
     }
 }

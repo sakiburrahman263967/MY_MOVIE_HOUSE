@@ -49,6 +49,8 @@ fun YouTubeTrailerBackdrop(
     onEnded: () -> Unit,
     onFailed: () -> Unit,
     modifier: Modifier = Modifier,
+    onStatusUpdate: ((String) -> Unit)? = null,
+    onErrorCode: ((Int?, String) -> Unit)? = null,
 ) {
     if (ytId.isNullOrBlank() && directUrl.isNullOrBlank()) return
 
@@ -56,6 +58,8 @@ fun YouTubeTrailerBackdrop(
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val currentOnEnded by rememberUpdatedState(onEnded)
     val currentOnFailed by rememberUpdatedState(onFailed)
+    val currentOnStatusUpdate by rememberUpdatedState(onStatusUpdate)
+    val currentOnErrorCode by rememberUpdatedState(onErrorCode)
 
     if (!directUrl.isNullOrBlank()) {
         val exoPlayer = remember(directUrl) {
@@ -71,21 +75,33 @@ fun YouTubeTrailerBackdrop(
             AppLogger.trailer("Direct trailer state update muted=$isMuted active=$isActive host=${AppLogger.maskUrl(directUrl)}")
             exoPlayer.volume = if (isMuted) 0f else 1f
             exoPlayer.playWhenReady = isActive
+            if (exoPlayer.playbackState == Player.STATE_READY) {
+                currentOnStatusUpdate?.invoke(
+                    when {
+                        !isActive -> "paused"
+                        isMuted -> "playing/muted"
+                        else -> "playing/unmuted"
+                    }
+                )
+            }
         }
 
         DisposableEffect(exoPlayer) {
             val listener = object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_READY) {
-                        AppLogger.trailer("Direct trailer READY")
+                        AppLogger.trailer("Direct trailer READY muted=$isMuted")
+                        currentOnStatusUpdate?.invoke(if (isMuted) "playing/muted" else "playing/unmuted")
                     } else if (playbackState == Player.STATE_ENDED) {
                         AppLogger.trailer("Direct trailer ENDED")
+                        currentOnStatusUpdate?.invoke("ended")
                         currentOnEnded()
                     }
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
                     AppLogger.trailerError("Direct trailer ExoPlayer error: ${error.errorCodeName}", error)
+                    currentOnErrorCode?.invoke(error.errorCode, error.errorCodeName)
                     currentOnFailed()
                 }
             }
@@ -163,9 +179,25 @@ fun YouTubeTrailerBackdrop(
                             }
 
                             @JavascriptInterface
+                            fun onTrailerState(state: String) {
+                                AppLogger.trailer("YT state=$state ytId=$ytId")
+                                mainHandler.post { currentOnStatusUpdate?.invoke(state) }
+                            }
+
+                            @JavascriptInterface
+                            fun onTrailerErrorCode(code: Int, reason: String) {
+                                val desc = describeYouTubeError(code)
+                                AppLogger.trailer("YT errCode=$code ($desc) reason=$reason ytId=$ytId")
+                                mainHandler.post { currentOnErrorCode?.invoke(code, reason) }
+                            }
+
+                            @JavascriptInterface
                             fun onTrailerEnded() {
                                 AppLogger.trailer("YT JS onTrailerEnded ytId=$ytId")
-                                mainHandler.post { currentOnEnded() }
+                                mainHandler.post {
+                                    currentOnStatusUpdate?.invoke("ended")
+                                    currentOnEnded()
+                                }
                             }
 
                             @JavascriptInterface
@@ -185,8 +217,13 @@ fun YouTubeTrailerBackdrop(
                             error: WebResourceError?,
                         ) {
                             if (request?.isForMainFrame == true) {
-                                AppLogger.trailer("YT WebView main frame error code=${error?.errorCode} desc=${error?.description}")
-                                mainHandler.post { currentOnFailed() }
+                                val code = error?.errorCode ?: -1
+                                val desc = error?.description?.toString().orEmpty()
+                                AppLogger.trailer("YT WebView main frame error code=$code desc=$desc")
+                                mainHandler.post {
+                                    currentOnErrorCode?.invoke(code, desc)
+                                    currentOnFailed()
+                                }
                             }
                         }
                     }
@@ -227,7 +264,21 @@ fun YouTubeTrailerBackdrop(
     }
 }
 
-private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String {
+internal fun isFatalYouTubeEmbedError(code: Int): Boolean =
+    code in setOf(100, 101, 150, 152, 153)
+
+internal fun describeYouTubeError(code: Int): String = when (code) {
+    2 -> "invalid_param(2)"
+    5 -> "html5_error(5)"
+    100 -> "not_found_private(100)"
+    101 -> "embed_blocked(101)"
+    150 -> "embed_blocked(150)"
+    152 -> "embed_restricted(152)"
+    153 -> "player_config_error(153)"
+    else -> "error($code)"
+}
+
+internal fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String {
     val muteFlag = if (startMuted) 1 else 0
     val safeId = videoId.replace(Regex("[^a-zA-Z0-9_-]"), "")
     return """
@@ -251,9 +302,19 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
             var hasStartedPlaying = false;
             var cuedPlayTriggered = false;
             var fallbackUsed = false;
+            var lastErrorCode = null;
             var startMuted = $muteFlag;
             window.desiredMuted = startMuted === 1;
             window.desiredActive = true;
+
+            function reportPlayState() {
+              if (!window.TrailerBridge) return;
+              if (!window.desiredActive) {
+                window.TrailerBridge.onTrailerState('paused');
+              } else if (hasStartedPlaying) {
+                window.TrailerBridge.onTrailerState(window.desiredMuted ? 'playing/muted' : 'playing/unmuted');
+              }
+            }
 
             window.applyTrailerMute = function(muted) {
               try {
@@ -267,6 +328,7 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
                     args: []
                   }), '*');
                 }
+                reportPlayState();
               } catch (err) {}
             };
 
@@ -282,23 +344,32 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
                     args: []
                   }), '*');
                 }
+                reportPlayState();
               } catch (err) {}
             };
 
-            function triggerTrailerFailure(reason) {
+            function triggerTrailerFailure(reason, code) {
               if (window.TrailerBridge) {
+                if (typeof code === 'number') {
+                  window.TrailerBridge.onTrailerErrorCode(code, reason);
+                }
                 window.TrailerBridge.onTrailerEvent('trailerFailed:' + reason);
                 window.TrailerBridge.onTrailerError();
               }
             }
 
-            function launchFallbackEmbed(reason) {
+            function launchFallbackEmbed(reason, code) {
               if (fallbackUsed) {
-                triggerTrailerFailure(reason);
+                triggerTrailerFailure(reason, code);
                 return;
               }
               fallbackUsed = true;
-              if (window.TrailerBridge) { window.TrailerBridge.onTrailerEvent('launchFallback:' + reason); }
+              if (window.TrailerBridge) {
+                if (typeof code === 'number') {
+                  window.TrailerBridge.onTrailerErrorCode(code, reason);
+                }
+                window.TrailerBridge.onTrailerEvent('launchFallback:' + reason);
+              }
               try {
                 if (ytPlayer && typeof ytPlayer.destroy === 'function') { ytPlayer.destroy(); }
               } catch (err) {}
@@ -310,16 +381,37 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
               iframe.id = 'fallbackFrame';
               iframe.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture');
               iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
-              iframe.src = 'https://www.youtube-nocookie.com/embed/$safeId?autoplay=1&mute=' + mFlag + '&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&enablejsapi=1&origin=https%3A%2F%2Fwww.youtube-nocookie.com';
+              iframe.src = 'https://www.youtube.com/embed/$safeId?autoplay=1&mute=' + mFlag + '&controls=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&enablejsapi=1';
               var fallbackTimer = setTimeout(function() {
-                if (!hasStartedPlaying) { triggerTrailerFailure('fallbackTimeout'); }
-              }, 4000);
+                if (!hasStartedPlaying) { triggerTrailerFailure('fallbackTimeout', lastErrorCode); }
+              }, 4500);
+              var onMsg = function(ev) {
+                try {
+                  if (typeof ev.data !== 'string') return;
+                  var payload = JSON.parse(ev.data);
+                  if (payload && payload.info && typeof payload.info.playerState === 'number') {
+                    var st = payload.info.playerState;
+                    if (st === 1 || st === 3) {
+                      hasStartedPlaying = true;
+                      clearTimeout(fallbackTimer);
+                      if (playbackWatchdog) { clearTimeout(playbackWatchdog); playbackWatchdog = null; }
+                      reportPlayState();
+                    } else if (st === 0 && window.TrailerBridge) {
+                      window.TrailerBridge.onTrailerEnded();
+                    }
+                  }
+                } catch (err) {}
+              };
+              window.addEventListener('message', onMsg);
               iframe.onload = function() {
                 if (window.TrailerBridge) { window.TrailerBridge.onTrailerEvent('fallbackLoaded'); }
+                try {
+                  iframe.contentWindow.postMessage(JSON.stringify({ event: 'listening' }), '*');
+                } catch (err) {}
               };
               iframe.onerror = function() {
                 clearTimeout(fallbackTimer);
-                triggerTrailerFailure('fallbackIframeError');
+                triggerTrailerFailure('fallbackIframeError', lastErrorCode);
               };
               fallbackIframe = iframe;
               document.body.appendChild(iframe);
@@ -327,15 +419,15 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
 
             var readyTimer = setTimeout(function() {
               if (!isPlayerReady && !fallbackUsed) {
-                launchFallbackEmbed('readyTimeout');
+                launchFallbackEmbed('readyTimeout', null);
               }
             }, 4500);
 
             var playbackWatchdog = setTimeout(function() {
               if (!hasStartedPlaying) {
-                triggerTrailerFailure('playbackWatchdog');
+                triggerTrailerFailure('playbackWatchdog', lastErrorCode);
               }
-            }, 6000);
+            }, 6500);
 
             function onYouTubeIframeAPIReady() {
               if (window.TrailerBridge) { window.TrailerBridge.onTrailerEvent('apiReady'); }
@@ -367,9 +459,16 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
                   },
                   onStateChange: function(e) {
                     if (window.TrailerBridge) { window.TrailerBridge.onTrailerEvent('state=' + e.data); }
-                    if (e.data === 1 || e.data === 3) {
+                    if (e.data === 1) {
                       hasStartedPlaying = true;
                       if (playbackWatchdog) { clearTimeout(playbackWatchdog); playbackWatchdog = null; }
+                      reportPlayState();
+                    } else if (e.data === 3) {
+                      hasStartedPlaying = true;
+                      if (playbackWatchdog) { clearTimeout(playbackWatchdog); playbackWatchdog = null; }
+                      if (window.TrailerBridge) { window.TrailerBridge.onTrailerState('buffering'); }
+                    } else if (e.data === 2) {
+                      if (window.TrailerBridge) { window.TrailerBridge.onTrailerState('paused'); }
                     }
                     if (e.data === 5 && !cuedPlayTriggered && window.desiredActive) {
                       cuedPlayTriggered = true;
@@ -382,13 +481,19 @@ private fun buildYouTubeEmbedHtml(videoId: String, startMuted: Boolean): String 
                   onError: function(e) {
                     if (readyTimer) { clearTimeout(readyTimer); readyTimer = null; }
                     if (playbackWatchdog) { clearTimeout(playbackWatchdog); playbackWatchdog = null; }
-                    var code = e && e.data;
-                    if (window.TrailerBridge) { window.TrailerBridge.onTrailerEvent('error=' + code); }
-                    // Error 100 = video deleted/private, 101/150 = owner does not allow embedding ("Video unavailable")
+                    var code = (e && typeof e.data === 'number') ? e.data : -1;
+                    lastErrorCode = code;
+                    if (window.TrailerBridge) {
+                      window.TrailerBridge.onTrailerEvent('error=' + code);
+                      window.TrailerBridge.onTrailerErrorCode(code, 'yt_onError');
+                    }
+                    // 100=not found/private, 101/150/152=embed blocked, 153=config/referrer restricted, 2=invalid param, 5=HTML5
                     if (code === 100 || code === 101 || code === 150) {
-                      triggerTrailerFailure('embedBlocked_' + code);
+                      triggerTrailerFailure('embedBlocked_' + code, code);
+                    } else if (code === 152 || code === 153 || code === 5 || code === 2) {
+                      launchFallbackEmbed('ytErr_' + code, code);
                     } else {
-                      launchFallbackEmbed('ytErr_' + code);
+                      launchFallbackEmbed('ytErr_' + code, code);
                     }
                   }
                 }

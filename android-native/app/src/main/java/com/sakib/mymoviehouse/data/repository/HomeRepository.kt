@@ -53,7 +53,7 @@ import kotlinx.coroutines.withTimeout
  * BDIX + IBCCT scrapers, CloudStream (.cs3 DexClassLoader + direct site scrapers + 127.0.0.1:8080),
  * and IPTV (M3U URL / Raw / File + Xtream).
  */
-class HomeRepository {
+open class HomeRepository {
 
     private val tmdbClient = TmdbClient()
     private val ftpScanner = FtpDirectoryScanner()
@@ -315,7 +315,7 @@ class HomeRepository {
             .distinctBy { it.imdbId ?: it.id.ifBlank { "${it.type}:${it.displayTitle}" } }
     }
 
-    suspend fun fetchMeta(type: String, id: String): Meta {
+    open suspend fun fetchMeta(type: String, id: String): Meta {
         if (DirectSiteScrapers.isCustomScrapedId(id)) {
             DirectSiteScrapers.getCustomMeta(id)?.let { return it }
         }
@@ -406,14 +406,14 @@ class HomeRepository {
 
     private fun normalizeMetaSeasons(meta: Meta): Meta = normalizeMetaSeasonsModel(meta)
 
-    suspend fun fetchSimilar(type: String, id: String): List<Meta> {
+    open suspend fun fetchSimilar(type: String, id: String): List<Meta> {
         if (DirectSiteScrapers.isCustomScrapedId(id) || id.startsWith("mb:") || id.startsWith("dr:") || PrefsStore.getTmdbApiKey().isBlank()) {
             return emptyList()
         }
         return tmdbClient.fetchSimilar(type, id)
     }
 
-    suspend fun fetchTmdbTrailerFallback(
+    open suspend fun fetchTmdbTrailerFallback(
         type: String,
         id: String,
         title: String?,
@@ -425,18 +425,18 @@ class HomeRepository {
         return tmdbClient.fetchTrailerYouTubeKey(type, id, title, year)
     }
 
-    suspend fun fetchAzNudeDetail(id: String): AzNudePageDetail? =
+    open suspend fun fetchAzNudeDetail(id: String): AzNudePageDetail? =
         DirectSiteScrapers.scrapeAzNudeDetail(id)
 
-    suspend fun resolveAzNudeClipStreams(clipPageUrl: String): List<Stream> =
+    open suspend fun resolveAzNudeClipStreams(clipPageUrl: String): List<Stream> =
         DirectSiteScrapers.getCustomStreams(DirectSiteScrapers.encodeAzNudeId(clipPageUrl))
             .filter { StreamUrlResolver.isValidPlayableStream(it) }
 
-    suspend fun fetchPersonCredits(nameOrId: String): PersonCreditsResponse =
+    open suspend fun fetchPersonCredits(nameOrId: String): PersonCreditsResponse =
         if (PrefsStore.getTmdbApiKey().isNotBlank()) tmdbClient.fetchPersonCredits(nameOrId)
         else PersonCreditsResponse()
 
-    suspend fun fetchSeasonEpisodes(id: String, seasonNumber: Int, imdbId: String? = null): List<Episode> {
+    open suspend fun fetchSeasonEpisodes(id: String, seasonNumber: Int, imdbId: String? = null): List<Episode> {
         val baseId = when {
             id.startsWith("tt", ignoreCase = true) -> id.substringBefore(":")
             id.count { it == ':' } >= 2 -> id.split(":").take(2).joinToString(":")
@@ -527,7 +527,7 @@ class HomeRepository {
         return emptyList()
     }
 
-    suspend fun fetchSubtitles(
+    open suspend fun fetchSubtitles(
         type: String,
         id: String,
         meta: Meta? = null,
@@ -551,7 +551,7 @@ class HomeRepository {
         }.getOrDefault(emptyList())
     }
 
-    suspend fun fetchStreams(type: String, id: String, meta: Meta? = null): List<Stream> =
+    open suspend fun fetchStreams(type: String, id: String, meta: Meta? = null): List<Stream> =
         fetchStreamsStreaming(type, id, meta, onStreamsBatch = null, onAddonStatus = {})
 
     /**
@@ -563,7 +563,7 @@ class HomeRepository {
      * 5. Loaded CloudStream `.cs3` plugins (`DexClassLoader`)
      * 6. All enabled Stremio / Nuvio Addons
      */
-    suspend fun fetchStreamsStreaming(
+    open suspend fun fetchStreamsStreaming(
         type: String,
         id: String,
         meta: Meta? = null,
@@ -597,8 +597,11 @@ class HomeRepository {
         val resolvedMeta = meta ?: runCatching { fetchMeta(type, baseId) }.getOrNull()
         val imdbBase = resolvedMeta?.imdbId?.takeIf { it.startsWith("tt") }
             ?: baseId.takeIf { it.startsWith("tt") }
+        val isExplicitMetaVideoId = resolvedMeta?.safeVideos?.any { !it.id.isNullOrBlank() && it.id == id } == true
         val stremioTargetId = when {
-            imdbBase != null && isSeries -> "$imdbBase:${if (season > 0) season else 1}:${if (episode > 0) episode else 1}"
+            isSeries && isExplicitMetaVideoId -> id
+            isSeries && id.startsWith("tt", ignoreCase = true) && id.count { it == ':' } >= 2 -> id
+            imdbBase != null && isSeries -> "$imdbBase:${season.coerceAtLeast(0)}:${episode.coerceAtLeast(1)}"
             imdbBase != null -> imdbBase
             else -> id
         }
@@ -765,7 +768,7 @@ class HomeRepository {
         merged
     }
 
-    suspend fun retrySingleStreamSource(
+    open suspend fun retrySingleStreamSource(
         sourceId: String,
         type: String,
         id: String,
@@ -787,8 +790,11 @@ class HomeRepository {
 
         val resolvedMeta = meta ?: runCatching { fetchMeta(type, baseId) }.getOrNull()
         val imdbBase = resolvedMeta?.imdbId?.takeIf { it.startsWith("tt") } ?: baseId.takeIf { it.startsWith("tt") }
+        val isExplicitMetaVideoId = resolvedMeta?.safeVideos?.any { !it.id.isNullOrBlank() && it.id == id } == true
         val stremioTargetId = when {
-            imdbBase != null && isSeries -> "$imdbBase:${if (season > 0) season else 1}:${if (episode > 0) episode else 1}"
+            isSeries && isExplicitMetaVideoId -> id
+            isSeries && id.startsWith("tt", ignoreCase = true) && id.count { it == ':' } >= 2 -> id
+            imdbBase != null && isSeries -> "$imdbBase:${season.coerceAtLeast(0)}:${episode.coerceAtLeast(1)}"
             imdbBase != null -> imdbBase
             else -> id
         }

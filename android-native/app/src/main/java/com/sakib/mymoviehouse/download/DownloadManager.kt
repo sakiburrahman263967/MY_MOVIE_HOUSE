@@ -32,12 +32,21 @@ data class DeviceStorageInfo(
     val usedByDownloadsBytes: Long,
 )
 
+data class NetworkSpeedStats(
+    val wifiSpeedBps: Long = 0L,
+    val cellularSpeedBps: Long = 0L,
+    val fallbackWifiOnly: Boolean = false,
+)
+
 object DownloadManager {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     private val _speedMap = MutableStateFlow<Map<String, Long>>(emptyMap())
     val speedMap: StateFlow<Map<String, Long>> = _speedMap.asStateFlow()
+
+    private val _networkSpeedMap = MutableStateFlow<Map<String, NetworkSpeedStats>>(emptyMap())
+    val networkSpeedMap: StateFlow<Map<String, NetworkSpeedStats>> = _networkSpeedMap.asStateFlow()
 
     private val _connectionsMap = MutableStateFlow<Map<String, Int>>(emptyMap())
     val connectionsMap: StateFlow<Map<String, Int>> = _connectionsMap.asStateFlow()
@@ -60,10 +69,25 @@ object DownloadManager {
         return target
     }
 
-    fun updateProgress(itemId: String, speedBps: Long, activeConns: Int) {
+    fun updateProgress(
+        itemId: String,
+        speedBps: Long,
+        activeConns: Int,
+        wifiSpeedBps: Long = 0L,
+        cellularSpeedBps: Long = 0L,
+        fallbackWifiOnly: Boolean = false,
+    ) {
         val currentSpeed = _speedMap.value.toMutableMap()
         currentSpeed[itemId] = speedBps
         _speedMap.value = currentSpeed
+
+        val currentNetSpeed = _networkSpeedMap.value.toMutableMap()
+        currentNetSpeed[itemId] = NetworkSpeedStats(
+            wifiSpeedBps = wifiSpeedBps,
+            cellularSpeedBps = cellularSpeedBps,
+            fallbackWifiOnly = fallbackWifiOnly,
+        )
+        _networkSpeedMap.value = currentNetSpeed
 
         val currentConns = _connectionsMap.value.toMutableMap()
         currentConns[itemId] = activeConns
@@ -74,6 +98,10 @@ object DownloadManager {
         val currentSpeed = _speedMap.value.toMutableMap()
         currentSpeed.remove(itemId)
         _speedMap.value = currentSpeed
+
+        val currentNetSpeed = _networkSpeedMap.value.toMutableMap()
+        currentNetSpeed.remove(itemId)
+        _networkSpeedMap.value = currentNetSpeed
 
         val currentConns = _connectionsMap.value.toMutableMap()
         currentConns.remove(itemId)
@@ -183,6 +211,7 @@ object DownloadManager {
             val dao = DownloadDatabase.getInstance(context).downloadDao()
             val all = dao.getDownloadById("") // placeholder
             _speedMap.value = emptyMap()
+            _networkSpeedMap.value = emptyMap()
             _connectionsMap.value = emptyMap()
             DownloadService.pauseAll(context)
         }

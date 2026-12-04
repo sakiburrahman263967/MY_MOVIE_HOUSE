@@ -9,6 +9,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -22,9 +24,14 @@ import com.sakib.mymoviehouse.util.AppLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -174,52 +181,137 @@ class DownloadService : Service() {
         }
     }
 
+    private fun checkNetworkPolicyError(): String? {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
+        val net = cm.activeNetwork ?: return "No active network connection"
+        val caps = cm.getNetworkCapabilities(net) ?: return "Network unavailable"
+        val hasWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        val hasCell = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+        if (PrefsStore.downloadWifiOnly.value && !hasWifi) {
+            return "Waiting for Wi-Fi (Wi-Fi Only is enabled in Settings)"
+        }
+        if (!PrefsStore.downloadAllowMobile.value && hasCell && !hasWifi) {
+            return "Mobile data downloads disabled in Settings"
+        }
+        return null
+    }
+
     private suspend fun processDownloadQueue() {
         val database = DownloadDatabase.getInstance(applicationContext)
         val dao = database.downloadDao()
+        val dequeueMutex = Mutex()
+        var networkSession: BoundNetworkSession? = null
 
         try {
+            val policyError = checkNetworkPolicyError()
+            if (policyError != null) {
+                AppLogger.dlWarn("DownloadService paused queue due to policy: $policyError")
+                val pending = dao.getNextQueuedDownload()
+                if (pending != null) {
+                    dao.updateFailed(pending.id, policyError)
+                }
+                return
+            }
+
+            val multiBoost = PrefsStore.downloadMultiNetworkBoost.value &&
+                !PrefsStore.downloadWifiOnly.value &&
+                PrefsStore.downloadAllowMobile.value
+            val stallTimeoutSec = PrefsStore.downloadStallTimeout.value.coerceIn(5, 120)
+            if (multiBoost) {
+                networkSession = NetworkBinder.acquireSession(
+                    context = applicationContext,
+                    enableCellularBoost = true,
+                    readTimeoutSec = stallTimeoutSec.toLong(),
+                )
+            }
+            val boundClients = networkSession?.clients.orEmpty()
+            val maxConcurrentItems = PrefsStore.downloadSimultaneous.value.coerceIn(1, 5)
+
             while (true) {
                 rescanRequested.set(false)
-                val nextItem = dao.getNextQueuedDownload()
-                if (nextItem == null) {
+                val firstPeek = dao.getNextQueuedDownload()
+                if (firstPeek == null) {
                     if (rescanRequested.get()) continue
                     AppLogger.dl("DownloadService queue empty, finishing loop")
                     break
                 }
 
-                AppLogger.dl("DownloadService dequeued id=${nextItem.id} title=${nextItem.title}")
-                val downloader = SegmentDownloader(dao)
-                activeDownloaders[nextItem.id] = downloader
+                coroutineScope {
+                    val slots = (0 until maxConcurrentItems).map {
+                        async(Dispatchers.IO) {
+                            while (true) {
+                                val nextItem = dequeueMutex.withLock {
+                                    dao.getNextQueuedDownload()?.also {
+                                        dao.updateStatus(it.id, DownloadStatus.PROBING)
+                                    }
+                                } ?: break
 
-                val connections = if (nextItem.connectionCount in 1..32) {
-                    nextItem.connectionCount
-                } else {
-                    PrefsStore.downloadConnections.value
+                                val netPolicyErr = checkNetworkPolicyError()
+                                if (netPolicyErr != null) {
+                                    dao.updateFailed(nextItem.id, netPolicyErr)
+                                    break
+                                }
+
+                                AppLogger.dl("DownloadService dequeued id=${nextItem.id} title=${nextItem.title}")
+                                val downloader = SegmentDownloader(dao)
+                                activeDownloaders[nextItem.id] = downloader
+
+                                val connections = if (nextItem.connectionCount in 1..16) {
+                                    nextItem.connectionCount
+                                } else {
+                                    PrefsStore.downloadConnections.value.coerceIn(1, 16)
+                                }
+
+                                @Volatile var latestWifiBps = 0L
+                                @Volatile var latestCellBps = 0L
+                                @Volatile var latestFallbackWifi = false
+
+                                val success = try {
+                                    downloader.download(
+                                        item = nextItem,
+                                        maxConnections = connections,
+                                        onProgress = { downloaded, total, speedBps ->
+                                            DownloadManager.updateProgress(
+                                                itemId = nextItem.id,
+                                                speedBps = speedBps,
+                                                activeConns = connections,
+                                                wifiSpeedBps = latestWifiBps,
+                                                cellularSpeedBps = latestCellBps,
+                                                fallbackWifiOnly = latestFallbackWifi,
+                                            )
+                                            val progressPct = if (total > 0) ((downloaded * 100) / total).coerceIn(0, 100).toInt() else 0
+                                            updateProgressNotification(nextItem.title, progressPct, downloaded, speedBps)
+                                        },
+                                        maxRetries = PrefsStore.downloadRetryCount.value,
+                                        stallTimeoutMs = PrefsStore.downloadStallTimeout.value * 1000L,
+                                        speedLimitKbps = PrefsStore.downloadSpeedLimitKbps.value,
+                                        useLegacySingleEngine = PrefsStore.downloadUseLegacyEngine.value,
+                                        boundClients = boundClients,
+                                        onNetworkSpeed = { wifiBps, cellBps, fallbackWifi ->
+                                            latestWifiBps = wifiBps
+                                            latestCellBps = cellBps
+                                            latestFallbackWifi = fallbackWifi
+                                        },
+                                    )
+                                } catch (e: Exception) {
+                                    val reason = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                                    AppLogger.dlError("DownloadService item failed id=${nextItem.id}: $reason", e)
+                                    runCatching { dao.updateFailed(nextItem.id, reason) }
+                                    false
+                                }
+
+                                AppLogger.dl("DownloadService finished id=${nextItem.id} success=$success")
+                                DownloadManager.clearProgress(nextItem.id)
+                                activeDownloaders.remove(nextItem.id)
+                            }
+                        }
+                    }
+                    slots.awaitAll()
                 }
-
-                val success = try {
-                    downloader.download(
-                        item = nextItem,
-                        maxConnections = connections,
-                        onProgress = { downloaded, total, speedBps ->
-                            DownloadManager.updateProgress(nextItem.id, speedBps, connections)
-                            val progressPct = if (total > 0) ((downloaded * 100) / total).coerceIn(0, 100).toInt() else 0
-                            updateProgressNotification(nextItem.title, progressPct, downloaded, speedBps)
-                        },
-                    )
-                } catch (e: Exception) {
-                    val reason = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
-                    AppLogger.dlError("DownloadService item failed id=${nextItem.id}: $reason", e)
-                    runCatching { dao.updateFailed(nextItem.id, reason) }
-                    false
-                }
-
-                AppLogger.dl("DownloadService finished id=${nextItem.id} success=$success")
-                DownloadManager.clearProgress(nextItem.id)
-                activeDownloaders.remove(nextItem.id)
             }
         } finally {
+            runCatching { networkSession?.release() }
             isQueueProcessing.set(false)
             if (rescanRequested.get()) {
                 triggerQueue()

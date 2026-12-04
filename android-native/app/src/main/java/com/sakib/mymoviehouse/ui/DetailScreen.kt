@@ -1,7 +1,9 @@
 package com.sakib.mymoviehouse.ui
 
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
@@ -59,6 +62,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import com.sakib.mymoviehouse.data.local.PrefsStore
+import com.sakib.mymoviehouse.download.DeviceStorageInfo
 import com.sakib.mymoviehouse.download.DownloadEngine
 import com.sakib.mymoviehouse.download.DownloadManager
 import com.sakib.mymoviehouse.ui.PlayerDesignTokens
@@ -70,6 +74,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,6 +84,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -113,6 +119,7 @@ import com.sakib.mymoviehouse.ui.theme.GlassColors
 import com.sakib.mymoviehouse.ui.theme.GlassPillButton
 import com.sakib.mymoviehouse.ui.theme.PillShape
 import com.sakib.mymoviehouse.viewmodel.DetailViewModel
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -134,6 +141,7 @@ fun DetailScreen(
     ) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val trailerDebugEnabled by viewModel.trailerDebugEnabled.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val isAzNudeItem = id.startsWith("cs:aznude:")
@@ -168,9 +176,22 @@ fun DetailScreen(
     }
 
     val meta = state.meta ?: initialPreview
+    val isSeriesContent = meta?.type.equals("series", true) ||
+        meta?.type.equals("tv", true) ||
+        type.equals("series", true) ||
+        type.equals("tv", true)
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    val seasonsItemIndex = 1 +
+        (if (trailerDebugEnabled && !isAzNudeItem) 1 else 0) +
+        (if (state.isMetaLoading && meta == null) 1 else 0) +
+        (if (!state.metaError.isNullOrBlank()) 1 else 0) +
+        1 + // metadata_card
+        (if (meta != null && meta.safeCast.isNotEmpty()) 1 else 0)
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .navigationBarsPadding(),
@@ -211,6 +232,8 @@ fun DetailScreen(
                             onEnded = { viewModel.onTrailerEnded() },
                             onFailed = { viewModel.onTrailerError() },
                             modifier = Modifier.fillMaxSize(),
+                            onStatusUpdate = { status -> viewModel.onTrailerStatusUpdate(status) },
+                            onErrorCode = { code, reason -> viewModel.onTrailerErrorCode(code, reason) },
                         )
                     }
 
@@ -377,7 +400,10 @@ fun DetailScreen(
                                 fontWeight = FontWeight.SemiBold,
                             )
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 val quickPlayStream = state.streams.firstOrNull { it.isPlayable && it.playableUrl == state.selectedStreamUrl }
                                     ?: state.streams.firstOrNull { it.isPlayable }
                                 if (quickPlayStream != null) {
@@ -397,9 +423,26 @@ fun DetailScreen(
                                             Text("Play Now", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
+                                } else if (isSeriesContent) {
+                                    AccentPillButton(
+                                        onClick = {
+                                            coroutineScope.launch {
+                                                listState.animateScrollToItem(seasonsItemIndex)
+                                            }
+                                        }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                            Text("Select Episode", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
                                 }
 
-                                if (meta?.type == "series" || meta?.type == "tv") {
+                                if (isSeriesContent) {
                                     GlassPillButton(onClick = { showSeasonBatchDownloadSheet = true }) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
@@ -422,10 +465,62 @@ fun DetailScreen(
                                         }
                                     }
                                 }
+
+                                val extTrailerUrl = state.trailerFallbackUrl
+                                if (!isAzNudeItem && !state.isTrailerPlaying && !extTrailerUrl.isNullOrBlank()) {
+                                    GlassPillButton(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, Uri.parse(extTrailerUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                )
+                                            }
+                                        }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Icon(Icons.Filled.Movie, null, tint = GlassColors.AccentCyan, modifier = Modifier.size(15.dp))
+                                            Text("Watch Trailer", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
 
+                }
+            }
+
+            if (trailerDebugEnabled && !isAzNudeItem) {
+                item(key = "trailer_debug_strip") {
+                    val errLabel = state.lastTrailerErrorCode?.let { "err=$it" } ?: state.trailerPlayerState
+                    val debugLine = buildString {
+                        append("TRAILER | manifest=${state.trailerManifestStatus}")
+                        append(" | items=${state.trailerSearchCount}")
+                        append(" | ytId=${state.trailerYtId ?: "none"}")
+                        append(" | stream=${state.trailerStreamResult}")
+                        append(" | player=${if (state.isTrailerPlaying) state.trailerPlayerState else errLabel}")
+                    }
+                    GlassCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = 10.dp,
+                        borderColor = GlassColors.AccentCyan.copy(alpha = 0.45f),
+                    ) {
+                        Text(
+                            text = debugLine,
+                            color = GlassColors.AccentCyan,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
@@ -569,13 +664,15 @@ fun DetailScreen(
                 }
             }
 
-            // Series Seasons & Episodes Selector (with safe season guard)
-            if (meta?.type == "series" || meta?.type == "tv") {
-                val seasons = meta.safeSeasons
-                    .filter { it.episodeCount > 0 || !it.name.isNullOrBlank() }
-                    .ifEmpty {
-                        listOf(Season(seasonNumber = 1, name = "Season 1"))
-                    }
+            // Series Seasons & Episodes Selector (all seasons, Specials last)
+            if (isSeriesContent) {
+                val seasons = sortSeasonsSpecialsLast(
+                    (meta?.safeSeasons.orEmpty())
+                        .filter { it.episodeCount > 0 || !it.name.isNullOrBlank() || it.seasonNumber > 0 }
+                        .ifEmpty {
+                            listOf(Season(seasonNumber = 1, name = "Season 1"))
+                        }
+                )
 
                 item(key = "series_seasons") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -621,7 +718,15 @@ fun DetailScreen(
                             }
                         }
 
-                        if (state.isEpisodesLoading) {
+                        val activeSeason = state.selectedSeason
+                        if (activeSeason == null) {
+                            Text(
+                                text = "Tap a season above to view its episodes.",
+                                color = GlassColors.TextTertiary,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                            )
+                        } else if (state.isEpisodesLoading) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -648,23 +753,41 @@ fun DetailScreen(
                                             } == true,
                                         onClick = { viewModel.selectEpisode(ep) },
                                         onDownload = {
-                                            val bestStream = DownloadEngine.pickBestSource(state.streams, PrefsStore.downloadQuality.value, PrefsStore.downloadAudio.value)
-                                                ?: state.streams.firstOrNull { it.isPlayable && it.isDownloadable && !it.isEmbed }
-                                            if (bestStream != null) {
-                                                val item = DownloadManager.buildDownloadItem(
-                                                    context = context,
-                                                    stream = bestStream,
-                                                    title = meta?.displayTitle ?: "Series",
-                                                    type = "series",
-                                                    posterUrl = ep.stillPath ?: meta?.poster,
-                                                    seasonNumber = ep.seasonNumber,
-                                                    episodeNumber = ep.episodeNumber,
-                                                    episodeLabel = "S${ep.seasonNumber}E${ep.episodeNumber} ${ep.name}",
-                                                )
-                                                DownloadManager.enqueueDownload(context, item)
+                                            val isSelectedEp = state.selectedEpisodeId == ep.id ||
+                                                state.selectedEpisodeLabel?.let { lbl ->
+                                                    val prefix = "S${ep.seasonNumber}E${ep.episodeNumber}"
+                                                    lbl == prefix || lbl.startsWith("$prefix ") || lbl.startsWith("$prefix •")
+                                                } == true
+                                            if (isSelectedEp && state.streams.isNotEmpty()) {
+                                                val bestStream = DownloadEngine.pickBestSourceDetailed(
+                                                    streams = state.streams,
+                                                    targetQuality = PrefsStore.downloadQuality.value,
+                                                    targetLanguage = PrefsStore.downloadAudio.value,
+                                                    isSeries = true,
+                                                )?.stream
+                                                    ?: state.streams.firstOrNull { it.isPlayable && it.isDownloadable && !it.isEmbed }
+                                                if (bestStream != null) {
+                                                    val item = DownloadManager.buildDownloadItem(
+                                                        context = context,
+                                                        stream = bestStream,
+                                                        title = meta?.displayTitle ?: "Series",
+                                                        type = "series",
+                                                        posterUrl = ep.stillPath ?: meta?.poster,
+                                                        seasonNumber = ep.seasonNumber,
+                                                        episodeNumber = ep.episodeNumber,
+                                                        episodeLabel = "S${ep.seasonNumber}E${ep.episodeNumber} ${ep.name}",
+                                                    )
+                                                    DownloadManager.enqueueDownload(context, item)
+                                                } else {
+                                                    showMovieDownloadSheet = true
+                                                }
                                             } else {
-                                                viewModel.selectEpisode(ep)
-                                                showMovieDownloadSheet = true
+                                                viewModel.enqueueSeasonBatchDownloads(
+                                                    context = context,
+                                                    episodes = listOf(ep),
+                                                    targetQuality = PrefsStore.downloadQuality.value,
+                                                    targetLanguage = PrefsStore.downloadAudio.value,
+                                                )
                                             }
                                         },
                                     )
@@ -680,11 +803,11 @@ fun DetailScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "No episodes loaded for Season ${state.selectedSeason}",
+                                    text = "No episodes loaded for Season $activeSeason",
                                     color = GlassColors.TextTertiary,
                                     fontSize = 12.sp,
                                 )
-                                GlassPillButton(onClick = { viewModel.selectSeason(state.selectedSeason) }) {
+                                GlassPillButton(onClick = { viewModel.selectSeason(activeSeason) }) {
                                     Text(
                                         text = "Retry",
                                         color = GlassColors.AccentHover,
@@ -826,6 +949,11 @@ fun DetailScreen(
                         onRetrySource = { sourceId -> viewModel.retryFailedSource(sourceId) },
                         onRefreshAll = { viewModel.refreshStreams() },
                         maxListHeight = 360.dp,
+                        idleHintMessage = if (isSeriesContent && state.selectedEpisodeId.isNullOrBlank()) {
+                            "Select a season, then an episode"
+                        } else {
+                            null
+                        },
                         onDownloadStream = { stream ->
                             val item = DownloadManager.buildDownloadItem(
                                 context = context,
@@ -1117,10 +1245,12 @@ fun DetailScreen(
     }
 
     if (showMovieDownloadSheet) {
+        val isSeriesSheet = meta?.type == "series" || meta?.type == "tv"
         MovieDownloadBottomSheet(
             movieTitle = meta?.displayTitle ?: "Movie",
             posterUrl = meta?.poster,
             streams = state.streams,
+            isSeries = isSeriesSheet,
             onDismiss = { showMovieDownloadSheet = false },
             onStartDownload = { chosenStream ->
                 val item = DownloadManager.buildDownloadItem(
@@ -1145,10 +1275,12 @@ fun DetailScreen(
     }
 
     if (showSeasonBatchDownloadSheet) {
-        val seasons = meta?.safeSeasons
-            ?.filter { it.episodeCount > 0 || !it.name.isNullOrBlank() }
-            ?.ifEmpty { listOf(Season(seasonNumber = 1, name = "Season 1")) }
-            ?: listOf(Season(seasonNumber = 1, name = "Season 1"))
+        val seasons = sortSeasonsSpecialsLast(
+            meta?.safeSeasons
+                ?.filter { it.episodeCount > 0 || !it.name.isNullOrBlank() || it.seasonNumber > 0 }
+                ?.ifEmpty { listOf(Season(seasonNumber = 1, name = "Season 1")) }
+                ?: listOf(Season(seasonNumber = 1, name = "Season 1"))
+        )
 
         SeasonBatchDownloadSheet(
             seriesTitle = meta?.displayTitle ?: "Series",
@@ -1156,25 +1288,15 @@ fun DetailScreen(
             currentSeason = state.selectedSeason,
             episodes = state.episodes,
             streams = state.streams,
+            onLoadSeasonEpisodes = { sNum -> viewModel.fetchEpisodesForBatchSeason(sNum) },
             onDismiss = { showSeasonBatchDownloadSheet = false },
             onStartBatchDownload = { selectedEps, q, lang ->
-                selectedEps.forEach { ep ->
-                    val bestStream = DownloadEngine.pickBestSource(state.streams, q, lang)
-                        ?: state.streams.firstOrNull { it.isPlayable && it.isDownloadable && !it.isEmbed }
-                    if (bestStream != null) {
-                        val item = DownloadManager.buildDownloadItem(
-                            context = context,
-                            stream = bestStream,
-                            title = meta?.displayTitle ?: "Series",
-                            type = "series",
-                            posterUrl = ep.stillPath ?: meta?.poster,
-                            seasonNumber = ep.seasonNumber,
-                            episodeNumber = ep.episodeNumber,
-                            episodeLabel = "S${ep.seasonNumber}E${ep.episodeNumber} ${ep.name}",
-                        )
-                        DownloadManager.enqueueDownload(context, item)
-                    }
-                }
+                viewModel.enqueueSeasonBatchDownloads(
+                    context = context,
+                    episodes = selectedEps,
+                    targetQuality = q,
+                    targetLanguage = lang,
+                )
             },
         )
     }
@@ -1356,6 +1478,13 @@ private fun EpisodeGlassCard(
     }
 }
 
+private fun sortSeasonsSpecialsLast(seasons: List<Season>): List<Season> =
+    seasons.sortedWith(
+        compareBy<Season> {
+            if (it.seasonNumber <= 0 || it.name?.contains("special", ignoreCase = true) == true) 1 else 0
+        }.thenBy { it.seasonNumber }
+    )
+
 private fun buildPlayTitle(baseTitle: String?, episodeLabel: String?): String {
     val cleanBase = baseTitle?.takeIf { it.isNotBlank() } ?: "My Movie House"
     return if (episodeLabel.isNullOrBlank()) cleanBase else "$cleanBase • $episodeLabel"
@@ -1367,18 +1496,43 @@ private fun MovieDownloadBottomSheet(
     movieTitle: String,
     posterUrl: String?,
     streams: List<com.sakib.mymoviehouse.data.remote.ResolvedStream>,
+    isSeries: Boolean = false,
     onDismiss: () -> Unit,
     onStartDownload: (com.sakib.mymoviehouse.data.remote.ResolvedStream) -> Unit,
 ) {
-    var selectedQuality by remember { mutableStateOf("1080p") }
-    var selectedLang by remember { mutableStateOf("Both") }
+    val context = LocalContext.current
+    var selectedQuality by remember { mutableStateOf(PrefsStore.downloadQuality.value.ifBlank { "1080p" }) }
+    var selectedLang by remember { mutableStateOf(PrefsStore.downloadAudio.value.ifBlank { "Both" }) }
     var manualStream by remember { mutableStateOf<com.sakib.mymoviehouse.data.remote.ResolvedStream?>(null) }
     var showAllSources by remember { mutableStateOf(false) }
+    var storageInfo by remember { mutableStateOf<DeviceStorageInfo?>(null) }
+    var probedAutoPick by remember { mutableStateOf<DownloadEngine.AutoPickResult?>(null) }
 
-    val autoPickedStream = remember(streams, selectedQuality, selectedLang) {
-        DownloadEngine.pickBestSource(streams, selectedQuality, selectedLang)
+    val immediateAutoPick = remember(streams, selectedQuality, selectedLang, isSeries) {
+        DownloadEngine.pickBestSourceDetailed(streams, selectedQuality, selectedLang, isSeries = isSeries)
     }
-    val activeStream = manualStream ?: autoPickedStream
+    LaunchedEffect(streams, selectedQuality, selectedLang, isSeries) {
+        probedAutoPick = null
+        storageInfo = runCatching { DownloadManager.getStorageInfo(context) }.getOrNull()
+        val hasUnknownSize = immediateAutoPick != null && immediateAutoPick.estimatedBytes <= 0L
+        if (hasUnknownSize) {
+            probedAutoPick = runCatching {
+                DownloadEngine.pickBestSourceWithSizeFallback(streams, selectedQuality, selectedLang, isSeries = isSeries)
+            }.getOrNull()
+        }
+    }
+
+    val effectiveAutoPick = probedAutoPick ?: immediateAutoPick
+    val activeStream = manualStream ?: effectiveAutoPick?.stream
+    val activeEstBytes = remember(activeStream, effectiveAutoPick) {
+        if (manualStream != null) {
+            DownloadEngine.extractStreamSizeBytes(manualStream!!)
+        } else {
+            effectiveAutoPick?.estimatedBytes ?: 0L
+        }
+    }
+    val freeBytes = storageInfo?.freeBytes ?: -1L
+    val isLowStorage = activeEstBytes > 0L && freeBytes > 0L && activeEstBytes > freeBytes
 
     val availableQualities = remember(streams) {
         val list = mutableListOf<String>()
@@ -1401,9 +1555,9 @@ private fun MovieDownloadBottomSheet(
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text("Download Movie", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(if (isSeries) "Download Episode" else "Download Movie", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Text(movieTitle, color = GlassColors.TextSecondary, fontSize = 13.sp)
 
             // Quality Chips
@@ -1411,7 +1565,7 @@ private fun MovieDownloadBottomSheet(
                 Text("Quality", color = GlassColors.TextTertiary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(availableQualities) { q ->
-                        val isSel = selectedQuality == q
+                        val isSel = selectedQuality.equals(q, ignoreCase = true)
                         val sampleStream = streams.firstOrNull { it.qualityBadge.contains(q, true) }
                         val sizeText = sampleStream?.sizeBadge?.let { " • $it" }.orEmpty()
                         Surface(
@@ -1440,7 +1594,7 @@ private fun MovieDownloadBottomSheet(
                 Text("Audio Language", color = GlassColors.TextTertiary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(listOf("Both", "Hindi", "English")) { lang ->
-                        val isSel = selectedLang == lang
+                        val isSel = selectedLang.equals(lang, ignoreCase = true)
                         Surface(
                             onClick = {
                                 selectedLang = lang
@@ -1467,56 +1621,92 @@ private fun MovieDownloadBottomSheet(
                 Text("Selected Source", color = GlassColors.TextTertiary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 if (activeStream != null) {
                     val maskedHost = DownloadEngine.maskHostName(activeStream.playableUrl)
+                    val isDirty = manualStream?.let { DownloadEngine.isDirtyStream(it) } ?: (effectiveAutoPick?.isDirtyFallback == true)
                     GlassCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { showAllSources = !showAllSources },
                         contentPadding = 12.dp,
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = activeStream.serverLabel,
-                                        color = Color.White,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(PlayerDesignTokens.AmberTint)
-                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Text(activeStream.qualityBadge, color = PlayerDesignTokens.Amber, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            text = activeStream.serverLabel,
+                                            color = Color.White,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(PlayerDesignTokens.AmberTint)
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(activeStream.qualityBadge, color = PlayerDesignTokens.Amber, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        }
                                     }
+                                    Text(
+                                        text = listOfNotNull(
+                                            if (activeEstBytes > 0L) DownloadEngine.formatReadableBytes(activeEstBytes) else activeStream.sizeBadge,
+                                            activeStream.languageLabel.takeIf { !it.equals("Unknown", true) },
+                                            maskedHost,
+                                        ).joinToString(" • "),
+                                        color = GlassColors.TextSecondary,
+                                        fontSize = 11.sp,
+                                    )
                                 }
                                 Text(
-                                    text = listOfNotNull(
-                                        activeStream.sizeBadge,
-                                        activeStream.languageLabel.takeIf { !it.equals("Unknown", true) },
-                                        maskedHost,
-                                    ).joinToString(" • "),
-                                    color = GlassColors.TextSecondary,
+                                    text = if (showAllSources) "Close" else "Change",
+                                    color = GlassColors.AccentHover,
                                     fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
                                 )
                             }
-                            Text(
-                                text = if (showAllSources) "Close" else "Change",
-                                color = GlassColors.AccentHover,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
+
+                            if (manualStream == null && effectiveAutoPick != null) {
+                                Text(
+                                    text = "Auto-pick: ${effectiveAutoPick.reason}",
+                                    color = if (isDirty) PlayerDesignTokens.Amber else GlassColors.AccentCyan,
+                                    fontSize = 10.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (isDirty) {
+                                Text(
+                                    text = "CAM / TS / HardSub warning: only low-grade print available.",
+                                    color = PlayerDesignTokens.Amber,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                         }
+                    }
+
+                    // Size vs Device Free Storage line
+                    if (freeBytes > 0L) {
+                        val sizeText = if (activeEstBytes > 0L) DownloadEngine.formatReadableBytes(activeEstBytes) else "Unknown size"
+                        Text(
+                            text = if (isLowStorage) {
+                                "Warning: File ($sizeText) exceeds free space (${DownloadEngine.formatReadableBytes(freeBytes)})!"
+                            } else {
+                                "Estimated: $sizeText • Device Free Space: ${DownloadEngine.formatReadableBytes(freeBytes)}"
+                            },
+                            color = if (isLowStorage) PlayerDesignTokens.Danger else GlassColors.TextTertiary,
+                            fontSize = 11.sp,
+                            fontWeight = if (isLowStorage) FontWeight.Bold else FontWeight.Normal,
+                        )
                     }
 
                     if (showAllSources) {
@@ -1541,9 +1731,9 @@ private fun MovieDownloadBottomSheet(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Column {
+                                        Column(modifier = Modifier.weight(1f)) {
                                             Text(altStream.serverLabel, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                            Text(altStream.detailsLine, color = GlassColors.TextTertiary, fontSize = 10.sp)
+                                            Text(altStream.detailsLine, color = GlassColors.TextTertiary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                         Text(altStream.qualityBadge, color = PlayerDesignTokens.Amber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                     }
@@ -1586,15 +1776,63 @@ private fun MovieDownloadBottomSheet(
 private fun SeasonBatchDownloadSheet(
     seriesTitle: String,
     seasons: List<com.sakib.mymoviehouse.data.model.Season>,
-    currentSeason: Int,
+    currentSeason: Int?,
     episodes: List<com.sakib.mymoviehouse.data.model.Episode>,
     streams: List<com.sakib.mymoviehouse.data.remote.ResolvedStream>,
+    onLoadSeasonEpisodes: suspend (Int) -> List<com.sakib.mymoviehouse.data.model.Episode>,
     onDismiss: () -> Unit,
     onStartBatchDownload: (List<com.sakib.mymoviehouse.data.model.Episode>, String, String) -> Unit,
 ) {
-    var selectedEpisodeIds by remember(episodes) { mutableStateOf(episodes.map { it.id }.toSet()) }
-    var selectedQuality by remember { mutableStateOf("1080p") }
-    var selectedLang by remember { mutableStateOf("Both") }
+    val context = LocalContext.current
+    var activeBatchSeason by remember(seasons, currentSeason) {
+        mutableIntStateOf(
+            currentSeason
+                ?: seasons.firstOrNull { it.seasonNumber > 0 }?.seasonNumber
+                ?: seasons.firstOrNull()?.seasonNumber
+                ?: 1
+        )
+    }
+    var batchEpisodes by remember(activeBatchSeason, currentSeason, episodes) {
+        mutableStateOf(
+            if (activeBatchSeason == currentSeason && episodes.isNotEmpty()) episodes else emptyList()
+        )
+    }
+    var isLoadingBatchEpisodes by remember { mutableStateOf(false) }
+    var selectedEpisodeIds by remember(batchEpisodes) { mutableStateOf(batchEpisodes.map { it.id }.toSet()) }
+    var selectedQuality by remember { mutableStateOf(PrefsStore.downloadQuality.value.ifBlank { "1080p" }) }
+    var selectedLang by remember { mutableStateOf(PrefsStore.downloadAudio.value.ifBlank { "Both" }) }
+    var storageInfo by remember { mutableStateOf<DeviceStorageInfo?>(null) }
+
+    LaunchedEffect(Unit) {
+        storageInfo = runCatching { DownloadManager.getStorageInfo(context) }.getOrNull()
+    }
+
+    LaunchedEffect(activeBatchSeason, currentSeason, episodes) {
+        if (activeBatchSeason == currentSeason && episodes.isNotEmpty()) {
+            batchEpisodes = episodes
+            isLoadingBatchEpisodes = false
+        } else {
+            isLoadingBatchEpisodes = true
+            batchEpisodes = runCatching { onLoadSeasonEpisodes(activeBatchSeason) }.getOrDefault(emptyList())
+            isLoadingBatchEpisodes = false
+        }
+    }
+
+    val samplePick = remember(streams, selectedQuality, selectedLang) {
+        DownloadEngine.pickBestSourceDetailed(
+            streams = streams,
+            targetQuality = selectedQuality,
+            targetLanguage = selectedLang,
+            isSeries = true,
+        )
+    }
+    val targetWin = remember(selectedQuality) {
+        DownloadEngine.targetSizeWindow(selectedQuality, isSeries = true)
+    }
+    val estPerEpBytes = samplePick?.estimatedBytes?.takeIf { it > 0L } ?: targetWin.sweetSpotBytes
+    val estTotalBytes = estPerEpBytes * selectedEpisodeIds.size
+    val freeBytes = storageInfo?.freeBytes ?: -1L
+    val isLowStorage = estTotalBytes > 0L && freeBytes > 0L && estTotalBytes > freeBytes
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1607,10 +1845,44 @@ private fun SeasonBatchDownloadSheet(
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Batch Download Season", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text = if (activeBatchSeason == 0) "Batch Download Specials" else "Batch Download Season $activeBatchSeason",
+                color = Color.White,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+            )
             Text(seriesTitle, color = GlassColors.TextSecondary, fontSize = 13.sp)
+
+            if (seasons.size > 1) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(seasons, key = { idx, s -> "batch_s_${idx}_${s.seasonNumber}" }) { _, s ->
+                        val isSel = activeBatchSeason == s.seasonNumber
+                        val sLabel = s.name?.takeIf { it.isNotBlank() }
+                            ?: if (s.seasonNumber == 0) "Specials" else "Season ${s.seasonNumber}"
+                        Surface(
+                            onClick = { activeBatchSeason = s.seasonNumber },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isSel) GlassColors.Accent.copy(alpha = 0.25f) else GlassColors.GlassFill,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, if (isSel) GlassColors.Accent else GlassColors.GlassBorder),
+                            modifier = Modifier.height(32.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = sLabel,
+                                    color = if (isSel) Color.White else GlassColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             // Select all / Deselect all
             Row(
@@ -1619,22 +1891,22 @@ private fun SeasonBatchDownloadSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "${selectedEpisodeIds.size} of ${episodes.size} episodes selected",
+                    text = "${selectedEpisodeIds.size} of ${batchEpisodes.size} episodes selected",
                     color = GlassColors.AccentCyan,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
                 GlassPillButton(
                     onClick = {
-                        selectedEpisodeIds = if (selectedEpisodeIds.size == episodes.size) {
+                        selectedEpisodeIds = if (selectedEpisodeIds.size == batchEpisodes.size) {
                             emptySet()
                         } else {
-                            episodes.map { it.id }.toSet()
+                            batchEpisodes.map { it.id }.toSet()
                         }
                     }
                 ) {
                     Text(
-                        text = if (selectedEpisodeIds.size == episodes.size) "Deselect All" else "Select All",
+                        text = if (batchEpisodes.isNotEmpty() && selectedEpisodeIds.size == batchEpisodes.size) "Deselect All" else "Select All",
                         color = Color.White,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -1648,8 +1920,8 @@ private fun SeasonBatchDownloadSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                listOf("1080p", "720p", "480p").forEach { q ->
-                    val isSel = selectedQuality == q
+                listOf("4K", "1080p", "720p", "480p").forEach { q ->
+                    val isSel = selectedQuality.equals(q, ignoreCase = true)
                     Surface(
                         onClick = { selectedQuality = q },
                         shape = RoundedCornerShape(14.dp),
@@ -1664,52 +1936,109 @@ private fun SeasonBatchDownloadSheet(
                 }
             }
 
-            // Scrollable Episodes List with Checkboxes
-            LazyColumn(
-                modifier = Modifier.height(180.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+            // Language Preferences
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(episodes, key = { "batch_ep_${it.id}" }) { ep ->
-                    val isChecked = selectedEpisodeIds.contains(ep.id)
+                listOf("Both", "Hindi", "English").forEach { lang ->
+                    val isSel = selectedLang.equals(lang, ignoreCase = true)
                     Surface(
-                        onClick = {
-                            selectedEpisodeIds = if (isChecked) {
-                                selectedEpisodeIds - ep.id
-                            } else {
-                                selectedEpisodeIds + ep.id
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isChecked) Color(0xFF131D32) else Color(0xFF0B1020),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, if (isChecked) GlassColors.Accent else GlassColors.GlassBorder),
-                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { selectedLang = lang },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isSel) GlassColors.Accent.copy(alpha = 0.25f) else GlassColors.GlassFill,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, if (isSel) GlassColors.Accent else GlassColors.GlassBorder),
+                        modifier = Modifier.weight(1f).height(32.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(lang, color = if (isSel) Color.White else GlassColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            // Consistent group & storage budget summary
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = 10.dp,
+                borderColor = if (isLowStorage) PlayerDesignTokens.Danger else GlassColors.GlassBorder,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    val groupLabel = samplePick?.releaseGroup?.let { "Consistent group priority: [$it]" } ?: "Auto-select consistent clean group"
+                    Text(groupLabel, color = GlassColors.AccentCyan, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    val totalStr = DownloadEngine.formatReadableBytes(estTotalBytes)
+                    val freeStr = if (freeBytes > 0L) DownloadEngine.formatReadableBytes(freeBytes) else "Checking..."
+                    Text(
+                        text = if (isLowStorage) {
+                            "Low Storage Warning: Est. $totalStr > Free $freeStr"
+                        } else {
+                            "Est. batch: $totalStr (~${DownloadEngine.formatReadableBytes(estPerEpBytes)}/ep) • Free: $freeStr"
+                        },
+                        color = if (isLowStorage) PlayerDesignTokens.Danger else GlassColors.TextTertiary,
+                        fontSize = 10.sp,
+                        fontWeight = if (isLowStorage) FontWeight.Bold else FontWeight.Normal,
+                    )
+                }
+            }
+
+            // Scrollable Episodes List with Checkboxes
+            if (isLoadingBatchEpisodes) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(165.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(color = GlassColors.Accent)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.height(165.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(batchEpisodes, key = { "batch_ep_${it.id}_${it.episodeNumber}" }) { ep ->
+                        val isChecked = selectedEpisodeIds.contains(ep.id)
+                        Surface(
+                            onClick = {
+                                selectedEpisodeIds = if (isChecked) {
+                                    selectedEpisodeIds - ep.id
+                                } else {
+                                    selectedEpisodeIds + ep.id
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isChecked) Color(0xFF131D32) else Color(0xFF0B1020),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, if (isChecked) GlassColors.Accent else GlassColors.GlassBorder),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Checkbox(
-                                checked = isChecked,
-                                onCheckedChange = { chk ->
-                                    selectedEpisodeIds = if (chk) selectedEpisodeIds + ep.id else selectedEpisodeIds - ep.id
-                                },
-                                colors = CheckboxDefaults.colors(
-                                    checkedColor = GlassColors.Accent,
-                                    uncheckedColor = GlassColors.TextTertiary,
-                                ),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "E${ep.episodeNumber}: ${ep.name.ifBlank { "Episode ${ep.episodeNumber}" }}",
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Checkbox(
+                                    checked = isChecked,
+                                    onCheckedChange = { chk ->
+                                        selectedEpisodeIds = if (chk) selectedEpisodeIds + ep.id else selectedEpisodeIds - ep.id
+                                    },
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = GlassColors.Accent,
+                                        uncheckedColor = GlassColors.TextTertiary,
+                                    ),
                                 )
-                                ep.runtime?.let {
-                                    Text("${it}m", color = GlassColors.TextTertiary, fontSize = 10.sp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "E${ep.episodeNumber}: ${ep.name.ifBlank { "Episode ${ep.episodeNumber}" }}",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    ep.runtime?.let {
+                                        Text("${it}m", color = GlassColors.TextTertiary, fontSize = 10.sp)
+                                    }
                                 }
                             }
                         }
@@ -1720,14 +2049,14 @@ private fun SeasonBatchDownloadSheet(
             // Start Batch Download Button
             AccentPillButton(
                 onClick = {
-                    val toDownload = episodes.filter { selectedEpisodeIds.contains(it.id) }
+                    val toDownload = batchEpisodes.filter { selectedEpisodeIds.contains(it.id) }
                     if (toDownload.isNotEmpty()) {
                         onStartBatchDownload(toDownload, selectedQuality, selectedLang)
                         onDismiss()
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
-                enabled = selectedEpisodeIds.isNotEmpty(),
+                enabled = selectedEpisodeIds.isNotEmpty() && !isLoadingBatchEpisodes,
             ) {
                 Row(
                     modifier = Modifier.padding(vertical = 12.dp),
@@ -1742,4 +2071,5 @@ private fun SeasonBatchDownloadSheet(
         }
     }
 }
+
 

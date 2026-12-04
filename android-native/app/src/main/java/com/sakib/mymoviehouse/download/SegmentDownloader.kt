@@ -2,6 +2,7 @@ package com.sakib.mymoviehouse.download
 
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import com.sakib.mymoviehouse.data.local.PrefsStore
 import com.sakib.mymoviehouse.download.db.DownloadDao
 import com.sakib.mymoviehouse.download.db.DownloadItemEntity
 import com.sakib.mymoviehouse.download.db.DownloadSegmentEntity
@@ -52,9 +53,21 @@ class SegmentDownloader(
         onProgress: ((downloaded: Long, total: Long, speedBps: Long) -> Unit)? = null,
         onReResolveUrl: (suspend (itemId: String) -> String?)? = null,
         onMirrorFallback: (suspend (itemId: String) -> String?)? = null,
+        maxRetries: Int = 5,
+        stallTimeoutMs: Long = 20_000L,
+        speedLimitKbps: Long = 0L,
+        useLegacySingleEngine: Boolean = false,
+        boundClients: List<BoundNetworkClient> = emptyList(),
+        onNetworkSpeed: ((wifiSpeedBps: Long, cellularSpeedBps: Long, fallbackWifiOnly: Boolean) -> Unit)? = null,
+        userMarkedWifiHostsProvider: () -> Set<String> = { PrefsStore.downloadWifiOnlyHosts.value },
     ): Boolean = withContext(Dispatchers.IO) {
         isPaused.set(false)
         isCancelled.set(false)
+
+        val effectiveConnections = maxConnections.coerceIn(1, 16)
+        val effectiveRetries = maxRetries.coerceIn(1, 20)
+        val effectiveStallMs = stallTimeoutMs.coerceIn(5_000L, 120_000L)
+        val rateLimiter = SharedDownloadRateLimiter(speedLimitKbps)
 
         val headersMap = parseHeaders(item.headersJson)
         var currentUrl = item.streamUrl.trim()
@@ -79,7 +92,7 @@ class SegmentDownloader(
             downloadDao.clearError(item.id)
             downloadDao.updateStatus(item.id, DownloadStatus.PROBING)
             AppLogger.dl(
-                "probe start id=${item.id} host=${AppLogger.maskUrl(currentUrl)} headers=${AppLogger.maskHeaders(headersMap)}"
+                "probe start id=${item.id} host=${AppLogger.maskUrl(currentUrl)} headers=${AppLogger.maskHeaders(headersMap)} conns=$effectiveConnections legacy=$useLegacySingleEngine limitKbps=$speedLimitKbps"
             )
 
             var probe = DownloadEngine.probeUrl(currentUrl, headersMap)
@@ -128,7 +141,30 @@ class SegmentDownloader(
             }
 
             val totalSize = probe.contentLength.takeIf { it > 0 } ?: item.totalBytes.takeIf { it > 0 } ?: -1L
-            val acceptRanges = probe.acceptRanges && probe.contentLength > 0L
+            val acceptRanges = !useLegacySingleEngine && probe.acceptRanges && probe.contentLength > 0L
+
+            val targetFile = File(item.targetFilePath)
+            val partFile = File(item.partFilePath)
+            targetFile.parentFile?.mkdirs()
+
+            // Verify entity consistency on resume (ETag / Last-Modified / Content-Length mismatch resets stale segments)
+            var dbSegments = downloadDao.getSegmentsForDownload(item.id)
+            val remoteEtagChanged = !item.etag.isNullOrBlank() && !probe.etag.isNullOrBlank() && item.etag != probe.etag
+            val remoteLastModChanged = !item.lastModified.isNullOrBlank() && !probe.lastModified.isNullOrBlank() && item.lastModified != probe.lastModified
+            val remoteLengthChanged = item.totalBytes > 0L && probe.contentLength > 0L && item.totalBytes != probe.contentLength
+            if (dbSegments.isNotEmpty() && (remoteEtagChanged || remoteLastModChanged || remoteLengthChanged)) {
+                AppLogger.dlWarn(
+                    "remote entity changed on resume id=${item.id} etagChanged=$remoteEtagChanged lastModChanged=$remoteLastModChanged lenChanged=$remoteLengthChanged -> resetting .part & segments"
+                )
+                downloadDao.deleteSegmentsForDownload(item.id)
+                downloadDao.updateProgress(item.id, 0L)
+                if (partFile.exists()) {
+                    RandomAccessFile(partFile, "rw").use { raf ->
+                        raf.setLength(0L)
+                    }
+                }
+                dbSegments = emptyList()
+            }
 
             downloadDao.updateProbeMetadata(
                 id = item.id,
@@ -139,10 +175,6 @@ class SegmentDownloader(
                 streamUrl = currentUrl,
             )
 
-            val targetFile = File(item.targetFilePath)
-            val partFile = File(item.partFilePath)
-            targetFile.parentFile?.mkdirs()
-
             // 1. Pre-allocate .part file if size is known
             if (totalSize > 0) {
                 RandomAccessFile(partFile, "rw").use { raf ->
@@ -152,10 +184,9 @@ class SegmentDownloader(
                 }
             }
 
-            // 2. Load or initialize segments
-            var dbSegments = downloadDao.getSegmentsForDownload(item.id)
+            // 2. Initialize segments if none exist yet
             if (dbSegments.isEmpty() && acceptRanges && totalSize > 0) {
-                val computed = DownloadEngine.computeSegments(totalSize, maxConnections)
+                val computed = DownloadEngine.computeSegments(totalSize, effectiveConnections)
                 val entities = computed.map {
                     DownloadSegmentEntity(
                         downloadId = item.id,
@@ -172,18 +203,30 @@ class SegmentDownloader(
 
             downloadDao.updateStatus(item.id, DownloadStatus.DOWNLOADING)
             AppLogger.dl(
-                "downloading id=${item.id} totalBytes=$totalSize acceptRanges=$acceptRanges conns=${if (acceptRanges) maxConnections else 1}"
+                "downloading id=${item.id} totalBytes=$totalSize acceptRanges=$acceptRanges conns=${if (acceptRanges) effectiveConnections else 1} boundNets=${boundClients.size}"
             )
 
-            // 3. Single-connection fallback if Range is not supported
+            // 3. Single-connection fallback if Range is not supported or legacy single-connection engine toggled
             if (!acceptRanges || totalSize <= 0) {
+                val singleBound = NetworkBinder.selectBoundClientForWorker(
+                    url = currentUrl,
+                    boundClients = boundClients,
+                    workerIndex = 0,
+                    userMarkedWifiHosts = userMarkedWifiHostsProvider(),
+                )
                 return@withContext downloadSingleConnection(
                     item = item.copy(streamUrl = currentUrl, totalBytes = totalSize),
                     headersMap = headersMap,
                     partFile = partFile,
                     targetFile = targetFile,
                     totalSize = totalSize,
+                    client = singleBound?.client ?: okHttpClient,
+                    transportType = singleBound?.transportType ?: NetworkBinder.TRANSPORT_WIFI,
+                    boundClients = boundClients,
+                    userMarkedWifiHostsProvider = userMarkedWifiHostsProvider,
+                    rateLimiter = rateLimiter,
                     onProgress = onProgress,
+                    onNetworkSpeed = onNetworkSpeed,
                 )
             }
 
@@ -202,6 +245,8 @@ class SegmentDownloader(
             val totalDownloaded = AtomicLong(mutableSegments.sumOf { it.downloadedBytes })
             val lastProgressTimestamp = AtomicLong(System.currentTimeMillis())
             val bytesSinceLastTick = AtomicLong(0L)
+            val wifiBytesSinceTick = AtomicLong(0L)
+            val cellBytesSinceTick = AtomicLong(0L)
             val lastFailureReason = AtomicReference<String?>(null)
 
             suspend fun flushProgress(emitCallback: Boolean = true) {
@@ -219,7 +264,16 @@ class SegmentDownloader(
                     val now = System.currentTimeMillis()
                     val deltaMs = (now - lastProgressTimestamp.getAndSet(now)).coerceAtLeast(1L)
                     val deltaBytes = bytesSinceLastTick.getAndSet(0L)
+                    val wifiDelta = wifiBytesSinceTick.getAndSet(0L)
+                    val cellDelta = cellBytesSinceTick.getAndSet(0L)
                     val speedBps = (deltaBytes * 1000L) / deltaMs
+                    val wifiSpeedBps = (wifiDelta * 1000L) / deltaMs
+                    val cellSpeedBps = (cellDelta * 1000L) / deltaMs
+                    val forcedWifi = NetworkBinder.shouldForceWifiOnly(
+                        url = currentUrl,
+                        userMarkedWifiHosts = userMarkedWifiHostsProvider(),
+                    )
+                    onNetworkSpeed?.invoke(wifiSpeedBps, cellSpeedBps, forcedWifi)
                     onProgress?.invoke(currentDownloaded, totalSize, speedBps)
                 }
             }
@@ -232,7 +286,7 @@ class SegmentDownloader(
                     }
                 }
 
-                val workers = (0 until maxConnections).map { workerIdx ->
+                val workers = (0 until effectiveConnections).map { workerIdx ->
                     async(Dispatchers.IO) {
                         while (isActive && !isPaused.get() && !isCancelled.get()) {
                             var targetSegment: DownloadSegment? = null
@@ -249,7 +303,7 @@ class SegmentDownloader(
 
                             val seg = targetSegment ?: break
                             val success = downloadSegmentWithRetry(
-                                url = currentUrl,
+                                urlProvider = { currentUrl },
                                 headersMap = headersMap,
                                 segment = seg,
                                 partFile = partFile,
@@ -257,7 +311,15 @@ class SegmentDownloader(
                                 lastModified = probe.lastModified,
                                 totalDownloaded = totalDownloaded,
                                 bytesSinceLastTick = bytesSinceLastTick,
+                                wifiBytesSinceTick = wifiBytesSinceTick,
+                                cellBytesSinceTick = cellBytesSinceTick,
                                 lastFailureReason = lastFailureReason,
+                                workerIndex = workerIdx,
+                                boundClients = boundClients,
+                                userMarkedWifiHostsProvider = userMarkedWifiHostsProvider,
+                                maxRetries = effectiveRetries,
+                                stallTimeoutMs = effectiveStallMs,
+                                rateLimiter = rateLimiter,
                                 on401or403 = {
                                     val fresh = onReResolveUrl?.invoke(item.id) ?: onMirrorFallback?.invoke(item.id)
                                     if (!fresh.isNullOrBlank()) currentUrl = fresh
@@ -328,7 +390,7 @@ class SegmentDownloader(
     }
 
     private suspend fun downloadSegmentWithRetry(
-        url: String,
+        urlProvider: () -> String,
         headersMap: Map<String, String>,
         segment: DownloadSegment,
         partFile: File,
@@ -336,33 +398,55 @@ class SegmentDownloader(
         lastModified: String?,
         totalDownloaded: AtomicLong,
         bytesSinceLastTick: AtomicLong,
+        wifiBytesSinceTick: AtomicLong,
+        cellBytesSinceTick: AtomicLong,
         lastFailureReason: AtomicReference<String?>,
+        workerIndex: Int,
+        boundClients: List<BoundNetworkClient>,
+        userMarkedWifiHostsProvider: () -> Set<String>,
+        maxRetries: Int,
+        stallTimeoutMs: Long,
+        rateLimiter: SharedDownloadRateLimiter,
         on401or403: suspend () -> Unit,
     ): Boolean {
         var retry = 0
         var stallDelayMs = 0L
 
-        while (retry < 5 && segment.startByte <= segment.endByte && !isPaused.get() && !isCancelled.get()) {
+        while (retry < maxRetries && segment.startByte <= segment.endByte && !isPaused.get() && !isCancelled.get()) {
             if (stallDelayMs > 0) {
                 delay(stallDelayMs)
                 stallDelayMs = 0
             }
 
+            val currentUrl = urlProvider()
+            val selectedBound = NetworkBinder.selectBoundClientForWorker(
+                url = currentUrl,
+                boundClients = boundClients,
+                workerIndex = workerIndex,
+                userMarkedWifiHosts = userMarkedWifiHostsProvider(),
+            )
+            val client = selectedBound?.client ?: okHttpClient
+            val transportType = selectedBound?.transportType ?: NetworkBinder.TRANSPORT_WIFI
+            val hasWifiFallback = boundClients.any { it.transportType == NetworkBinder.TRANSPORT_WIFI }
+
             try {
                 val reqBuilder = Request.Builder()
-                    .url(url)
+                    .url(currentUrl)
                     .addHeader("Range", "bytes=${segment.startByte}-${segment.endByte}")
                 applyHeaders(reqBuilder, headersMap)
 
                 if (!etag.isNullOrBlank()) reqBuilder.addHeader("If-Range", etag)
                 else if (!lastModified.isNullOrBlank()) reqBuilder.addHeader("If-Range", lastModified)
 
-                val response = okHttpClient.newCall(reqBuilder.build()).execute()
+                val response = client.newCall(reqBuilder.build()).execute()
                 val code = response.code
 
                 if (code == 429 || code == 503) {
-                    val retryAfter = response.header("Retry-After")?.toLongOrNull() ?: (2L shl retry)
+                    val retryAfter = response.header("Retry-After")?.toLongOrNull() ?: (2L shl retry.coerceAtMost(5))
                     lastFailureReason.set("Server busy (HTTP $code)")
+                    if (transportType == NetworkBinder.TRANSPORT_CELLULAR && hasWifiFallback) {
+                        NetworkBinder.markHostCellularFailed(currentUrl)
+                    }
                     stallDelayMs = (retryAfter * 1000L) + Random.nextLong(100, 500)
                     retry++
                     response.close()
@@ -371,7 +455,11 @@ class SegmentDownloader(
 
                 if (code == 401 || code == 403 || code == 410) {
                     lastFailureReason.set("Access denied or expired link (HTTP $code)")
-                    on401or403()
+                    if (transportType == NetworkBinder.TRANSPORT_CELLULAR && hasWifiFallback) {
+                        NetworkBinder.markHostCellularFailed(currentUrl)
+                    } else {
+                        on401or403()
+                    }
                     retry++
                     response.close()
                     continue
@@ -379,9 +467,12 @@ class SegmentDownloader(
 
                 if (code != 206 && code != 200) {
                     lastFailureReason.set("Server returned HTTP $code")
+                    if (transportType == NetworkBinder.TRANSPORT_CELLULAR && hasWifiFallback) {
+                        NetworkBinder.markHostCellularFailed(currentUrl)
+                    }
                     retry++
                     response.close()
-                    delay((500L shl retry) + Random.nextLong(50, 200))
+                    delay((500L shl retry.coerceAtMost(5)) + Random.nextLong(50, 200))
                     continue
                 }
 
@@ -389,6 +480,11 @@ class SegmentDownloader(
                 if (cType.contains("text/html", ignoreCase = true)) {
                     lastFailureReason.set("Server returned HTML page instead of video stream")
                     response.close()
+                    if (transportType == NetworkBinder.TRANSPORT_CELLULAR && hasWifiFallback) {
+                        NetworkBinder.markHostCellularFailed(currentUrl)
+                        retry++
+                        continue
+                    }
                     return false
                 }
 
@@ -414,9 +510,18 @@ class SegmentDownloader(
                             segment.downloadedBytes += bytesRead
                             totalDownloaded.addAndGet(bytesRead.toLong())
                             bytesSinceLastTick.addAndGet(bytesRead.toLong())
+                            if (transportType == NetworkBinder.TRANSPORT_CELLULAR) {
+                                cellBytesSinceTick.addAndGet(bytesRead.toLong())
+                            } else {
+                                wifiBytesSinceTick.addAndGet(bytesRead.toLong())
+                            }
+                            rateLimiter.throttleIfNeeded(bytesRead)
 
                             val now = System.currentTimeMillis()
-                            if (now - lastByteTime > 20_000L) {
+                            if (now - lastByteTime > stallTimeoutMs) {
+                                if (transportType == NetworkBinder.TRANSPORT_CELLULAR && hasWifiFallback) {
+                                    NetworkBinder.markHostCellularFailed(currentUrl)
+                                }
                                 break
                             }
                             lastByteTime = now
@@ -436,8 +541,11 @@ class SegmentDownloader(
                 }
             } catch (e: Exception) {
                 lastFailureReason.set(e.localizedMessage ?: "Socket error")
+                if (transportType == NetworkBinder.TRANSPORT_CELLULAR && hasWifiFallback) {
+                    NetworkBinder.markHostCellularFailed(currentUrl)
+                }
                 retry++
-                delay((500L shl retry) + Random.nextLong(50, 200))
+                delay((500L shl retry.coerceAtMost(5)) + Random.nextLong(50, 200))
             }
         }
         return segment.isCompleted
@@ -449,12 +557,39 @@ class SegmentDownloader(
         partFile: File,
         targetFile: File,
         totalSize: Long,
+        client: OkHttpClient,
+        transportType: String,
+        boundClients: List<BoundNetworkClient>,
+        userMarkedWifiHostsProvider: () -> Set<String>,
+        rateLimiter: SharedDownloadRateLimiter,
         onProgress: ((downloaded: Long, total: Long, speedBps: Long) -> Unit)?,
+        onNetworkSpeed: ((wifiSpeedBps: Long, cellularSpeedBps: Long, fallbackWifiOnly: Boolean) -> Unit)?,
     ): Boolean {
         try {
+            var activeClient = client
+            var activeTransport = transportType
+            val wifiClient = boundClients.firstOrNull { it.transportType == NetworkBinder.TRANSPORT_WIFI }
             val reqBuilder = Request.Builder().url(item.streamUrl)
             applyHeaders(reqBuilder, headersMap)
-            val response = okHttpClient.newCall(reqBuilder.build()).execute()
+            var response = try {
+                activeClient.newCall(reqBuilder.build()).execute()
+            } catch (e: Exception) {
+                if (activeTransport == NetworkBinder.TRANSPORT_CELLULAR && wifiClient != null) {
+                    NetworkBinder.markHostCellularFailed(item.streamUrl)
+                    activeClient = wifiClient.client
+                    activeTransport = NetworkBinder.TRANSPORT_WIFI
+                    activeClient.newCall(reqBuilder.build()).execute()
+                } else {
+                    throw e
+                }
+            }
+            if (!response.isSuccessful && activeTransport == NetworkBinder.TRANSPORT_CELLULAR && wifiClient != null) {
+                response.close()
+                NetworkBinder.markHostCellularFailed(item.streamUrl)
+                activeClient = wifiClient.client
+                activeTransport = NetworkBinder.TRANSPORT_WIFI
+                response = activeClient.newCall(reqBuilder.build()).execute()
+            }
             if (!response.isSuccessful) {
                 val reason = "Server returned HTTP ${response.code}"
                 AppLogger.dlError("single-connection failed id=${item.id}: $reason")
@@ -507,6 +642,7 @@ class SegmentDownloader(
                         outputStream.write(buffer, 0, bytesRead)
                         downloaded += bytesRead
                         bytesSinceTick += bytesRead
+                        rateLimiter.throttleIfNeeded(bytesRead)
 
                         val now = System.currentTimeMillis()
                         if (now - lastTickTime >= 600L || downloaded == bytesRead.toLong()) {
@@ -515,6 +651,15 @@ class SegmentDownloader(
                             lastTickTime = now
                             bytesSinceTick = 0L
                             downloadDao.updateProgress(item.id, downloaded)
+                            val forcedWifi = NetworkBinder.shouldForceWifiOnly(
+                                url = item.streamUrl,
+                                userMarkedWifiHosts = userMarkedWifiHostsProvider(),
+                            )
+                            if (activeTransport == NetworkBinder.TRANSPORT_CELLULAR) {
+                                onNetworkSpeed?.invoke(0L, speed, forcedWifi)
+                            } else {
+                                onNetworkSpeed?.invoke(speed, 0L, forcedWifi)
+                            }
                             onProgress?.invoke(downloaded, responseTotal, speed)
                         }
                     }
@@ -524,6 +669,7 @@ class SegmentDownloader(
             response.close()
 
             downloadDao.updateProgress(item.id, downloaded)
+            onNetworkSpeed?.invoke(0L, 0L, NetworkBinder.shouldForceWifiOnly(item.streamUrl, userMarkedWifiHostsProvider()))
             onProgress?.invoke(downloaded, responseTotal, 0L)
 
             if (isPaused.get()) {
@@ -584,5 +730,40 @@ class SegmentDownloader(
 
     fun cancel() {
         isCancelled.set(true)
+    }
+}
+
+/**
+ * Shared thread-safe sliding-window bandwidth pacer across all concurrent segment workers.
+ * Zero overhead when limitKbps <= 0.
+ */
+internal class SharedDownloadRateLimiter(limitKbps: Long) {
+    private val limitBytesPerSec: Long = if (limitKbps > 0L) limitKbps * 1024L else 0L
+    private val lock = Any()
+    private var windowStartMs: Long = System.currentTimeMillis()
+    private var bytesInWindow: Long = 0L
+
+    suspend fun throttleIfNeeded(bytesRead: Int) {
+        if (limitBytesPerSec <= 0L || bytesRead <= 0) return
+        val sleepMs = synchronized(lock) {
+            val now = System.currentTimeMillis()
+            val elapsed = now - windowStartMs
+            if (elapsed >= 1000L) {
+                windowStartMs = now
+                bytesInWindow = bytesRead.toLong()
+                0L
+            } else {
+                bytesInWindow += bytesRead.toLong()
+                if (bytesInWindow > limitBytesPerSec) {
+                    val remainingWindow = 1000L - elapsed
+                    remainingWindow.coerceIn(10L, 1000L)
+                } else {
+                    0L
+                }
+            }
+        }
+        if (sleepMs > 0L) {
+            delay(sleepMs)
+        }
     }
 }
