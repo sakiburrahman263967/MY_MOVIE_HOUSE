@@ -106,10 +106,11 @@ object Film1kExtractor {
     suspend fun extractForPage(
         pageUrl: String,
         movieTitle: String,
-        fetcher: suspend (url: String, headers: Map<String, String>) -> HttpResponseData = ::defaultFetcher,
+        fetcher: (suspend (url: String, headers: Map<String, String>) -> HttpResponseData)? = null,
     ): Film1kExtractionReport {
+        val actualFetcher = fetcher ?: ::defaultFetcher
         val initialHeaders = buildBrowserHeaders(referer = "https://www.film1k.com/")
-        val detailsResp = runCatching { fetcher(pageUrl, initialHeaders) }
+        val detailsResp = runCatching { actualFetcher(pageUrl, initialHeaders) }
             .getOrElse { ex ->
                 val reason = "Details page request failed: ${ex.localizedMessage ?: "Network error"}"
                 AppLogger.providersError("Film1K details failed host=${AppLogger.maskUrl(pageUrl)} err=$reason", ex)

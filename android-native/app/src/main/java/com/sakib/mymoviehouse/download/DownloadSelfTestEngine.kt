@@ -115,7 +115,7 @@ object DownloadSelfTestEngine {
         ).copy(connectionCount = if (singleConnectionMode) 1 else 8)
 
         val dao = DownloadDatabase.getInstance(appCtx).downloadDao()
-        dao.insertDownload(item)
+        dao.insertOrUpdateDownload(item)
 
         val downloader = SegmentDownloader(dao)
         val conns = if (singleConnectionMode) 1 else 8
