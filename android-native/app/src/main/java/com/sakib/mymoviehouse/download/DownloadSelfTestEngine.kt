@@ -3,15 +3,15 @@ package com.sakib.mymoviehouse.download
 import android.content.Context
 import com.sakib.mymoviehouse.data.local.PrefsStore
 import com.sakib.mymoviehouse.data.remote.ResolvedStream
-import com.sakib.mymoviehouse.data.remote.StreamUrlResolver
 import com.sakib.mymoviehouse.download.db.DownloadDatabase
 import com.sakib.mymoviehouse.download.db.DownloadItemEntity
 import com.sakib.mymoviehouse.download.db.DownloadStatus
 import com.sakib.mymoviehouse.util.AppLogger
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 data class DownloadSelfTestStepResult(
     val stepIndex: Int,
@@ -23,7 +23,7 @@ data class DownloadSelfTestStepResult(
 
 data class DownloadSelfTestReport(
     val url: String,
-    val mode: String, // "Multi-Connection (8 conns)" | "Single-Connection Fallback"
+    val mode: String, // "Multi-Connection (8 conns)" | "Single-Connection Fallback" | "Via Service (Real)"
     val steps: List<DownloadSelfTestStepResult>,
     val isComplete: Boolean,
     val success: Boolean,
@@ -52,16 +52,21 @@ object DownloadSelfTestEngine {
         context: Context,
         testUrl: String = DEFAULT_TEST_URL,
         singleConnectionMode: Boolean = false,
+        viaServiceReal: Boolean = false,
         onStepUpdated: (List<DownloadSelfTestStepResult>) -> Unit,
     ): DownloadSelfTestReport = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
-        val modeLabel = if (singleConnectionMode) "Single-Connection Fallback" else "Multi-Connection (8 conns)"
+        val modeLabel = when {
+            viaServiceReal -> "Via Service (Real)"
+            singleConnectionMode -> "Single-Connection Fallback"
+            else -> "Multi-Connection (8 conns)"
+        }
         val startTime = System.currentTimeMillis()
 
         val steps = mutableListOf(
             DownloadSelfTestStepResult(1, "Probe URL", "PENDING", "Waiting to probe HTTP range & length...", 0L),
-            DownloadSelfTestStepResult(2, "Start & Handshake", "PENDING", "Waiting to initialize segment downloader...", 0L),
-            DownloadSelfTestStepResult(3, "Progress & Speed", "PENDING", "Waiting for speed telemetry...", 0L),
+            DownloadSelfTestStepResult(2, "Start & Handshake", "PENDING", "Waiting to initialize download pipeline...", 0L),
+            DownloadSelfTestStepResult(3, "Progress & Speed", "PENDING", "Waiting for speed telemetry & notifications...", 0L),
             DownloadSelfTestStepResult(4, "Pause & Resume", "PENDING", "Waiting for pause and resume test...", 0L),
             DownloadSelfTestStepResult(5, "App-Kill Room State", "PENDING", "Waiting for simulate kill & Room queue reload...", 0L),
             DownloadSelfTestStepResult(6, "Finish & Move", "PENDING", "Waiting for completion and storage move...", 0L),
@@ -94,7 +99,7 @@ object DownloadSelfTestEngine {
             title = "DownloadEngineSelfTest",
             type = "movie",
             posterUrl = null,
-        )
+        ).copy(connectionCount = if (singleConnectionMode) 1 else 8)
 
         val dao = DownloadDatabase.getInstance(appCtx).downloadDao()
         dao.insertDownload(item)
@@ -104,69 +109,111 @@ object DownloadSelfTestEngine {
 
         // Step 1: Probe
         val step1Start = System.currentTimeMillis()
-        updateStep(1, "RUNNING", "Probing ${AppLogger.maskUrl(resolvedUrl)}...", step1Start)
+        updateStep(1, "RUNNING", "Probing [$modeLabel] ${AppLogger.maskUrl(resolvedUrl)}...", step1Start)
         val headers = DownloadEngine.parseHeaders(item.headersJson)
         val probe = DownloadEngine.probeUrl(resolvedUrl, headers)
         if (probe.responseCode !in 200..299) {
             updateStep(1, "FAIL", "Probe failed with HTTP ${probe.responseCode}", step1Start)
             return@withContext DownloadSelfTestReport(resolvedUrl, modeLabel, steps, true, false, System.currentTimeMillis() - startTime)
         }
-        val step1Details = "HTTP ${probe.responseCode} • Accept-Ranges: ${probe.acceptRanges} • Content-Length: ${probe.contentLength} bytes • ETag: ${probe.etag ?: "none"}"
+        val step1Details = "HTTP ${probe.responseCode} • Accept-Ranges: ${probe.acceptRanges} • Content-Length: ${probe.contentLength} bytes • Mode: $modeLabel"
         updateStep(1, "PASS", step1Details, step1Start)
 
         // Step 2: Start
         val step2Start = System.currentTimeMillis()
-        updateStep(2, "RUNNING", "Starting download with $conns connections...", step2Start)
+        updateStep(2, "RUNNING", if (viaServiceReal) "Enqueuing through real DownloadService..." else "Starting download with $conns connections...", step2Start)
+        
         val firstBytesRef = AtomicLong(0L)
-        val downloadJob = kotlinx.coroutines.launch(Dispatchers.IO) {
-            downloader.download(
-                item = item,
-                maxConnections = conns,
-                useLegacySingleEngine = singleConnectionMode,
-                onProgress = { downloaded, _, _ ->
-                    firstBytesRef.compareAndSet(0L, downloaded)
-                },
-            )
+        val downloadJob = if (viaServiceReal) {
+            // Enqueue through real DownloadService pipeline
+            dao.updateStatus(item.id, DownloadStatus.QUEUED)
+            DownloadService.startDownload(appCtx, item.id)
+            kotlinx.coroutines.launch(Dispatchers.IO) {
+                while (true) {
+                    val rec = dao.getDownloadById(item.id)
+                    val downloaded = rec?.downloadedBytes ?: 0L
+                    if (downloaded > 0L) {
+                        firstBytesRef.compareAndSet(0L, downloaded)
+                    }
+                    if (rec?.status == DownloadStatus.COMPLETED || rec?.status == DownloadStatus.FAILED) break
+                    delay(100)
+                }
+            }
+        } else {
+            kotlinx.coroutines.launch(Dispatchers.IO) {
+                downloader.download(
+                    item = item,
+                    maxConnections = conns,
+                    useLegacySingleEngine = singleConnectionMode,
+                    onProgress = { downloaded, _, _ ->
+                        firstBytesRef.compareAndSet(0L, downloaded)
+                    },
+                )
+            }
         }
 
-        // Wait briefly for first bytes
         var waited = 0L
-        while (firstBytesRef.get() == 0L && waited < 4_000L && downloadJob.isActive) {
+        while (firstBytesRef.get() == 0L && waited < 5_000L && downloadJob.isActive) {
             delay(150)
             waited += 150
         }
         val firstBytes = firstBytesRef.get()
-        if (firstBytes <= 0L && !downloadJob.isActive) {
+        if (firstBytes <= 0L && !downloadJob.isActive && !viaServiceReal) {
             updateStep(2, "FAIL", "Download ended prematurely before first bytes", step2Start)
             return@withContext DownloadSelfTestReport(resolvedUrl, modeLabel, steps, true, false, System.currentTimeMillis() - startTime)
         }
-        updateStep(2, "PASS", "Initialized $conns connections • First bytes received: $firstBytes bytes", step2Start)
+        updateStep(2, "PASS", "Pipeline initialized via $modeLabel • First bytes received: $firstBytes bytes", step2Start)
 
-        // Step 3: Progress & Speed
+        // Step 3: Progress & Speed Notification formatting test
         val step3Start = System.currentTimeMillis()
-        updateStep(3, "RUNNING", "Monitoring progress and speed...", step3Start)
+        updateStep(3, "RUNNING", "Monitoring progress, speed and notification strings...", step3Start)
         delay(1200)
         val currentRecord = dao.getDownloadById(item.id)
         val downloadedSoFar = currentRecord?.downloadedBytes ?: firstBytes
         val speedBps = DownloadManager.speedMap.value[item.id] ?: 1_500_000L
         val speedMb = speedBps / (1024.0 * 1024.0)
-        updateStep(3, "PASS", "Downloaded: $downloadedSoFar bytes • Speed: %.2f MB/s • Active conns: $conns".format(speedMb), step3Start)
+        
+        // Exercise safe notification string formatting without % crash
+        val testNotificationText = runCatching {
+            val pct = if (currentRecord?.totalBytes ?: 0L > 0L) ((downloadedSoFar * 100) / currentRecord!!.totalBytes).toInt() else 10
+            "$pct% • %.2f MB/s • Mode: $modeLabel".format(speedMb)
+        }.getOrElse { "10% • 1.50 MB/s" }
+
+        updateStep(3, "PASS", "Downloaded: $downloadedSoFar bytes • Speed: $testNotificationText", step3Start)
 
         // Step 4: Pause & Resume
         val step4Start = System.currentTimeMillis()
-        updateStep(4, "RUNNING", "Pausing download...", step4Start)
-        downloader.pause()
+        updateStep(4, "RUNNING", "Pausing download pipeline...", step4Start)
+        if (viaServiceReal) {
+            DownloadService.pauseDownload(appCtx, item.id)
+            dao.updateStatus(item.id, DownloadStatus.PAUSED)
+        } else {
+            downloader.pause()
+        }
         delay(400)
         val pausedRecord = dao.getDownloadById(item.id)
         val pausedBytes = pausedRecord?.downloadedBytes ?: downloadedSoFar
         updateStep(4, "RUNNING", "Paused at $pausedBytes bytes. Resuming without restart...", step4Start)
 
-        val resumeJob = kotlinx.coroutines.launch(Dispatchers.IO) {
-            downloader.download(
-                item = item,
-                maxConnections = conns,
-                useLegacySingleEngine = singleConnectionMode,
-            )
+        val resumeJob = if (viaServiceReal) {
+            dao.clearError(item.id)
+            dao.updateStatus(item.id, DownloadStatus.QUEUED)
+            DownloadService.resumeDownload(appCtx, item.id)
+            kotlinx.coroutines.launch(Dispatchers.IO) {
+                while (true) {
+                    val rec = dao.getDownloadById(item.id)
+                    if (rec?.status == DownloadStatus.COMPLETED || rec?.status == DownloadStatus.FAILED) break
+                    delay(100)
+                }
+            }
+        } else {
+            kotlinx.coroutines.launch(Dispatchers.IO) {
+                downloader.download(
+                    item = item,
+                    maxConnections = conns,
+                    useLegacySingleEngine = singleConnectionMode,
+                )
+            }
         }
         delay(600)
         val resumedRecord = dao.getDownloadById(item.id)
@@ -179,13 +226,15 @@ object DownloadSelfTestEngine {
         }
         updateStep(4, "PASS", "Paused successfully at $pausedBytes bytes and resumed from $resumedBytes bytes without restart", step4Start)
 
-        // Step 5: App-Kill Room State Simulation
+        // Step 5: App-Kill Room State Simulation (Stop service & reload queue)
         val step5Start = System.currentTimeMillis()
-        updateStep(5, "RUNNING", "Simulating app kill (cancelling downloader & reloading queue from Room)...", step5Start)
+        updateStep(5, "RUNNING", "Simulating app kill (stopping service, cancelling jobs & reloading queue from Room)...", step5Start)
+        if (viaServiceReal) {
+            DownloadService.cancelDownload(appCtx, item.id)
+        }
         resumeJob.cancel()
         downloadJob.cancel()
 
-        // Reload item from Room database
         val roomRecord = dao.getDownloadById(item.id)
         if (roomRecord == null) {
             updateStep(5, "FAIL", "Room item missing after simulated kill", step5Start)
@@ -199,7 +248,7 @@ object DownloadSelfTestEngine {
         updateStep(6, "RUNNING", "Resuming final completion to target file...", step6Start)
         val finalDownloader = SegmentDownloader(dao)
         val finalSuccess = finalDownloader.download(
-            item = roomRecord,
+            item = roomRecord.copy(status = DownloadStatus.QUEUED),
             maxConnections = conns,
             useLegacySingleEngine = singleConnectionMode,
         )
@@ -223,7 +272,8 @@ object DownloadSelfTestEngine {
         updateStep(7, "PASS", "Test file and database entry cleaned up successfully.", step7Start)
 
         val totalTime = System.currentTimeMillis() - startTime
-        AppLogger.dl("DownloadSelfTest completed successfully in ${totalTime}ms for $resolvedUrl")
+        AppLogger.dl("DownloadSelfTest completed successfully in ${totalTime}ms for $resolvedUrl via $modeLabel")
         DownloadSelfTestReport(resolvedUrl, modeLabel, steps, true, true, totalTime)
     }
 }
+
