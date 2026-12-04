@@ -77,7 +77,7 @@ object Film1kExtractor {
     )
 
     private val jsonPlayerSetupRegex = Regex(
-        """(?:jwplayer\([^)]*\)\.setup|videojs\([^,]+,|new\s+Plyr\([^,]+,)\s*(\{.*?\})\s*\)""",
+        """(?:jwplayer\([^)]*\)\.setup\s*\(|player\.setup\s*\(|videojs\([^,]+,|new\s+Plyr\([^,]+,)\s*(\{.*?\})\s*\)""",
         setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
     )
 

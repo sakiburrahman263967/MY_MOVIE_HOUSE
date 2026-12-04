@@ -666,8 +666,8 @@ object DownloadEngine {
                 badge.contains(qUpper.removeSuffix("P")) || qUpper == "AUTO"
             }.ifEmpty { epStreams }
 
-            qualityMatched.forEach { st ->
-                val group = extractReleaseGroup(st)?.trim()?.takeIf { it.isNotBlank() } ?: return@forEach
+            qualityMatched.forEach inner@{ st ->
+                val group = extractReleaseGroup(st)?.trim()?.takeIf { it.isNotBlank() } ?: return@inner
                 groupEpisodeCoverage.getOrPut(group.lowercase(Locale.US)) { linkedSetOf() }.add(ep.id)
             }
         }
