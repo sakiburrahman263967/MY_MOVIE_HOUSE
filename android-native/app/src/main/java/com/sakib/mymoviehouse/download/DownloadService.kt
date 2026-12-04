@@ -35,6 +35,7 @@ import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class DownloadService : Service() {
 
@@ -263,9 +264,9 @@ class DownloadService : Service() {
                                     PrefsStore.downloadConnections.value.coerceIn(1, 16)
                                 }
 
-                                @Volatile var latestWifiBps = 0L
-                                @Volatile var latestCellBps = 0L
-                                @Volatile var latestFallbackWifi = false
+                                val latestWifiBps = AtomicLong(0L)
+                                val latestCellBps = AtomicLong(0L)
+                                val latestFallbackWifi = AtomicBoolean(false)
 
                                 val success = try {
                                     downloader.download(
@@ -276,9 +277,9 @@ class DownloadService : Service() {
                                                 itemId = nextItem.id,
                                                 speedBps = speedBps,
                                                 activeConns = connections,
-                                                wifiSpeedBps = latestWifiBps,
-                                                cellularSpeedBps = latestCellBps,
-                                                fallbackWifiOnly = latestFallbackWifi,
+                                                wifiSpeedBps = latestWifiBps.get(),
+                                                cellularSpeedBps = latestCellBps.get(),
+                                                fallbackWifiOnly = latestFallbackWifi.get(),
                                             )
                                             val progressPct = if (total > 0) ((downloaded * 100) / total).coerceIn(0, 100).toInt() else 0
                                             updateProgressNotification(nextItem.title, progressPct, downloaded, speedBps)
@@ -289,9 +290,9 @@ class DownloadService : Service() {
                                         useLegacySingleEngine = PrefsStore.downloadUseLegacyEngine.value,
                                         boundClients = boundClients,
                                         onNetworkSpeed = { wifiBps, cellBps, fallbackWifi ->
-                                            latestWifiBps = wifiBps
-                                            latestCellBps = cellBps
-                                            latestFallbackWifi = fallbackWifi
+                                            latestWifiBps.set(wifiBps)
+                                            latestCellBps.set(cellBps)
+                                            latestFallbackWifi.set(fallbackWifi)
                                         },
                                     )
                                 } catch (e: Exception) {
