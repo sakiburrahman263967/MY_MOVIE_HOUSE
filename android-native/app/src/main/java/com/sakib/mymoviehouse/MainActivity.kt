@@ -152,6 +152,7 @@ class MainActivity : ComponentActivity() {
                                     onOpenSearch = { navigateToTab(AppNavTab.SEARCH) },
                                     onOpenLiveTv = { navigateToTab(AppNavTab.LIVE_TV) },
                                     onOpenSettings = { navigateToTab(AppNavTab.SETTINGS) },
+                                    onOpenDownloads = { navigateToTab(AppNavTab.DOWNLOADS) },
                                 )
                             }
 
