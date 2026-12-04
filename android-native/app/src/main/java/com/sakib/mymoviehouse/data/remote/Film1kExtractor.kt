@@ -180,7 +180,7 @@ object Film1kExtractor {
             Regex("/e/([a-zA-Z0-9]+)").find(node.url)?.groupValues?.getOrNull(1)?.let { code ->
                 val apiHostUrl = "${originOf(node.url).ifBlank { "https://film1k.xyz" }}/api/videos/$code/embed/details"
                 val apiResp = runCatching {
-                    fetcher(apiHostUrl, buildBrowserHeaders(referer = node.url))
+                    actualFetcher(apiHostUrl, buildBrowserHeaders(referer = node.url))
                 }.getOrNull()
                 if (apiResp != null && apiResp.statusCode in 200..299 && !apiResp.body.isNullOrBlank()) {
                     AppLogger.streams("Film1K resolver hop=${node.hop} step=film1k_api host=${AppLogger.maskUrl(apiHostUrl)} status=${apiResp.statusCode}")
@@ -200,7 +200,7 @@ object Film1kExtractor {
             }
 
             val hopResp = runCatching {
-                fetcher(node.url, buildBrowserHeaders(referer = node.referer))
+                actualFetcher(node.url, buildBrowserHeaders(referer = node.referer))
             }.getOrNull() ?: continue
 
             val finalHopUrl = hopResp.finalUrl.ifBlank { node.url }
