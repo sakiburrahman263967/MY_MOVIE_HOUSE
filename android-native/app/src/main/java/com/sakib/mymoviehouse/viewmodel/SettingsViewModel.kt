@@ -188,6 +188,16 @@ class SettingsViewModel(private val repository: HomeRepository = HomeRepository(
     val downloadStallTimeout: StateFlow<Int> = PrefsStore.downloadStallTimeout
     val downloadStorageLocation: StateFlow<String> = PrefsStore.downloadStorageLocation
     val downloadWifiOnlyHosts: StateFlow<Set<String>> = PrefsStore.downloadWifiOnlyHosts
+    val downloadTestUrl: StateFlow<String> = PrefsStore.downloadTestUrl
+
+    private val _isSelfTesting = MutableStateFlow(false)
+    val isSelfTesting: StateFlow<Boolean> = _isSelfTesting.asStateFlow()
+
+    private val _selfTestReport = MutableStateFlow<com.sakib.mymoviehouse.download.DownloadSelfTestReport?>(null)
+    val selfTestReport: StateFlow<com.sakib.mymoviehouse.download.DownloadSelfTestReport?> = _selfTestReport.asStateFlow()
+
+    private val _selfTestSteps = MutableStateFlow<List<com.sakib.mymoviehouse.download.DownloadSelfTestStepResult>>(emptyList())
+    val selfTestSteps: StateFlow<List<com.sakib.mymoviehouse.download.DownloadSelfTestStepResult>> = _selfTestSteps.asStateFlow()
 
     init {
         loadLocalConfig()

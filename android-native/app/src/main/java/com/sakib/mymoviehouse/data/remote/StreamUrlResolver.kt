@@ -31,6 +31,7 @@ data class ResolvedStream(
     val isPlayable: Boolean = true,
     val isDownloadable: Boolean = true,
     val disabledReason: String? = null,
+    val downloadDisabledReason: String? = null,
     val infoHash: String? = null,
     val ytId: String? = null,
     val copyableLink: String? = null,
@@ -177,8 +178,19 @@ object StreamUrlResolver {
 
         val isEmby = isEmbySource(stream)
         val isCustomFtp = isCustomFtpSource(stream) || isEmby || isFtpUrl
+        val isExplicitDirectMedia = copyableLink.contains(".mp4", ignoreCase = true) ||
+            copyableLink.contains(".m3u8", ignoreCase = true) ||
+            copyableLink.contains(".mkv", ignoreCase = true) ||
+            copyableLink.contains(".avi", ignoreCase = true) ||
+            copyableLink.contains(".webm", ignoreCase = true)
+        val hasEmbedTag = !isExplicitDirectMedia && (
+            stream.serverName?.contains("Embed", ignoreCase = true) == true ||
+                stream.name?.contains("Embed", ignoreCase = true) == true ||
+                stream.title?.contains("may show ads", ignoreCase = true) == true
+            )
         val isEmbed = !isTorrent && !isYoutube && !isCustomFtp && !isEmby && isHttpUrl && (
             isEmbedUrl(copyableLink) ||
+                hasEmbedTag ||
                 (stream.url.isNullOrBlank() && !stream.externalUrl.isNullOrBlank())
             )
         val isHls = !isTorrent && !isYoutube && !isEmbed && copyableLink.contains(".m3u8", ignoreCase = true)
@@ -189,6 +201,13 @@ object StreamUrlResolver {
             isTorrent -> "Torrent/Magnet — copy or open in torrent app"
             isYoutube -> "YouTube — copy or open externally"
             !isPlayable -> "External link — copy or open externally"
+            else -> null
+        }
+        val downloadDisabledReason = when {
+            !isPlayable -> disabledReason
+            isEmbed -> "Embed webpage cannot be downloaded directly (may show ads)"
+            isHls -> "HLS (.m3u8) stream cannot be direct-downloaded"
+            !isHttpUrl -> "Only HTTP/HTTPS MP4 files support direct download"
             else -> null
         }
 
@@ -310,6 +329,7 @@ object StreamUrlResolver {
             isPlayable = isPlayable,
             isDownloadable = isDownloadable,
             disabledReason = disabledReason,
+            downloadDisabledReason = downloadDisabledReason,
             infoHash = hash,
             ytId = ytKey,
             copyableLink = copyableLink,
@@ -344,12 +364,13 @@ object StreamUrlResolver {
         )
     }
 
-    /** Sort order: Playable (Emby & Custom FTP > Direct Links > Embeds) > Info/Copy-only sources. */
+    /** Sort order: Playable (Emby & Custom FTP > Direct MP4 > HLS > Embed) > Info/Copy-only sources. */
     fun sortStreams(list: List<ResolvedStream>): List<ResolvedStream> {
         return list.distinctBy { dedupKey(it) }.sortedWith(
             compareByDescending<ResolvedStream> { it.isPlayable }
-                .thenByDescending { it.isCustomFtp || it.isEmby }
                 .thenBy { it.isEmbed }
+                .thenBy { it.isHls }
+                .thenByDescending { it.isCustomFtp || it.isEmby }
                 .thenByDescending { it.addonId == "moviebox-tui" || it.addonId == "dramachi" }
                 .thenByDescending { it.isDirect }
                 .thenByDescending { resolutionRank(it.qualityBadge) }
@@ -360,9 +381,10 @@ object StreamUrlResolver {
      * Strict sort for Resource/Streams Box:
      * 1. Selected first
      * 2. Playable sources above non-playable info/magnet rows
-     * 3. Quality (High to Low: 4K > 1080p > 720p > SD)
-     * 4. Size (Largest to Smallest)
-     * 5. Reliable direct sources
+     * 3. Transport order: Direct first > HLS second > Embed third
+     * 4. Quality (High to Low: 4K > 1080p > 720p > SD)
+     * 5. Size (Largest to Smallest)
+     * 6. Reliable local/direct sources
      */
     fun sortStreamsForResourceBox(
         list: List<ResolvedStream>,
@@ -371,10 +393,11 @@ object StreamUrlResolver {
         return list.distinctBy { dedupKey(it) }.sortedWith(
             compareByDescending<ResolvedStream> { selectedUrl != null && it.playableUrl == selectedUrl }
                 .thenByDescending { it.isPlayable }
+                .thenBy { it.isEmbed }
+                .thenBy { it.isHls }
                 .thenByDescending { resolutionRank(it.qualityBadge) }
                 .thenByDescending { parseSizeBytes(it.sizeBadge) }
                 .thenByDescending { it.isCustomFtp || it.isEmby }
-                .thenBy { it.isEmbed }
         )
     }
 

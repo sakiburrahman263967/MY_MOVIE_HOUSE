@@ -572,17 +572,28 @@ open class HomeRepository {
     ): List<Stream> = coroutineScope {
         if (DirectSiteScrapers.isCustomScrapedId(id)) {
             val t0 = System.currentTimeMillis()
-            onAddonStatus(AddonScanStatus(id = "cs-direct", name = "Direct Site Extractor", status = "loading"))
-            val res = runCatching { DirectSiteScrapers.getCustomStreams(id) }.getOrDefault(emptyList())
-            val inspectable = res.filter { StreamUrlResolver.isInspectableStream(it) }
-            AppLogger.streams("source=cs-direct count=${inspectable.size} (${System.currentTimeMillis() - t0}ms)")
+            val providerTitle = if (id.startsWith("cs:film1k:", ignoreCase = true)) "Film1K" else "Direct Site Extractor"
+            onAddonStatus(AddonScanStatus(id = "cs-direct", name = providerTitle, status = "loading"))
+            val outcome = try {
+                DirectSiteScrapers.getCustomStreamsDetailed(id)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                DirectSiteScrapers.CustomStreamsResult(
+                    streams = emptyList(),
+                    errorReason = e.localizedMessage ?: "No playable source found on the page",
+                )
+            }
+            val inspectable = outcome.streams.filter { StreamUrlResolver.isInspectableStream(it) }
+            AppLogger.streams("source=$providerTitle count=${inspectable.size} error='${outcome.errorReason.orEmpty()}' (${System.currentTimeMillis() - t0}ms)")
             onAddonStatus(
                 AddonScanStatus(
                     id = "cs-direct",
-                    name = "Direct Site Extractor",
-                    status = if (inspectable.isNotEmpty()) "ok" else "empty",
+                    name = providerTitle,
+                    status = if (inspectable.isNotEmpty()) "ok" else "error",
                     count = inspectable.size,
                     latencyMs = System.currentTimeMillis() - t0,
+                    error = if (inspectable.isNotEmpty()) null else (outcome.errorReason ?: "No playable source found on the page"),
                 )
             )
             if (inspectable.isNotEmpty()) {
@@ -777,12 +788,34 @@ open class HomeRepository {
         onAddonStatus: suspend (AddonScanStatus) -> Unit,
     ): List<Stream> = coroutineScope {
         if (sourceId == "cs-direct" || DirectSiteScrapers.isCustomScrapedId(id)) {
-            return@coroutineScope fetchWithTimeoutStatus(
-                id = "cs-direct",
-                name = "Direct Site Extractor",
-                onAddonStatus = onAddonStatus,
-                onStreamsBatch = onStreamsBatch,
-            ) { DirectSiteScrapers.getCustomStreams(id) }
+            val t0 = System.currentTimeMillis()
+            val providerTitle = if (id.startsWith("cs:film1k:", ignoreCase = true)) "Film1K" else "Direct Site Extractor"
+            onAddonStatus(AddonScanStatus(id = "cs-direct", name = providerTitle, status = "loading"))
+            val outcome = try {
+                DirectSiteScrapers.getCustomStreamsDetailed(id)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                DirectSiteScrapers.CustomStreamsResult(
+                    streams = emptyList(),
+                    errorReason = e.localizedMessage ?: "No playable source found on the page",
+                )
+            }
+            val inspectable = outcome.streams.filter { StreamUrlResolver.isInspectableStream(it) }
+            onAddonStatus(
+                AddonScanStatus(
+                    id = "cs-direct",
+                    name = providerTitle,
+                    status = if (inspectable.isNotEmpty()) "ok" else "error",
+                    count = inspectable.size,
+                    latencyMs = System.currentTimeMillis() - t0,
+                    error = if (inspectable.isNotEmpty()) null else (outcome.errorReason ?: "No playable source found on the page"),
+                )
+            )
+            if (inspectable.isNotEmpty()) {
+                onStreamsBatch?.invoke(inspectable)
+            }
+            return@coroutineScope inspectable
         }
 
         val isSeries = type.equals("series", true) || type.equals("tv", true)

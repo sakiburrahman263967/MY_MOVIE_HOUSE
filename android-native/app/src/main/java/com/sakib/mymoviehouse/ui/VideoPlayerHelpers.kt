@@ -152,12 +152,15 @@ fun sortStreamsForPlayer(streams: List<ResolvedStream>): List<ResolvedStream> {
         .ifEmpty { noTrailer }
         .distinctBy { it.playableUrl }
         .sortedWith(
-            compareByDescending<ResolvedStream> { it.isEmby || it.isCustomFtp }
+            compareByDescending<ResolvedStream> { it.isPlayable }
+                .thenBy { it.isEmbed }
+                .thenBy { it.isHls }
+                .thenByDescending { it.isEmby || it.isCustomFtp }
                 .thenBy {
                     val q = it.qualityBadge.uppercase(Locale.US)
                     q.contains("4K") || q.contains("2160") || q.contains("UHD")
                 }
-                .thenByDescending { it.isHls || it.playableUrl.contains(".mp4", ignoreCase = true) }
+                .thenByDescending { it.playableUrl.contains(".mp4", ignoreCase = true) || it.isDirect }
         )
 }
 

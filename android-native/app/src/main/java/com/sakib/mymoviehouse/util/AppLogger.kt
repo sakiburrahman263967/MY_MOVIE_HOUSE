@@ -13,6 +13,7 @@ object AppLogger {
     const val TAG_DL = "DL"
     const val TAG_TRAILER = "TRAILER"
     const val TAG_STREAMS = "STREAMS"
+    const val TAG_PROVIDERS = "PROVIDERS"
 
     @Volatile
     var enabled: Boolean = true
@@ -48,6 +49,10 @@ object AppLogger {
     fun streams(message: String) = d(TAG_STREAMS, message)
     fun streamsWarn(message: String) = w(TAG_STREAMS, message)
     fun streamsError(message: String, t: Throwable? = null) = e(TAG_STREAMS, message, t)
+
+    fun providers(message: String) = d(TAG_PROVIDERS, message)
+    fun providersWarn(message: String) = w(TAG_PROVIDERS, message)
+    fun providersError(message: String, t: Throwable? = null) = e(TAG_PROVIDERS, message, t)
 
     fun d(tag: String, message: String) {
         if (!enabled) return

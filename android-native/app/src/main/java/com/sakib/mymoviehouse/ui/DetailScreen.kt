@@ -1742,7 +1742,12 @@ private fun MovieDownloadBottomSheet(
                         }
                     }
                 } else {
-                    Text("No downloadable sources found.", color = PlayerDesignTokens.Danger, fontSize = 12.sp)
+                    val emptyMsg = if (streams.any { it.isPlayable && (it.isHls || it.isEmbed) }) {
+                        "No downloadable MP4 sources found (HLS/Embed streams cannot be direct-downloaded)."
+                    } else {
+                        "No downloadable sources found."
+                    }
+                    Text(emptyMsg, color = PlayerDesignTokens.Danger, fontSize = 12.sp)
                 }
             }
 

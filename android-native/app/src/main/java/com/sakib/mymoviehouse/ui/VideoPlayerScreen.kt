@@ -18,11 +18,6 @@ import android.util.Rational
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.view.WindowManager
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
@@ -182,6 +177,7 @@ import com.sakib.mymoviehouse.data.remote.HttpClients
 import com.sakib.mymoviehouse.data.remote.ResolvedStream
 import com.sakib.mymoviehouse.data.remote.StreamUrlResolver
 import com.sakib.mymoviehouse.data.repository.HomeRepository
+import com.sakib.mymoviehouse.ui.components.CleanEmbedWebView
 import com.sakib.mymoviehouse.ui.player.AudioEffectsHelper
 import com.sakib.mymoviehouse.ui.player.PlayerSettingsSidePanel
 import com.sakib.mymoviehouse.ui.player.PlayerSettingsTab
@@ -497,6 +493,9 @@ fun VideoPlayerScreen(
                 addOption(":network-caching=2500")
                 (activeHeaders["User-Agent"] ?: activeHeaders["user-agent"])?.let {
                     addOption(":http-user-agent=$it")
+                }
+                (activeHeaders["Referer"] ?: activeHeaders["referer"])?.let {
+                    addOption(":http-referrer=$it")
                 }
             }
             player.media = media
@@ -1594,66 +1593,26 @@ fun VideoPlayerScreen(
                 }
         ) {
             if (activeIsEmbed) {
-                AndroidView(
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                            )
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.mediaPlaybackRequiresUserGesture = false
-                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                            settings.setSupportMultipleWindows(false)
-                            settings.userAgentString =
-                                "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-                            webChromeClient = object : WebChromeClient() {
-                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                    embedLoadProgress = newProgress
-                                    if (newProgress >= 100) isBuffering = false
-                                }
-                            }
-                            webViewClient = object : WebViewClient() {
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    isBuffering = false
-                                }
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                ): Boolean {
-                                    val target = request?.url?.toString().orEmpty()
-                                    return !(target.startsWith("http://") || target.startsWith("https://"))
-                                }
-                            }
-                            if (activeHeaders.isNotEmpty()) {
-                                loadUrl(activeStreamUrl, activeHeaders)
-                            } else {
-                                loadUrl(activeStreamUrl)
-                            }
-                        }
-                    },
-                    update = { webView ->
-                        if (webView.url != activeStreamUrl && activeStreamUrl.startsWith("http", ignoreCase = true)) {
-                            if (activeHeaders.isNotEmpty()) {
-                                webView.loadUrl(activeStreamUrl, activeHeaders)
-                            } else {
-                                webView.loadUrl(activeStreamUrl)
-                            }
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
-                if (embedLoadProgress in 1..99) {
-                    LinearProgressIndicator(
-                        progress = { embedLoadProgress / 100f },
-                        color = PlayerDesignTokens.Amber,
-                        trackColor = Color.White.copy(alpha = 0.15f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.TopCenter),
-                    )
+                val nextEmbedFallback = sortedStreams.firstOrNull {
+                    it.isPlayable && it.playableUrl != activeStreamUrl && !failedUrls.contains(it.playableUrl)
                 }
+                CleanEmbedWebView(
+                    url = activeStreamUrl,
+                    headers = activeHeaders,
+                    modifier = Modifier.fillMaxSize(),
+                    onTryNextSource = if (nextEmbedFallback != null || sortedStreams.size > 1) {
+                        {
+                            failedUrls.add(activeStreamUrl)
+                            if (nextEmbedFallback != null) {
+                                switchToStream(nextEmbedFallback)
+                            } else {
+                                openSettingsAt(PlayerSettingsTab.SERVERS)
+                            }
+                        }
+                    } else null,
+                    onProgressChanged = { embedLoadProgress = it },
+                    onLoadingStateChanged = { loading -> isBuffering = loading },
+                )
             } else if (useLibVlc && vlcHolder != null) {
                 val mp = vlcHolder.second
                 AndroidView(
@@ -2719,6 +2678,20 @@ fun VideoPlayerScreen(
                         .background(PlayerDesignTokens.TranslucentRound)
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                 )
+                val nextAltSource = sortedStreams.firstOrNull {
+                    it.isPlayable && it.playableUrl != activeStreamUrl && !failedUrls.contains(it.playableUrl)
+                }
+                if (nextAltSource != null) {
+                    BottomBarChip(
+                        icon = Icons.Filled.SkipNext,
+                        label = "Next Source",
+                        active = true,
+                        onClick = {
+                            failedUrls.add(activeStreamUrl)
+                            switchToStream(nextAltSource)
+                        },
+                    )
+                }
                 if (!isLiveTv && sortedStreams.isNotEmpty()) {
                     BottomBarChip(
                         icon = Icons.Filled.Dns,

@@ -38,11 +38,29 @@ object HttpClients {
             .build()
     }
 
+    data class HttpFetchResult(
+        val statusCode: Int,
+        val finalUrl: String,
+        val body: String?,
+        val contentType: String?,
+    ) {
+        val isSuccess: Boolean get() = statusCode in 200..299 && body != null
+    }
+
     suspend fun getString(
         url: String,
         useFastLan: Boolean = false,
         headers: Map<String, String> = emptyMap(),
-    ): String? = withContext(Dispatchers.IO) {
+    ): String? {
+        val res = getStringWithMeta(url = url, useFastLan = useFastLan, headers = headers)
+        return if (res.isSuccess) res.body else null
+    }
+
+    suspend fun getStringWithMeta(
+        url: String,
+        useFastLan: Boolean = false,
+        headers: Map<String, String> = emptyMap(),
+    ): HttpFetchResult = withContext(Dispatchers.IO) {
         val reqBuilder = Request.Builder()
             .url(url)
             .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) MyMovieHouse/2.0")
@@ -52,8 +70,15 @@ object HttpClients {
 
         val client = if (useFastLan) fastLanClient else standardClient
         client.newCall(reqBuilder.build()).execute().use { response ->
-            if (!response.isSuccessful) return@withContext null
-            response.body?.string()
+            val finalUrl = response.request.url.toString()
+            val cType = response.header("Content-Type")
+            val body = response.body?.string()
+            HttpFetchResult(
+                statusCode = response.code,
+                finalUrl = finalUrl,
+                body = body,
+                contentType = cType,
+            )
         }
     }
 

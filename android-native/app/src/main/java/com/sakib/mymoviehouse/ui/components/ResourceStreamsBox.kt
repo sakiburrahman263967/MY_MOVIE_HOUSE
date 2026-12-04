@@ -864,11 +864,19 @@ private fun ResourceStreamRow(
     val parentSourceName = stream.addonLabel.ifBlank { stream.addonId.ifBlank { stream.serverLabel } }
     val cleanLang = stream.languageLabel
         .takeIf { it.isNotBlank() && !it.equals("Unknown", true) && !it.equals("Audio: Unknown", true) }
+    val typeLabel = when {
+        stream.isEmbed -> "Embed"
+        stream.isHls -> "HLS"
+        !stream.isPlayable -> stream.modeBadge
+        stream.isCustomFtp || stream.isEmby -> stream.modeBadge
+        else -> "Direct"
+    }
     val metaLine = listOfNotNull(
+        typeLabel,
+        if (stream.isEmbed) "may show ads" else null,
         stream.sizeBadge?.takeIf { it.isNotBlank() },
         cleanLang,
         stream.audioBadge?.takeIf { it.isNotBlank() },
-        stream.modeBadge.takeIf { it.isNotBlank() },
     ).joinToString(" • ")
 
     Surface(
@@ -962,6 +970,23 @@ private fun ResourceStreamRow(
                         Text(
                             text = stream.disabledReason,
                             color = PlayerDesignTokens.TextSecondary,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else if (!stream.isDownloadable && !stream.downloadDisabledReason.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                if (stream.isEmbed) PlayerDesignTokens.AmberTint else PlayerDesignTokens.Border.copy(alpha = 0.45f)
+                            )
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = "Not downloadable: ${stream.downloadDisabledReason}",
+                            color = if (stream.isEmbed) PlayerDesignTokens.Amber else PlayerDesignTokens.TextSecondary,
                             fontSize = 10.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1075,7 +1100,8 @@ private fun ResourceStreamRow(
                     .clickable {
                         when {
                             isUnsupported -> {
-                                val reason = stream.disabledReason
+                                val reason = stream.downloadDisabledReason
+                                    ?: stream.disabledReason
                                     ?: if (stream.isHls) "HLS (.m3u8) cannot be direct-downloaded — use Copy or Open"
                                     else "Embed cannot be direct-downloaded — use Copy or Open"
                                 Toast.makeText(context, reason, Toast.LENGTH_SHORT).show()

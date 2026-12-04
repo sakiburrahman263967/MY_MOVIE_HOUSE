@@ -217,7 +217,7 @@ object DirectSiteScrapers {
         val items = mutableListOf<Meta>()
         val parsedCount = articles.size
         val failedSelector = if (parsedCount == 0) "article" else ""
-        AppLogger.addon("PROVIDERS: Film1K url=$targetUrl status=$httpStatus size=$respSize items=$parsedCount failedSelector='$failedSelector'")
+        AppLogger.providers("Film1K catalog host=${AppLogger.maskUrl(targetUrl)} status=$httpStatus size=$respSize items=$parsedCount failedSelector='$failedSelector'")
 
         for (art in articles) {
             val a = art.selectFirst("a[href]") ?: continue
@@ -920,22 +920,31 @@ object DirectSiteScrapers {
         return fallback
     }
 
-    suspend fun getCustomStreams(id: String): List<Stream> {
+    data class CustomStreamsResult(
+        val streams: List<Stream>,
+        val errorReason: String? = null,
+    )
+
+    suspend fun getCustomStreams(id: String): List<Stream> = getCustomStreamsDetailed(id).streams
+
+    suspend fun getCustomStreamsDetailed(id: String): CustomStreamsResult {
         val cached = customMetaCache[id]
         val streams = mutableListOf<Stream>()
+        var failureReason: String? = null
 
         when {
             id.startsWith("cs:xnxx:") || id.startsWith("cs:xvideos:") -> {
                 val isXnxx = id.startsWith("cs:xnxx:")
                 val tag = if (isXnxx) "XNXX" else "Xvideos"
-                val pageUrl = resolveUrlFromCustomId(id) ?: return emptyList()
+                val pageUrl = resolveUrlFromCustomId(id)
+                    ?: return CustomStreamsResult(emptyList(), "Invalid $tag link")
                 val html = HttpClients.getString(
                     pageUrl,
                     headers = mapOf(
                         "User-Agent" to CHROME_UA,
                         "Referer" to if (isXnxx) "https://www.xnxx.com/" else "https://www.xvideos.com/",
                     ),
-                ) ?: return emptyList()
+                ) ?: return CustomStreamsResult(emptyList(), "No playable source found on the page")
 
                 Regex("setVideoHLS\\s*\\(\\s*['\"]([^'\"]+)['\"]\\s*\\)", RegexOption.IGNORE_CASE).find(html)?.groupValues?.get(1)?.let { hls ->
                     streams.add(
@@ -982,131 +991,29 @@ object DirectSiteScrapers {
             }
 
             id.startsWith("cs:film1k:") -> {
-                val pageUrl = resolveUrlFromCustomId(id) ?: return emptyList()
-                val html = HttpClients.getString(
-                    pageUrl,
-                    headers = mapOf("User-Agent" to CHROME_UA, "Referer" to "https://www.film1k.com/"),
-                ) ?: return emptyList()
-
-                val m3u8Match = Regex("https?://[^\"'\\s<>]+\\.m3u8", RegexOption.IGNORE_CASE).find(html)?.value
-                if (!m3u8Match.isNullOrBlank()) {
-                    streams.add(
-                        Stream(
-                            url = m3u8Match,
-                            rawUrl = m3u8Match,
-                            name = "[Film1K] Direct HLS ⚡",
-                            title = "${cached?.displayTitle ?: "Film1K"} • Direct HLS",
-                            quality = "HD",
-                            addonId = "cloudstream-Film1K",
-                            addonName = "[CloudStream] Film1K",
-                            serverName = "Film1K HLS",
-                        )
+                val pageUrl = resolveUrlFromCustomId(id)
+                if (pageUrl.isNullOrBlank()) {
+                    failureReason = "Invalid Film1K page link"
+                    AppLogger.streamsWarn("Film1K invalid id prefix=${id.take(16)}")
+                } else {
+                    val report = Film1kExtractor.extractForPage(
+                        pageUrl = pageUrl,
+                        movieTitle = cached?.displayTitle ?: "Film1K",
                     )
-                }
-
-                val mp4Matches = Regex("https?://[^\"'\\s<>]+\\.mp4", RegexOption.IGNORE_CASE).findAll(html).map { it.value }.toList()
-                if (mp4Matches.isNotEmpty()) {
-                    val hdMp4 = mp4Matches.firstOrNull { it.contains("hd", true) || it.contains("1080", true) || it.contains("720", true) } ?: mp4Matches.first()
-                    streams.add(
-                        Stream(
-                            url = hdMp4,
-                            rawUrl = hdMp4,
-                            name = "[Film1K] 1080p HD MP4 Direct ⚡",
-                            title = "${cached?.displayTitle ?: "Film1K"} • MP4 Direct",
-                            quality = "1080P",
-                            addonId = "cloudstream-Film1K",
-                            addonName = "[CloudStream] Film1K",
-                            serverName = "Film1K Direct",
-                        )
-                    )
-                }
-
-                val iframeUrl = Regex("<iframe[^>]*data-litespeed-src=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE).find(html)?.groupValues?.get(1)
-                    ?: Regex("<iframe[^>]*src=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE).find(html)?.groupValues?.get(1)
-
-                if (!iframeUrl.isNullOrBlank()) {
-                    streams.add(
-                        Stream(
-                            url = iframeUrl,
-                            rawUrl = iframeUrl,
-                            name = "[Film1K] Full HD ⚡ Embed",
-                            title = "${cached?.displayTitle ?: "Film1K"} • Embed Stream",
-                            quality = "1080P",
-                            addonId = "cloudstream-Film1K",
-                            addonName = "[CloudStream] Film1K",
-                            serverName = "Film1K",
-                        )
-                    )
-                    val code = Regex("/e/([a-zA-Z0-9]+)").find(iframeUrl)?.groupValues?.get(1)
-                    if (!code.isNullOrBlank()) {
-                        val detBody = HttpClients.getString(
-                            "https://film1k.xyz/api/videos/$code/embed/details",
-                            headers = mapOf("User-Agent" to CHROME_UA, "Referer" to iframeUrl),
-                        )
-                        detBody?.let { body ->
-                            runCatching {
-                                val obj = JsonParser.parseString(body).asJsonObject
-                                val frame = obj.get("embed_frame_url")?.asString
-                                if (!frame.isNullOrBlank()) {
-                                    streams.add(
-                                        Stream(
-                                            url = frame,
-                                            rawUrl = frame,
-                                            name = "[Film1K] Mirror ⚡ Embed",
-                                            title = "${cached?.displayTitle ?: "Film1K"} • Mirror",
-                                            quality = "1080P",
-                                            addonId = "cloudstream-Film1K",
-                                            addonName = "[CloudStream] Film1K Mirror",
-                                            serverName = "Film1K Mirror",
-                                        )
-                                    )
-                                }
-                                val directVid = obj.get("video_url")?.asString ?: obj.get("file")?.asString ?: obj.get("url")?.asString
-                                if (!directVid.isNullOrBlank()) {
-                                    streams.add(
-                                        Stream(
-                                            url = directVid,
-                                            rawUrl = directVid,
-                                            name = "[Film1K] Mirror Direct ⚡",
-                                            title = "${cached?.displayTitle ?: "Film1K"} • Mirror Direct",
-                                            quality = "1080P",
-                                            addonId = "cloudstream-Film1K",
-                                            addonName = "[CloudStream] Film1K Mirror Direct",
-                                            serverName = "Film1K Mirror Direct",
-                                        )
-                                    )
-                                }
-                            }
-                        }
-
-                        val embHtml = HttpClients.getString(iframeUrl, headers = mapOf("User-Agent" to CHROME_UA, "Referer" to pageUrl))
-                        if (!embHtml.isNullOrBlank()) {
-                            val embMp4s = Regex("https?://[^\"'\\s<>]+\\.mp4", RegexOption.IGNORE_CASE).findAll(embHtml).map { it.value }.toList()
-                            if (embMp4s.isNotEmpty()) {
-                                streams.add(
-                                    Stream(
-                                        url = embMp4s.first(),
-                                        rawUrl = embMp4s.first(),
-                                        name = "[Film1K] Embed MP4 Direct ⚡",
-                                        title = "${cached?.displayTitle ?: "Film1K"} • Embed MP4",
-                                        quality = "1080P",
-                                        addonId = "cloudstream-Film1K",
-                                        addonName = "[CloudStream] Embed MP4",
-                                        serverName = "Film1K Embed MP4",
-                                    )
-                                )
-                            }
-                        }
+                    streams.addAll(report.streams)
+                    if (report.streams.isEmpty()) {
+                        failureReason = report.failureReason ?: "No playable source found on the page"
                     }
                 }
             }
 
             id.startsWith("cs:aznude:") -> {
-                val pageUrl = resolveUrlFromCustomId(id) ?: return emptyList()
+                val pageUrl = resolveUrlFromCustomId(id)
+                    ?: return CustomStreamsResult(emptyList(), "Invalid AzNude link")
                 val html = HttpClients.getString(
                     pageUrl,
                     headers = mapOf("User-Agent" to CHROME_UA, "Referer" to "https://www.aznude.com/"),
-                ) ?: return emptyList()
+                ) ?: return CustomStreamsResult(emptyList(), "No playable source found on the page")
                 val azHeaders = mapOf("Referer" to "https://www.aznude.com/", "User-Agent" to CHROME_UA)
 
                 fun collectAzStreams(sourceHtml: String, labelPrefix: String) {
@@ -1174,11 +1081,12 @@ object DirectSiteScrapers {
             }
 
             id.startsWith("cs:jav:") -> {
-                val pageUrl = resolveUrlFromCustomId(id) ?: return emptyList()
+                val pageUrl = resolveUrlFromCustomId(id)
+                    ?: return CustomStreamsResult(emptyList(), "Invalid JAV link")
                 val html = HttpClients.getString(
                     pageUrl,
                     headers = mapOf("User-Agent" to CHROME_UA, "Referer" to "https://jav.guru/"),
-                ) ?: return emptyList()
+                ) ?: return CustomStreamsResult(emptyList(), "No playable source found on the page")
                 val jsonMatch = Regex("var\\s+[a-zA-Z0-9_]+\\s*=\\s*(\\{\"btn_class\":[\\s\\S]*?\\});").find(html)?.groupValues?.get(1)
                 val b64 = jsonMatch?.let {
                     runCatching { JsonParser.parseString(it).asJsonObject.get("iframe_url")?.asString }.getOrNull()
@@ -1251,7 +1159,10 @@ object DirectSiteScrapers {
                 }
             }
         }
-        return streams
+        return CustomStreamsResult(
+            streams = streams,
+            errorReason = failureReason ?: if (streams.isEmpty()) "No playable source found on the page" else null,
+        )
     }
 
     private fun resolveUrlFromCustomId(id: String): String? {

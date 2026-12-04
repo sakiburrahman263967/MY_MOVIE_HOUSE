@@ -492,6 +492,7 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
                         _uiState.value = _uiState.value.copy(
                             streams = sorted,
                             selectedStreamUrl = autoPick,
+                            streamsError = null,
                         )
                     }
                 },
@@ -499,7 +500,17 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
                     val currentList = _uiState.value.addonStatuses.toMutableList()
                     val idx = currentList.indexOfFirst { it.id == status.id }
                     if (idx >= 0) currentList[idx] = status else currentList.add(status)
-                    _uiState.value = _uiState.value.copy(addonStatuses = currentList)
+                    val nextErr = if (status.status == "error" && _uiState.value.streams.isEmpty()) {
+                        status.error
+                    } else if (status.status == "ok") {
+                        null
+                    } else {
+                        _uiState.value.streamsError
+                    }
+                    _uiState.value = _uiState.value.copy(
+                        addonStatuses = currentList,
+                        streamsError = nextErr,
+                    )
                 },
             )
         }
@@ -841,14 +852,19 @@ class DetailViewModel(private val repository: HomeRepository = HomeRepository())
                 val sortedFinal = StreamUrlResolver.sortStreamsForResourceBox(allResolved, finalSelected)
                 AppLogger.streams("loadStreams complete id=$streamId raw=${rawStreams.size} totalDisplayed=${sortedFinal.size} playable=${sortedFinal.count { it.isPlayable }}")
                 val subs = subsDeferred.await()
+                val firstErrorReason = if (sortedFinal.isEmpty()) {
+                    _uiState.value.addonStatuses.firstOrNull { it.status == "error" && !it.error.isNullOrBlank() }?.error
+                } else null
                 _uiState.value = _uiState.value.copy(
                     streams = sortedFinal,
                     selectedStreamUrl = finalSelected,
                     subtitles = subs,
                     selectedSubtitle = subs.firstOrNull { it.name.contains("english", true) } ?: subs.firstOrNull(),
                     isStreamsLoading = false,
-                    streamsError = null,
+                    streamsError = firstErrorReason,
                 )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 AppLogger.streamsError("loadStreams failed id=$streamId", e)
                 _uiState.value = _uiState.value.copy(

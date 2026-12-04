@@ -56,6 +56,7 @@ object PrefsStore {
     private const val KEY_DL_MULTI_NETWORK = "dl_multi_network_boost"
     private const val KEY_DL_WIFI_ONLY_HOSTS = "dl_wifi_only_hosts_json"
     private const val KEY_DEV_TRAILER_DEBUG = "dev_trailer_debug"
+    private const val KEY_DL_TEST_URL = "dl_test_url"
 
     private val gson = Gson()
     private var prefs: SharedPreferences? = null
@@ -133,6 +134,9 @@ object PrefsStore {
     private val _downloadWifiOnlyHosts = MutableStateFlow<Set<String>>(emptySet())
     val downloadWifiOnlyHosts: StateFlow<Set<String>> = _downloadWifiOnlyHosts.asStateFlow()
 
+    private val _downloadTestUrl = MutableStateFlow("https://speedtest.tele2.net/10MB.zip")
+    val downloadTestUrl: StateFlow<String> = _downloadTestUrl.asStateFlow()
+
     private val _trailerDebugEnabled = MutableStateFlow(false)
     val trailerDebugEnabled: StateFlow<Boolean> = _trailerDebugEnabled.asStateFlow()
 
@@ -168,9 +172,15 @@ object PrefsStore {
         _downloadUseLegacyEngine.value = sp.getBoolean(KEY_DL_USE_LEGACY_ENGINE, false)
         _downloadMultiNetworkBoost.value = sp.getBoolean(KEY_DL_MULTI_NETWORK, false)
         _downloadWifiOnlyHosts.value = loadWifiOnlyHosts(sp)
+        _downloadTestUrl.value = sp.getString(KEY_DL_TEST_URL, "https://speedtest.tele2.net/10MB.zip") ?: "https://speedtest.tele2.net/10MB.zip"
         _trailerDebugEnabled.value = sp.getBoolean(KEY_DEV_TRAILER_DEBUG, false)
 
         LocalSourcesStore.init(context.applicationContext)
+    }
+
+    fun setDownloadTestUrl(url: String) {
+        _downloadTestUrl.value = url
+        prefs?.edit()?.putString(KEY_DL_TEST_URL, url)?.apply()
     }
 
     // ─── Download Settings Setters ───

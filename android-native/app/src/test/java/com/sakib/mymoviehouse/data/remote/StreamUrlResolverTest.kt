@@ -108,4 +108,56 @@ class StreamUrlResolverTest {
         assertEquals(listOf("movie", "series"), manifest.typesForResource("stream"))
         assertEquals(listOf("tt", "tmdb:"), manifest.idPrefixesForResource("stream"))
     }
+
+    @Test
+    fun `Film1K streams group under Film1K order direct then HLS then embed and mark downloadability`() {
+        val embed = StreamUrlResolver.resolve(
+            Stream(
+                url = "https://unknown-embed-host.example/e/abc123",
+                name = "[Film1K] Embed",
+                title = "Sample • Embed • may show ads",
+                quality = "1080P",
+                addonId = "cloudstream-film1k",
+                addonName = "Film1K",
+                serverName = "Film1K Embed",
+            )
+        )!!
+        val hls = StreamUrlResolver.resolve(
+            Stream(
+                url = "https://cdn.example.com/hls/master.m3u8",
+                name = "[Film1K] HLS",
+                title = "Sample • HLS",
+                quality = "HD",
+                addonId = "cloudstream-film1k",
+                addonName = "Film1K",
+                serverName = "Film1K HLS",
+            )
+        )!!
+        val directMp4 = StreamUrlResolver.resolve(
+            Stream(
+                url = "https://cdn.example.com/video_720p.mp4",
+                name = "[Film1K] Direct",
+                title = "Sample • Direct MP4",
+                quality = "720P",
+                addonId = "cloudstream-film1k",
+                addonName = "Film1K",
+                serverName = "Film1K Direct",
+            )
+        )!!
+
+        val sorted = StreamUrlResolver.sortStreamsForResourceBox(listOf(embed, hls, directMp4))
+        assertEquals(3, sorted.size)
+        assertTrue(sorted.all { it.addonLabel == "Film1K" })
+        // Strict transport order: Direct MP4 > HLS > Embed
+        assertEquals("https://cdn.example.com/video_720p.mp4", sorted[0].playableUrl)
+        assertTrue(sorted[0].isDownloadable)
+        assertEquals("https://cdn.example.com/hls/master.m3u8", sorted[1].playableUrl)
+        assertTrue(sorted[1].isHls)
+        assertFalse(sorted[1].isDownloadable)
+        assertNotNull(sorted[1].downloadDisabledReason)
+        assertEquals("https://unknown-embed-host.example/e/abc123", sorted[2].playableUrl)
+        assertTrue(sorted[2].isEmbed)
+        assertFalse(sorted[2].isDownloadable)
+        assertNotNull(sorted[2].downloadDisabledReason)
+    }
 }
