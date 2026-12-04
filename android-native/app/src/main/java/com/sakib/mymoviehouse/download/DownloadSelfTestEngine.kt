@@ -7,8 +7,12 @@ import com.sakib.mymoviehouse.download.db.DownloadDatabase
 import com.sakib.mymoviehouse.download.db.DownloadItemEntity
 import com.sakib.mymoviehouse.download.db.DownloadStatus
 import com.sakib.mymoviehouse.util.AppLogger
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
@@ -47,6 +51,15 @@ data class DownloadSelfTestReport(
 object DownloadSelfTestEngine {
 
     const val DEFAULT_TEST_URL = "https://speedtest.tele2.net/10MB.zip"
+
+    private val gson = Gson()
+    fun parseHeaders(headersJson: String): Map<String, String> {
+        if (headersJson.isBlank()) return emptyMap()
+        return runCatching {
+            val type = object : TypeToken<Map<String, String>>() {}.type
+            gson.fromJson<Map<String, String>>(headersJson, type) ?: emptyMap()
+        }.getOrDefault(emptyMap())
+    }
 
     suspend fun runSelfTest(
         context: Context,
@@ -110,7 +123,7 @@ object DownloadSelfTestEngine {
         // Step 1: Probe
         val step1Start = System.currentTimeMillis()
         updateStep(1, "RUNNING", "Probing [$modeLabel] ${AppLogger.maskUrl(resolvedUrl)}...", step1Start)
-        val headers = DownloadEngine.parseHeaders(item.headersJson)
+        val headers = parseHeaders(item.headersJson)
         val probe = DownloadEngine.probeUrl(resolvedUrl, headers)
         if (probe.responseCode !in 200..299) {
             updateStep(1, "FAIL", "Probe failed with HTTP ${probe.responseCode}", step1Start)
@@ -124,41 +137,42 @@ object DownloadSelfTestEngine {
         updateStep(2, "RUNNING", if (viaServiceReal) "Enqueuing through real DownloadService..." else "Starting download with $conns connections...", step2Start)
         
         val firstBytesRef = AtomicLong(0L)
-        val downloadJob = if (viaServiceReal) {
-            // Enqueue through real DownloadService pipeline
-            dao.updateStatus(item.id, DownloadStatus.QUEUED)
-            DownloadService.startDownload(appCtx, item.id)
-            kotlinx.coroutines.launch(Dispatchers.IO) {
-                while (true) {
-                    val rec = dao.getDownloadById(item.id)
-                    val downloaded = rec?.downloadedBytes ?: 0L
-                    if (downloaded > 0L) {
-                        firstBytesRef.compareAndSet(0L, downloaded)
+        val downloadJob = coroutineScope {
+            if (viaServiceReal) {
+                dao.updateStatus(item.id, DownloadStatus.QUEUED)
+                DownloadService.startDownload(appCtx, item.id)
+                launch(Dispatchers.IO) {
+                    while (true) {
+                        val rec = dao.getDownloadById(item.id)
+                        val downloaded = rec?.downloadedBytes ?: 0L
+                        if (downloaded > 0L) {
+                            firstBytesRef.compareAndSet(0L, downloaded)
+                        }
+                        if (rec?.status == DownloadStatus.COMPLETED || rec?.status == DownloadStatus.FAILED) break
+                        delay(100)
                     }
-                    if (rec?.status == DownloadStatus.COMPLETED || rec?.status == DownloadStatus.FAILED) break
-                    delay(100)
                 }
-            }
-        } else {
-            kotlinx.coroutines.launch(Dispatchers.IO) {
-                downloader.download(
-                    item = item,
-                    maxConnections = conns,
-                    useLegacySingleEngine = singleConnectionMode,
-                    onProgress = { downloaded, _, _ ->
-                        firstBytesRef.compareAndSet(0L, downloaded)
-                    },
-                )
+            } else {
+                launch(Dispatchers.IO) {
+                    downloader.download(
+                        item = item,
+                        maxConnections = conns,
+                        useLegacySingleEngine = singleConnectionMode,
+                        onProgress = { downloaded, _, _ ->
+                            firstBytesRef.compareAndSet(0L, downloaded)
+                        },
+                    )
+                }
             }
         }
 
         var waited = 0L
-        while (firstBytesRef.get() == 0L && waited < 5_000L && downloadJob.isActive) {
+        while (firstBytesRef.get() == 0L && waited < 5_000L) {
             delay(150)
             waited += 150
         }
         val firstBytes = firstBytesRef.get()
-        if (firstBytes <= 0L && !downloadJob.isActive && !viaServiceReal) {
+        if (firstBytes <= 0L && !viaServiceReal) {
             updateStep(2, "FAIL", "Download ended prematurely before first bytes", step2Start)
             return@withContext DownloadSelfTestReport(resolvedUrl, modeLabel, steps, true, false, System.currentTimeMillis() - startTime)
         }
@@ -173,7 +187,6 @@ object DownloadSelfTestEngine {
         val speedBps = DownloadManager.speedMap.value[item.id] ?: 1_500_000L
         val speedMb = speedBps / (1024.0 * 1024.0)
         
-        // Exercise safe notification string formatting without % crash
         val testNotificationText = runCatching {
             val pct = if (currentRecord?.totalBytes ?: 0L > 0L) ((downloadedSoFar * 100) / currentRecord!!.totalBytes).toInt() else 10
             "$pct% • %.2f MB/s • Mode: $modeLabel".format(speedMb)
@@ -195,24 +208,26 @@ object DownloadSelfTestEngine {
         val pausedBytes = pausedRecord?.downloadedBytes ?: downloadedSoFar
         updateStep(4, "RUNNING", "Paused at $pausedBytes bytes. Resuming without restart...", step4Start)
 
-        val resumeJob = if (viaServiceReal) {
-            dao.clearError(item.id)
-            dao.updateStatus(item.id, DownloadStatus.QUEUED)
-            DownloadService.resumeDownload(appCtx, item.id)
-            kotlinx.coroutines.launch(Dispatchers.IO) {
-                while (true) {
-                    val rec = dao.getDownloadById(item.id)
-                    if (rec?.status == DownloadStatus.COMPLETED || rec?.status == DownloadStatus.FAILED) break
-                    delay(100)
+        val resumeJob = coroutineScope {
+            if (viaServiceReal) {
+                dao.clearError(item.id)
+                dao.updateStatus(item.id, DownloadStatus.QUEUED)
+                DownloadService.resumeDownload(appCtx, item.id)
+                launch(Dispatchers.IO) {
+                    while (true) {
+                        val rec = dao.getDownloadById(item.id)
+                        if (rec?.status == DownloadStatus.COMPLETED || rec?.status == DownloadStatus.FAILED) break
+                        delay(100)
+                    }
                 }
-            }
-        } else {
-            kotlinx.coroutines.launch(Dispatchers.IO) {
-                downloader.download(
-                    item = item,
-                    maxConnections = conns,
-                    useLegacySingleEngine = singleConnectionMode,
-                )
+            } else {
+                launch(Dispatchers.IO) {
+                    downloader.download(
+                        item = item,
+                        maxConnections = conns,
+                        useLegacySingleEngine = singleConnectionMode,
+                    )
+                }
             }
         }
         delay(600)
@@ -276,4 +291,5 @@ object DownloadSelfTestEngine {
         DownloadSelfTestReport(resolvedUrl, modeLabel, steps, true, true, totalTime)
     }
 }
+
 
